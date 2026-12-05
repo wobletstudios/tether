@@ -1,3 +1,5 @@
+use crate::generate;
+use rbx_binary::CompressionType;
 use serde::{Deserialize, Serialize};
 use tiny_http::{Response, Server};
 
@@ -73,11 +75,15 @@ impl Session {
     }
 
     pub fn answer(&mut self, method: &str, url: &str, body: &[u8]) -> Reply {
-        let (path, _query) = url.split_once('?').unwrap_or((url, ""));
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
         match (method, path) {
             ("GET", "/next") => match self.offer.take() {
                 Some(offer) => Reply::json(&offer),
                 None => Reply::empty(204),
+            },
+            ("GET", "/generate.rbxm") => match generated(query) {
+                Ok(body) => Reply { status: 200, body },
+                Err(refusal) => Reply::refusal(400, &refusal),
             },
             ("POST", "/result") => match serde_json::from_slice(body) {
                 Ok(outcome) => {
@@ -91,6 +97,18 @@ impl Session {
             _ => Reply::refusal(404, &format!("nothing answers {method} {path}")),
         }
     }
+}
+
+fn generated(query: &str) -> Result<Vec<u8>, String> {
+    let mut compression = CompressionType::Lz4;
+    let mut mixes = Vec::new();
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        match pair.strip_prefix("compression=") {
+            Some(name) => compression = generate::parse_compression(name)?,
+            None => mixes.push(pair.to_string()),
+        }
+    }
+    generate::model(&generate::parse_mixes(&mixes)?, compression)
 }
 
 impl Reply {
@@ -119,6 +137,7 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chunks::{self, Compression};
 
     fn session() -> Session {
         Session::new(Offer {
@@ -140,6 +159,39 @@ mod tests {
             r#"{"experiment":"load","arguments":["Part=3"]}"#
         );
         assert_eq!(second, Reply::empty(204));
+    }
+
+    #[test]
+    fn a_generated_model_holds_the_classes_asked_for() {
+        let reply = session().answer("GET", "/generate.rbxm?Part=3&Script=2", b"");
+
+        assert_eq!(reply.status, 200);
+        let dom = rbx_binary::from_reader(reply.body.as_slice()).unwrap();
+        let folder = dom.get_by_ref(dom.root().children()[0]).unwrap();
+        assert_eq!(folder.children().len(), 5);
+    }
+
+    #[test]
+    fn a_generated_model_takes_the_compression_asked_for() {
+        let reply = session().answer("GET", "/generate.rbxm?compression=zstd&Part=1", b"");
+
+        let chunks = chunks::list(&reply.body).unwrap();
+        assert!(
+            chunks
+                .iter()
+                .any(|chunk| chunk.compression == Compression::Zstd)
+        );
+    }
+
+    #[test]
+    fn a_generated_model_with_a_bad_count_is_refused() {
+        let reply = session().answer("GET", "/generate.rbxm?Part=many", b"");
+
+        assert_eq!(reply.status, 400);
+        assert_eq!(
+            String::from_utf8(reply.body).unwrap(),
+            "`Part=many` is not Class=count, as in Part=1000"
+        );
     }
 
     #[test]
