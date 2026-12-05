@@ -102,21 +102,10 @@ impl Log for Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::generate::{self, Mix};
-    use rbx_binary::CompressionType;
+    use crate::generate::{self, tests::recipe};
 
     fn model() -> Vec<u8> {
-        let mixes = [
-            Mix {
-                class: "Part".to_string(),
-                count: 3,
-            },
-            Mix {
-                class: "Script".to_string(),
-                count: 2,
-            },
-        ];
-        generate::model(&mixes, CompressionType::Zstd).unwrap()
+        generate::model(&recipe(&["Part=3", "Script=2", "compression=zstd"])).unwrap()
     }
 
     #[test]
@@ -151,14 +140,7 @@ mod tests {
 
     #[test]
     fn a_property_type_rbx_binary_does_not_know_is_heard() {
-        let mut bytes = generate::model(
-            &[Mix {
-                class: "Part".to_string(),
-                count: 1,
-            }],
-            CompressionType::None,
-        )
-        .unwrap();
+        let mut bytes = generate::model(&recipe(&["Part=1", "compression=none"])).unwrap();
         let name = b"\x08\x00\x00\x00Anchored";
         let at = bytes
             .windows(name.len())

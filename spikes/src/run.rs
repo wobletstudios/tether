@@ -1,6 +1,5 @@
 use crate::generate;
 use crate::report;
-use rbx_binary::CompressionType;
 use serde::{Deserialize, Serialize};
 use tiny_http::{Response, Server};
 
@@ -105,15 +104,12 @@ impl Session {
 }
 
 fn generated(query: &str) -> Result<Vec<u8>, String> {
-    let mut compression = CompressionType::Lz4;
-    let mut mixes = Vec::new();
-    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        match pair.strip_prefix("compression=") {
-            Some(name) => compression = generate::parse_compression(name)?,
-            None => mixes.push(pair.to_string()),
-        }
-    }
-    generate::model(&generate::parse_mixes(&mixes)?, compression)
+    let words: Vec<String> = query
+        .split('&')
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect();
+    generate::model(&generate::parse_recipe(&words)?)
 }
 
 impl Reply {

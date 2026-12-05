@@ -177,15 +177,16 @@ impl fmt::Display for Chunk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::generate::{self, Mix};
+    use crate::generate::{self, tests::recipe};
     use rbx_binary::CompressionType;
 
     fn model(compression: CompressionType) -> Vec<u8> {
-        let parts = Mix {
-            class: "Part".to_string(),
-            count: 3,
+        let word = match compression {
+            CompressionType::Lz4 => "compression=lz4",
+            CompressionType::Zstd => "compression=zstd",
+            CompressionType::None => "compression=none",
         };
-        generate::model(&[parts], compression).unwrap()
+        generate::model(&recipe(&["Part=3", word])).unwrap()
     }
 
     #[test]

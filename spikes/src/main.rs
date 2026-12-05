@@ -13,9 +13,13 @@ Checks the engine behaviour tether depends on
 Usage: harness <command>
 
 Commands:
-  generate <file> [--compression lz4|zstd|none] <Class=count>...
-                                     Write a .rbxm or .rbxl holding that many instances of each class,
-                                     as children of one folder named Generated
+  generate <file> <word>...          Write a .rbxm or .rbxl of generated instances. Words:
+                                       Class=count     that many instances of a class, under one folder
+                                       compression=K   lz4 (the default), zstd or none
+                                       roots           every instance is a root, with no folder
+                                       stale           each carries a property the engine never had
+                                       retyped         Anchored is written as a string
+                                       mesh            each MeshPart carries a mesh id
   chunks <file>                      List the chunks of a .rbxm or .rbxl: size stored, size unpacked,
                                      compression, and the class or property each one holds
   run <experiment> [argument]...     Hand an experiment to the harness plugin in an open Studio window,
