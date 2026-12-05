@@ -6,5 +6,7 @@ description = "Experiments that check the engine behaviour tether depends on"
 publish = false
 
 [dependencies]
+lz4_flex = "0.13"
 rbx_binary = "3"
 rbx_dom_weak = "4"
+zstd = "0.13"

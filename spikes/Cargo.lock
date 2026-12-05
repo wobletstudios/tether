@@ -162,8 +162,10 @@ dependencies = [
 name = "harness"
 version = "0.0.0"
 dependencies = [
+ "lz4_flex",
  "rbx_binary",
  "rbx_dom_weak",
+ "zstd",
 ]
 
 [[package]]

@@ -1,3 +1,4 @@
+mod chunks;
 mod generate;
 
 use std::env;
@@ -12,6 +13,8 @@ Commands:
   generate <file> [--compression lz4|zstd|none] <Class=count>...
                                      Write a .rbxm or .rbxl holding that many instances of each class,
                                      as children of one folder named Generated
+  chunks <file>                      List the chunks of a .rbxm or .rbxl: size stored, size unpacked,
+                                     compression, and the class or property each one holds
 
 Options:
   -h, --help                         Print this help
@@ -35,6 +38,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
     };
     match command.as_str() {
         "generate" => generate::run(rest),
+        "chunks" => chunks::run(rest),
         "-h" | "--help" => {
             print!("{HELP}");
             Ok(())
