@@ -1,3 +1,4 @@
+use rbx_binary::{CompressionType, Serializer};
 use rbx_dom_weak::types::{Attributes, CFrame, Matrix3, Ref, Tags, Vector3};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 use std::fs;
@@ -10,14 +11,18 @@ pub struct Mix {
 }
 
 pub fn run(arguments: &[String]) -> Result<(), String> {
-    let Some((output, mixes)) = arguments.split_first() else {
+    let Some((output, rest)) = arguments.split_first() else {
         return Err("generate needs a file and at least one Class=count".to_string());
+    };
+    let (compression, mixes) = match rest {
+        [flag, name, mixes @ ..] if flag == "--compression" => (parse_compression(name)?, mixes),
+        mixes => (CompressionType::Lz4, mixes),
     };
     let mixes = parse_mixes(mixes)?;
     let path = Path::new(output);
     let bytes = match path.extension().and_then(|extension| extension.to_str()) {
-        Some("rbxm") => model(&mixes)?,
-        Some("rbxl") => place(&mixes)?,
+        Some("rbxm") => model(&mixes, compression)?,
+        Some("rbxl") => place(&mixes, compression)?,
         _ => return Err(format!("{output} must end in .rbxm or .rbxl")),
     };
     if let Some(folder) = path.parent() {
@@ -26,6 +31,17 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     fs::write(path, &bytes).map_err(|error| format!("{output}: {error}"))?;
     println!("wrote {output}: {} bytes", bytes.len());
     Ok(())
+}
+
+pub fn parse_compression(name: &str) -> Result<CompressionType, String> {
+    match name {
+        "lz4" => Ok(CompressionType::Lz4),
+        "zstd" => Ok(CompressionType::Zstd),
+        "none" => Ok(CompressionType::None),
+        other => Err(format!(
+            "`{other}` is not a compression; use lz4, zstd or none"
+        )),
+    }
 }
 
 pub fn parse_mixes(arguments: &[String]) -> Result<Vec<Mix>, String> {
@@ -46,15 +62,15 @@ pub fn parse_mixes(arguments: &[String]) -> Result<Vec<Mix>, String> {
         .collect()
 }
 
-pub fn model(mixes: &[Mix]) -> Result<Vec<u8>, String> {
+pub fn model(mixes: &[Mix], compression: CompressionType) -> Result<Vec<u8>, String> {
     let dom = WeakDom::new(generated(mixes));
-    write(&dom, &[dom.root_ref()])
+    write(&dom, &[dom.root_ref()], compression)
 }
 
-pub fn place(mixes: &[Mix]) -> Result<Vec<u8>, String> {
+pub fn place(mixes: &[Mix], compression: CompressionType) -> Result<Vec<u8>, String> {
     let workspace = InstanceBuilder::new("Workspace").with_child(generated(mixes));
     let dom = WeakDom::new(InstanceBuilder::new("DataModel").with_child(workspace));
-    write(&dom, dom.root().children())
+    write(&dom, dom.root().children(), compression)
 }
 
 fn generated(mixes: &[Mix]) -> InstanceBuilder {
@@ -92,9 +108,12 @@ fn instance(class: &str, index: usize) -> InstanceBuilder {
     }
 }
 
-fn write(dom: &WeakDom, roots: &[Ref]) -> Result<Vec<u8>, String> {
+fn write(dom: &WeakDom, roots: &[Ref], compression: CompressionType) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
-    rbx_binary::to_writer(&mut bytes, dom, roots).map_err(|error| error.to_string())?;
+    Serializer::new()
+        .compression_type(compression)
+        .serialize(&mut bytes, dom, roots)
+        .map_err(|error| error.to_string())?;
     Ok(bytes)
 }
 
@@ -125,23 +144,41 @@ mod tests {
 
     #[test]
     fn a_model_reads_back_as_one_folder_holding_every_instance_in_order() {
-        let dom = rbx_binary::from_reader(model(&mixes()).unwrap().as_slice()).unwrap();
+        for compression in [
+            CompressionType::Lz4,
+            CompressionType::Zstd,
+            CompressionType::None,
+        ] {
+            let bytes = model(&mixes(), compression).unwrap();
+            let dom = rbx_binary::from_reader(bytes.as_slice()).unwrap();
 
-        assert_eq!(child_names(&dom, dom.root_ref()), ["Generated"]);
-        let folder = dom.root().children()[0];
-        assert_eq!(
-            child_names(&dom, folder),
-            ["Part1", "Part2", "Part3", "Script1", "Script2"]
-        );
+            assert_eq!(child_names(&dom, dom.root_ref()), ["Generated"]);
+            let folder = dom.root().children()[0];
+            assert_eq!(
+                child_names(&dom, folder),
+                ["Part1", "Part2", "Part3", "Script1", "Script2"]
+            );
+        }
     }
 
     #[test]
     fn a_place_reads_back_with_the_folder_under_workspace() {
-        let dom = rbx_binary::from_reader(place(&mixes()).unwrap().as_slice()).unwrap();
+        let bytes = place(&mixes(), CompressionType::Lz4).unwrap();
+        let dom = rbx_binary::from_reader(bytes.as_slice()).unwrap();
 
         assert_eq!(child_names(&dom, dom.root_ref()), ["Workspace"]);
         let workspace = dom.root().children()[0];
         assert_eq!(child_names(&dom, workspace), ["Generated"]);
+    }
+
+    #[test]
+    fn an_unknown_compression_is_refused() {
+        let refusal = parse_compression("gzip").unwrap_err();
+
+        assert_eq!(
+            refusal,
+            "`gzip` is not a compression; use lz4, zstd or none"
+        );
     }
 
     #[test]

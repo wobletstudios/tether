@@ -9,7 +9,8 @@ Checks the engine behaviour tether depends on
 Usage: harness <command>
 
 Commands:
-  generate <file> <Class=count>...   Write a .rbxm or .rbxl holding that many instances of each class,
+  generate <file> [--compression lz4|zstd|none] <Class=count>...
+                                     Write a .rbxm or .rbxl holding that many instances of each class,
                                      as children of one folder named Generated
 
 Options:
