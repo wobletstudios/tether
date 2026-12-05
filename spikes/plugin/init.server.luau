@@ -6,9 +6,12 @@ type Experiment = (arguments: { string }, note: (line: string) -> ()) -> ()
 
 local EXPERIMENTS: { [string]: Experiment } = {
     archivable = require("@self/Experiments/Archivable"),
+    calls = require("@self/Experiments/Calls"),
     changed = require("@self/Experiments/Changed"),
     copies = require("@self/Experiments/Copies"),
+    cost = require("@self/Experiments/Cost"),
     editing = require("@self/Experiments/Editing"),
+    http = require("@self/Experiments/Http"),
     load = require("@self/Experiments/Load"),
     order = require("@self/Experiments/Order"),
     refs = require("@self/Experiments/Refs"),
@@ -16,6 +19,7 @@ local EXPERIMENTS: { [string]: Experiment } = {
     signals = require("@self/Experiments/Signals"),
     stale = require("@self/Experiments/Stale"),
     undo = require("@self/Experiments/Undo"),
+    update = require("@self/Experiments/Update"),
 }
 
 local SECONDS_BETWEEN_LOOKS: number = 1
