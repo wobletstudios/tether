@@ -1,9 +1,13 @@
 use crate::chunks::{self, Compression};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use rbx_dom_weak::WeakDom;
+use rbx_dom_weak::types::{Ref, Variant};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+
+const LONGEST_VALUE_SHOWN: usize = 160;
 
 thread_local! {
     static HEARD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -34,6 +38,52 @@ pub fn describe(bytes: &[u8]) -> Vec<String> {
     });
     lines.extend(read.heard);
     lines
+}
+
+pub fn dump(bytes: &[u8]) -> Value {
+    let read = read(bytes);
+    match &read.dom {
+        Ok(dom) => json!({
+            "roots": nodes(dom, dom.root().children()),
+            "heard": read.heard,
+        }),
+        Err(error) => json!({ "error": error.to_string(), "heard": read.heard }),
+    }
+}
+
+fn nodes(dom: &WeakDom, referents: &[Ref]) -> Vec<Value> {
+    referents
+        .iter()
+        .filter_map(|&referent| dom.get_by_ref(referent))
+        .map(|instance| {
+            let properties: BTreeMap<String, String> = instance
+                .properties
+                .iter()
+                .map(|(name, value)| (name.to_string(), shown(dom, value)))
+                .collect();
+            json!({
+                "name": instance.name,
+                "class": instance.class.as_str(),
+                "properties": properties,
+                "children": nodes(dom, instance.children()),
+            })
+        })
+        .collect()
+}
+
+fn shown(dom: &WeakDom, value: &Variant) -> String {
+    if let Variant::Ref(target) = value {
+        return match dom.get_by_ref(*target) {
+            Some(instance) => format!("-> {}", instance.name),
+            None => "-> nothing".to_string(),
+        };
+    }
+    let text = format!("{value:?}");
+    if text.chars().count() <= LONGEST_VALUE_SHOWN {
+        return text;
+    }
+    let start: String = text.chars().take(LONGEST_VALUE_SHOWN).collect();
+    format!("{start}... ({} characters)", text.chars().count())
 }
 
 fn read(bytes: &[u8]) -> Read {
@@ -119,6 +169,26 @@ mod tests {
             &lines[2..],
             ["rbx_binary read 6 instances: Folder x1, Part x3, Script x2"]
         );
+    }
+
+    #[test]
+    fn a_dump_shows_each_instance_with_its_properties_and_children() {
+        let dumped = dump(&model());
+
+        let folder = &dumped["roots"][0];
+        assert_eq!(folder["name"], "Generated");
+        assert_eq!(folder["children"][3]["name"], "Script1");
+        assert_eq!(
+            folder["children"][3]["properties"]["Source"],
+            "String(\"return 1\\n\")"
+        );
+    }
+
+    #[test]
+    fn a_dump_of_unreadable_bytes_says_why() {
+        let dumped = dump(b"<roblox xmlns");
+
+        assert!(dumped["error"].is_string(), "{dumped}");
     }
 
     #[test]

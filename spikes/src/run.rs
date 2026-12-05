@@ -89,6 +89,15 @@ impl Session {
                 status: 200,
                 body: report::describe(body).join("\n").into_bytes(),
             },
+            ("POST", "/dump") => Reply::json(&report::dump(body)),
+            ("POST", "/echo") => Reply {
+                status: 200,
+                body: body.to_vec(),
+            },
+            ("POST", "/floats") => match float_bits(body) {
+                Ok(halves) => Reply::json(&halves),
+                Err(refusal) => Reply::refusal(400, &refusal),
+            },
             ("POST", "/result") => match serde_json::from_slice(body) {
                 Ok(outcome) => {
                     self.outcome = Some(outcome);
@@ -110,6 +119,18 @@ fn generated(query: &str) -> Result<Vec<u8>, String> {
         .map(str::to_string)
         .collect();
     generate::model(&generate::parse_recipe(&words)?)
+}
+
+fn float_bits(body: &[u8]) -> Result<Vec<Option<[u32; 2]>>, String> {
+    let values: Vec<serde_json::Value> =
+        serde_json::from_slice(body).map_err(|error| error.to_string())?;
+    Ok(values
+        .iter()
+        .map(|value| {
+            let bits = value.as_f64()?.to_bits();
+            Some([bits as u32, (bits >> 32) as u32])
+        })
+        .collect())
 }
 
 impl Reply {
@@ -207,6 +228,23 @@ mod tests {
             description.lines().last(),
             Some("rbx_binary read 3 instances: Folder x1, Part x2")
         );
+    }
+
+    #[test]
+    fn floats_are_answered_as_the_two_halves_of_their_bits() {
+        let reply = session().answer("POST", "/floats", b"[1.0, -0.0, \"text\"]");
+
+        assert_eq!(
+            String::from_utf8(reply.body).unwrap(),
+            "[[0,1072693248],[0,2147483648],null]"
+        );
+    }
+
+    #[test]
+    fn an_echo_answers_with_the_bytes_it_was_sent() {
+        let reply = session().answer("POST", "/echo", &[0, 255, 128]);
+
+        assert_eq!(reply.body, [0, 255, 128]);
     }
 
     #[test]
