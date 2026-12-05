@@ -5,8 +5,13 @@ local server = require("@self/Server")
 type Experiment = (arguments: { string }, note: (line: string) -> ()) -> ()
 
 local EXPERIMENTS: { [string]: Experiment } = {
+    archivable = require("@self/Experiments/Archivable"),
+    copies = require("@self/Experiments/Copies"),
     load = require("@self/Experiments/Load"),
+    order = require("@self/Experiments/Order"),
+    refs = require("@self/Experiments/Refs"),
     save = require("@self/Experiments/Save"),
+    stale = require("@self/Experiments/Stale"),
 }
 
 local SECONDS_BETWEEN_LOOKS: number = 1

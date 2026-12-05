@@ -149,10 +149,11 @@ mod tests {
         );
 
         let experiments = dom.get_by_ref(script.children()[0]).unwrap();
-        let load = dom.get_by_ref(experiments.children()[0]).unwrap();
-        assert_eq!(
-            (load.class.as_str(), load.name.as_str()),
-            ("ModuleScript", "Load")
-        );
+        let packed = experiments
+            .children()
+            .iter()
+            .map(|&child| dom.get_by_ref(child).unwrap())
+            .any(|child| child.class == "ModuleScript" && child.name == "Load");
+        assert!(packed, "Experiments/Load.luau was not packed");
     }
 }

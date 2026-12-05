@@ -49,6 +49,14 @@ function server.post(route: string, bytes: buffer): string
     return request("POST", route, buffer.tostring(bytes))
 end
 
+function server.json(route: string, body: string): any
+    return httpService:JSONDecode(request("POST", route, body))
+end
+
+function server.dump(bytes: buffer): any
+    return server.json("/dump", buffer.tostring(bytes))
+end
+
 function server.result(outcome: Outcome): ()
     request("POST", "/result", httpService:JSONEncode(outcome))
 end
