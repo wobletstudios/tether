@@ -16,8 +16,11 @@ local EXPERIMENTS: { [string]: Experiment } = {
     order = require("@self/Experiments/Order"),
     refs = require("@self/Experiments/Refs"),
     save = require("@self/Experiments/Save"),
+    services = require("@self/Experiments/Services"),
     signals = require("@self/Experiments/Signals"),
+    socket = require("@self/Experiments/Socket"),
     stale = require("@self/Experiments/Stale"),
+    terrain = require("@self/Experiments/Terrain"),
     undo = require("@self/Experiments/Undo"),
     update = require("@self/Experiments/Update"),
 }

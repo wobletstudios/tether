@@ -1,8 +1,10 @@
 mod chunks;
 mod generate;
 mod plugin;
+mod reflection;
 mod report;
 mod run;
+mod socket;
 
 use std::env;
 use std::process::ExitCode;

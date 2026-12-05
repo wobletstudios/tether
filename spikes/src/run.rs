@@ -1,7 +1,9 @@
 use crate::generate;
+use crate::reflection;
 use crate::report;
+use crate::socket;
 use serde::{Deserialize, Serialize};
-use tiny_http::{Response, Server};
+use tiny_http::{Header, Request, Response, Server};
 
 const PORT: u16 = 34890;
 
@@ -42,6 +44,15 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
 
     loop {
         let mut request = server.recv().map_err(|error| error.to_string())?;
+        if let Some(key) = socket_key(&request) {
+            let accept = Header::from_bytes("Sec-WebSocket-Accept", socket::accept_key(&key))
+                .map_err(|()| "the accept key is not a header value".to_string())?;
+            let mut stream = request.upgrade("websocket", Response::empty(101).with_header(accept));
+            if let Err(error) = socket::echo(&mut stream) {
+                eprintln!("the socket ended: {error}");
+            }
+            continue;
+        }
         let mut body = Vec::new();
         request
             .as_reader()
@@ -89,6 +100,11 @@ impl Session {
                 status: 200,
                 body: report::describe(body).join("\n").into_bytes(),
             },
+            ("GET", "/properties") => {
+                let classes: Vec<&str> =
+                    query.split('&').filter(|class| !class.is_empty()).collect();
+                Reply::json(&reflection::properties(&classes))
+            }
             ("POST", "/dump") => Reply::json(&report::dump(body)),
             ("POST", "/echo") => Reply {
                 status: 200,
@@ -119,6 +135,17 @@ fn generated(query: &str) -> Result<Vec<u8>, String> {
         .map(str::to_string)
         .collect();
     generate::model(&generate::parse_recipe(&words)?)
+}
+
+fn socket_key(request: &Request) -> Option<String> {
+    if request.url() != "/socket" {
+        return None;
+    }
+    request
+        .headers()
+        .iter()
+        .find(|header| header.field.equiv("Sec-WebSocket-Key"))
+        .map(|header| header.value.as_str().to_string())
 }
 
 fn float_bits(body: &[u8]) -> Result<Vec<Option<[u32; 2]>>, String> {

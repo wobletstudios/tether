@@ -71,15 +71,28 @@ return function(_arguments: { string }, note: (line: string) -> ()): ()
         (folder :: any).IconTint = Color3.new(1, 0, 0)
     end)
 
-    local recording: string? = changeHistoryService:TryBeginRecording("HarnessProbe")
+    local settled: string? = changeHistoryService:TryBeginRecording("HarnessSettle", "HarnessSettle")
+    if settled then
+        changeHistoryService:FinishRecording(settled, Enum.FinishRecordingOperation.Commit)
+    end
+    runService.Heartbeat:Wait()
+
+    local recording: string? = changeHistoryService:TryBeginRecording("HarnessProbe", "HarnessProbe")
     if recording then
         part.Transparency = 0.9
         changeHistoryService:FinishRecording(recording, Enum.FinishRecordingOperation.Commit)
         runService.Heartbeat:Wait()
-        fired("an undo of a recorded write", function(): ()
-            changeHistoryService:Undo()
-        end)
-        note(`after that undo, Transparency is {part.Transparency}`)
+        runService.Heartbeat:Wait()
+
+        local canUndo: boolean, action: string? = changeHistoryService:GetCanUndo()
+        if canUndo and action == "HarnessProbe" then
+            fired("an undo of a recorded write", function(): ()
+                changeHistoryService:Undo()
+            end)
+            note(`  after that undo, Transparency is {part.Transparency} and the part is {if part.Parent then "still parented" else "unparented"}`)
+        else
+            note(`an undo: the next undo is "{action}", not ours, so it was left alone`)
+        end
     else
         note("an undo: no recording could be started")
     end

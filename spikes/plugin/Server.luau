@@ -49,6 +49,10 @@ function server.post(route: string, bytes: buffer): string
     return request("POST", route, buffer.tostring(bytes))
 end
 
+function server.table(route: string): any
+    return httpService:JSONDecode(request("GET", route))
+end
+
 function server.json(route: string, body: string): any
     return httpService:JSONDecode(request("POST", route, body))
 end
