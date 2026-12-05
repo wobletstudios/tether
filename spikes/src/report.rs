@@ -82,7 +82,7 @@ fn classes(dom: &WeakDom) -> String {
 
 impl Log for Listener {
     fn enabled(&self, metadata: &Metadata) -> bool {
-        metadata.level() <= Level::Debug
+        metadata.level() <= Level::Debug && metadata.target().starts_with("rbx_binary")
     }
 
     fn log(&self, record: &Record) {
@@ -173,6 +173,26 @@ mod tests {
                 .iter()
                 .any(|line| line.starts_with("rbx_binary warn: ")),
             "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn only_what_rbx_binary_says_is_heard() {
+        HEARD.with(|heard| heard.borrow_mut().clear());
+
+        for target in ["rbx_reflection_database", "rbx_binary::deserializer::state"] {
+            Listener.log(
+                &Record::builder()
+                    .target(target)
+                    .level(Level::Debug)
+                    .args(format_args!("said by {target}"))
+                    .build(),
+            );
+        }
+
+        assert_eq!(
+            HEARD.take(),
+            ["rbx_binary debug: said by rbx_binary::deserializer::state"]
         );
     }
 }
