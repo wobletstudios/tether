@@ -6,6 +6,7 @@ type Experiment = (arguments: { string }, note: (line: string) -> ()) -> ()
 
 local EXPERIMENTS: { [string]: Experiment } = {
     load = require("@self/Experiments/Load"),
+    save = require("@self/Experiments/Save"),
 }
 
 local SECONDS_BETWEEN_LOOKS: number = 1

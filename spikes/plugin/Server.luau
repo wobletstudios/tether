@@ -45,6 +45,10 @@ function server.get(route: string): buffer
     return buffer.fromstring(request("GET", route))
 end
 
+function server.post(route: string, bytes: buffer): string
+    return request("POST", route, buffer.tostring(bytes))
+end
+
 function server.result(outcome: Outcome): ()
     request("POST", "/result", httpService:JSONEncode(outcome))
 end
