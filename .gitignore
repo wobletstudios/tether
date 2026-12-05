@@ -1,0 +1,5 @@
+# Build files
+/spikes/target
+
+# What the harness writes
+/spikes/out

@@ -1,0 +1,10 @@
+[package]
+name = "harness"
+version = "0.0.0"
+edition = "2024"
+description = "Experiments that check the engine behaviour tether depends on"
+publish = false
+
+[dependencies]
+rbx_binary = "3"
+rbx_dom_weak = "4"
