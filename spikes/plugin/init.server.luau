@@ -6,12 +6,16 @@ type Experiment = (arguments: { string }, note: (line: string) -> ()) -> ()
 
 local EXPERIMENTS: { [string]: Experiment } = {
     archivable = require("@self/Experiments/Archivable"),
+    changed = require("@self/Experiments/Changed"),
     copies = require("@self/Experiments/Copies"),
+    editing = require("@self/Experiments/Editing"),
     load = require("@self/Experiments/Load"),
     order = require("@self/Experiments/Order"),
     refs = require("@self/Experiments/Refs"),
     save = require("@self/Experiments/Save"),
+    signals = require("@self/Experiments/Signals"),
     stale = require("@self/Experiments/Stale"),
+    undo = require("@self/Experiments/Undo"),
 }
 
 local SECONDS_BETWEEN_LOOKS: number = 1
