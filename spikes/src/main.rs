@@ -1,5 +1,6 @@
 mod chunks;
 mod generate;
+mod run;
 
 use std::env;
 use std::process::ExitCode;
@@ -15,6 +16,8 @@ Commands:
                                      as children of one folder named Generated
   chunks <file>                      List the chunks of a .rbxm or .rbxl: size stored, size unpacked,
                                      compression, and the class or property each one holds
+  run <experiment> [argument]...     Hand an experiment to the harness plugin in an open Studio window,
+                                     serve what it asks for, and print what it found
 
 Options:
   -h, --help                         Print this help
@@ -39,6 +42,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
     match command.as_str() {
         "generate" => generate::run(rest),
         "chunks" => chunks::run(rest),
+        "run" => run::run(rest),
         "-h" | "--help" => {
             print!("{HELP}");
             Ok(())
