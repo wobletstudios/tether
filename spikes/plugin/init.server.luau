@@ -1,0 +1,60 @@
+local runService = game:GetService("RunService")
+
+local server = require("@self/Server")
+
+type Experiment = (arguments: { string }, note: (line: string) -> ()) -> ()
+
+local EXPERIMENTS: { [string]: Experiment } = {}
+
+local SECONDS_BETWEEN_LOOKS: number = 1
+
+local function names(): string
+    local sorted: { string } = {}
+    for name in EXPERIMENTS do
+        table.insert(sorted, name)
+    end
+    table.sort(sorted)
+
+    return table.concat(sorted, ", ")
+end
+
+local function run(offer: server.Offer): server.Outcome
+    local lines: { string } = {}
+
+    local function note(line: string): ()
+        table.insert(lines, line)
+        print(`[harness] {line}`)
+    end
+
+    local experiment: Experiment? = EXPERIMENTS[offer.experiment]
+    if not experiment then
+        note(`no experiment is named {offer.experiment}; there are: {names()}`)
+        return { ok = false, lines = lines }
+    end
+
+    local ok: boolean, problem: any = pcall(experiment, offer.arguments, note)
+    if not ok then
+        note(`stopped: {problem}`)
+    end
+
+    return { ok = ok, lines = lines }
+end
+
+if not runService:IsEdit() then
+    return
+end
+
+local looking: boolean = true
+
+plugin.Unloading:Connect(function(): ()
+    looking = false
+end)
+
+while looking do
+    local offer: server.Offer? = server.next()
+    if offer then
+        pcall(server.result, run(offer))
+    end
+
+    task.wait(SECONDS_BETWEEN_LOOKS)
+end
