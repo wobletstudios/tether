@@ -1,5 +1,6 @@
 mod chunks;
 mod generate;
+mod report;
 mod run;
 
 use std::env;

@@ -1,4 +1,5 @@
 use crate::generate;
+use crate::report;
 use rbx_binary::CompressionType;
 use serde::{Deserialize, Serialize};
 use tiny_http::{Response, Server};
@@ -84,6 +85,10 @@ impl Session {
             ("GET", "/generate.rbxm") => match generated(query) {
                 Ok(body) => Reply { status: 200, body },
                 Err(refusal) => Reply::refusal(400, &refusal),
+            },
+            ("POST", "/report") => Reply {
+                status: 200,
+                body: report::describe(body).join("\n").into_bytes(),
             },
             ("POST", "/result") => match serde_json::from_slice(body) {
                 Ok(outcome) => {
@@ -191,6 +196,20 @@ mod tests {
         assert_eq!(
             String::from_utf8(reply.body).unwrap(),
             "`Part=many` is not Class=count, as in Part=1000"
+        );
+    }
+
+    #[test]
+    fn posted_bytes_are_answered_with_their_description() {
+        let model = session().answer("GET", "/generate.rbxm?Part=2", b"").body;
+
+        let reply = session().answer("POST", "/report", &model);
+
+        assert_eq!(reply.status, 200);
+        let description = String::from_utf8(reply.body).unwrap();
+        assert_eq!(
+            description.lines().last(),
+            Some("rbx_binary read 3 instances: Folder x1, Part x2")
         );
     }
 
