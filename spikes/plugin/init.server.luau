@@ -4,7 +4,9 @@ local server = require("@self/Server")
 
 type Experiment = (arguments: { string }, note: (line: string) -> ()) -> ()
 
-local EXPERIMENTS: { [string]: Experiment } = {}
+local EXPERIMENTS: { [string]: Experiment } = {
+    load = require("@self/Experiments/Load"),
+}
 
 local SECONDS_BETWEEN_LOOKS: number = 1
 

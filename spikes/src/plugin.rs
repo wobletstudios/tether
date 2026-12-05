@@ -133,10 +133,26 @@ mod tests {
         };
         assert!(source.contains("require(\"@self/Server\")"));
 
-        let server = dom.get_by_ref(script.children()[0]).unwrap();
+        let children: Vec<(&str, &str)> = script
+            .children()
+            .iter()
+            .map(|&child| dom.get_by_ref(child).unwrap())
+            .map(|child| (child.class.as_str(), child.name.as_str()))
+            .collect();
         assert_eq!(
-            (server.class.as_str(), server.name.as_str()),
-            ("ModuleScript", "Server")
+            children,
+            [
+                ("Folder", "Experiments"),
+                ("ModuleScript", "Measure"),
+                ("ModuleScript", "Server")
+            ]
+        );
+
+        let experiments = dom.get_by_ref(script.children()[0]).unwrap();
+        let load = dom.get_by_ref(experiments.children()[0]).unwrap();
+        assert_eq!(
+            (load.class.as_str(), load.name.as_str()),
+            ("ModuleScript", "Load")
         );
     }
 }

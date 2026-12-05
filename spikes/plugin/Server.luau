@@ -41,6 +41,10 @@ function server.next(): Offer?
     return httpService:JSONDecode(response.Body)
 end
 
+function server.get(route: string): buffer
+    return buffer.fromstring(request("GET", route))
+end
+
 function server.result(outcome: Outcome): ()
     request("POST", "/result", httpService:JSONEncode(outcome))
 end
