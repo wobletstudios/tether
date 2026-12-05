@@ -1,5 +1,6 @@
 mod chunks;
 mod generate;
+mod plugin;
 mod report;
 mod run;
 
@@ -19,6 +20,9 @@ Commands:
                                      compression, and the class or property each one holds
   run <experiment> [argument]...     Hand an experiment to the harness plugin in an open Studio window,
                                      serve what it asks for, and print what it found
+  plugin install                     Pack the Luau in plugin/ into a model in Studio's plugins folder,
+                                     replacing any copy installed before
+  plugin uninstall                   Remove that model
 
 Options:
   -h, --help                         Print this help
@@ -44,6 +48,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
         "generate" => generate::run(rest),
         "chunks" => chunks::run(rest),
         "run" => run::run(rest),
+        "plugin" => plugin::run(rest),
         "-h" | "--help" => {
             print!("{HELP}");
             Ok(())
