@@ -56,7 +56,7 @@ One of the things kept in step with the [tree](#tree): the [files view](#files-v
 
 #### source
 
-`forms::Source { form, path, nested }`: where one instance lives on disk. Only an instance with files of its own has one; the instances inside a model file do not, and are reached through the nearest ancestor that has one.
+`forms::Source { form, path, init }`: where one instance lives on disk. Only an instance with files of its own has one; the instances inside a model file do not, and are reached through the nearest ancestor that has one.
 
 #### form
 
@@ -64,7 +64,7 @@ How an instance is stored (`forms::Form`): `Project` (declared in the project fi
 
 #### nested
 
-`Source.nested`: the instance is a folder holding an [init file](#init-file), and the source's `path` is the folder, not the file.
+A source whose `init` is set: the instance is a folder holding an [init file](#init-file). The source's `path` is the folder, and `init` is that file's name. A source read from disk names the file found there (`init.lua` stays `init.lua`); a source the [layout](#layout) produces names it `init` plus the form's own ending (`Form::init`), which for a script is always a `.luau` one.
 
 #### kind
 

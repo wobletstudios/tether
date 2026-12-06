@@ -97,7 +97,7 @@ The stage `build`, `sourcemap` and `serve` all begin with. It loads the [project
            class = node.class_name ?? inferred(name, parent_class)
                    ?? error "`<name>` needs a `$className` or a `$path`"
            described = Described::of(new instance <class> named <name>,
-                                     Source { form: Project, path: project.file, nested: false })
+                                     Source { form: Project, path: project.file, init: None })
            if node.ignore_unknown != Some(false): described.open += root
        for (property, written) in node.properties:
            property = reflection::canonical_name(described.class, property)
@@ -130,11 +130,11 @@ The stage `build`, `sourcemap` and `serve` all begin with. It loads the [project
        match named.kind:
            Meta   -> return None                         # read with its instance, by with_meta
            Script -> described = Described::of(script::read(kind, stem, bytes, emit_legacy_scripts),
-                                               Source { Script(kind), path, nested: false })
+                                               Source { Script(kind), path, init: None })
                      described.seen += (path, hash(bytes))
                      return with_meta(described, <stem>.meta.json beside path, may_set_class: false)
            Model  -> model = model::read(bytes, stem)    # error "<path>: <why>"
-                     described = Described::of(model.root, Source { Model, path, nested: false })
+                     described = Described::of(model.root, Source { Model, path, init: None })
                      described.unknown = model.unknown
                      described.lost    = model.lost, each paired with path
                      described.seen   += (path, hash(bytes))
@@ -150,13 +150,13 @@ The stage `build`, `sourcemap` and `serve` all begin with. It loads the [project
        if 2 or more: error "<path>: holds more than one init file; <second> is the second"
        match the one init:
            Script file -> described = script::read(kind, folder name, bytes, ...)
-                          source = Source { Script(kind), path: folder, nested: true }
+                          source = Source { Script(kind), path: folder, init: the init file's name }
                           seen += (init file, hash)
            Model file  -> described = model::read(bytes, folder name)   # error "<init file>: <why>"
-                          source = Source { Model, path: folder, nested: true }
+                          source = Source { Model, path: folder, init: the init file's name }
                           unknown, lost (paired with the init file), seen += (init file, hash)
            none        -> described = Folder named <folder name>
-                          source = Source { Directory, path: folder, nested: false }
+                          source = Source { Directory, path: folder, init: None }
        described = with_meta(described, path/init.meta.json, may_set_class: no init file)
        children = entries.par_iter().map(entry)          # in parallel, results kept in sorted order
        for child in children:                            # the first Err in sorted order is returned
@@ -457,6 +457,6 @@ Every failure ends the stage with one `Err(String)`; nothing is partly read.
 | `lost` | `(file, Lost)` from model files. |
 | `seen` | `(path, hash)` of every file read. |
 
-`Source` (`cli/src/files/forms.rs`): `form` (`Project`, `Directory`, `Script(kind)`, `Model`), `path` (the file, or the folder when [nested](README.md#nested) or a directory, or the project file), `nested` (the instance is a folder with an init file). `Source::file()` gives the file holding the instance itself (none for `Project` and `Directory`), `Source::folder()` the folder holding its children (when nested or a directory).
+`Source` (`cli/src/files/forms.rs`): `form` (`Project`, `Directory`, `Script(kind)`, `Model`), `path` (the file, or the folder when [nested](README.md#nested) or a directory, or the project file), `init` (the init file's name as read, when the instance is a folder with an init file). `Source::file()` gives the file holding the instance itself (none for `Project` and `Directory`; `path/init` when nested), `Source::folder()` the folder holding its children (when nested or a directory).
 
 `Change` (`cli/src/files.rs`): `base` (the [base](README.md#base) revision the change was read against; 0 here), `patch`, `fragment`, `arriving` (`sources: [(referent, Source)]`, `links: [Link]`).

@@ -89,6 +89,7 @@ Consequences worth knowing:
 
 - Adding the first script under a model in Studio turns `Name.rbxm` into a `Name/` directory, and removing the last one turns it back. Every script is therefore a text file, except under a model file the project names with `$path`: that stays one file, scripts included.
 - Properties of scripts and folders live in `Name.meta.json` / `init.meta.json` (`properties`, `attributes`, `className`, `name`, `ignoreUnknownInstances`). A value equal to the class default is left out.
+- A script read from a `.lua` file is written back as `.luau`, and the `.lua` file is removed. That includes `init.lua`. A `.lua` file the project file names directly with `$path` keeps its name.
 - A file keeps its name until its instance is renamed. Names a filesystem refuses (`a/b`, `CON`, `init`, a trailing dot) are written with `_` and the real name goes in the meta file's `name`. Siblings whose names differ only by case get `~2`, `~3`.
 - A reference that crosses files (a `PrimaryPart` or a weld's `Part0` pointing into a sibling file) is stored as Rojo's `Rojo_Id` and `Rojo_Target_<Property>` attributes and turned back into a reference on reading. The attributes never appear in Studio.
 - Project file settings read: `name`, `tree`, `emitLegacyScripts`, `globIgnorePaths`, and in the tree `$className`, `$path`, `$properties`, `$attributes`, `$ignoreUnknownInstances`. Rojo's serve and syncback settings are accepted with a warning and ignored.
@@ -135,10 +136,9 @@ src/Car.rbxm was rewritten without Part.Transparency, which this tether cannot r
 
 ## Known problems
 
-Found by reading the code closely; the first three were reproduced in tests. None is fixed yet.
+Found by reading the code closely; the first two were reproduced in tests. None is fixed yet.
 
 - **A rename in Studio that only changes case deletes the file** on a case-insensitive filesystem (macOS and Windows by default): `Maths` to `maths` removes `Maths.luau` and writes nothing in its place.
-- **A folder whose init file ends in `.lua`** gets an `init.luau` written beside it on the first edit from Studio, after which the folder no longer reads. The sourcemap also lists `init.luau` for such folders. Projects that use `.luau` throughout are not affected.
 - **A rename in Studio to a name with the same file name** (`a/b` to `a?b`, both stored as `a_b`) is not written.
 - **A Studio-wins first sync forgets `ignoreUnknownInstances`** on instances below a service. Instances Studio adds under them start being saved, and the setting is dropped from a meta file the next time tether rewrites it.
 - **Attributes of types that do not travel as JSON** (sequences, fonts, enum items) are removed in Studio when that instance's attributes are sent to it.

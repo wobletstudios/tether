@@ -620,7 +620,7 @@ impl Files<'_> {
             }
             Form::Model => {
                 let file = source.file().ok_or("a model without a file")?;
-                let held = if source.nested {
+                let held = if source.init.is_some() {
                     vec![placed.id]
                 } else {
                     tree.subtree(placed.id)
@@ -636,7 +636,7 @@ impl Files<'_> {
                     .collect();
                 dropped.sort();
                 dropped.dedup();
-                let meta = source.nested.then(|| {
+                let meta = source.init.is_some().then(|| {
                     let meta = meta::written(
                         &meta::Kept {
                             class,
@@ -700,11 +700,11 @@ impl Files<'_> {
                 let referent = tree
                     .referent(placed.id)
                     .ok_or("an instance left the tree")?;
-                let bytes = if !is_linked && !source.nested {
+                let bytes = if !is_linked && source.init.is_none() {
                     model::written(tree.dom(), referent)?
                 } else {
                     let mut copy = WeakDom::new(InstanceBuilder::new(FOLDER));
-                    let root = if source.nested {
+                    let root = if source.init.is_some() {
                         let holder = copy.root_ref();
                         copy.insert(
                             holder,
@@ -1087,6 +1087,45 @@ mod tests {
                 "src/Sums_.luau",
                 "src/Sums_.meta.json"
             ]
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+    }
+
+    #[test]
+    fn a_folder_read_from_init_lua_is_written_as_init_luau() {
+        let folder = laid_out(&[
+            ("src/init.lua", b"return 1\n"),
+            ("src/Lib/init.lua", b"return 2\n"),
+            ("src/Lib/Child.luau", b"return 3\n"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let shared = named(&synced.core.tree, SHARED);
+        let lib = named(&synced.core.tree, &format!("{SHARED}.Lib"));
+        assert_eq!(
+            within(&project, &synced.files.paths(shared)),
+            ["src/init.lua"]
+        );
+        assert_eq!(
+            within(&project, &synced.files.paths(lib)),
+            ["src/Lib/init.lua"]
+        );
+
+        for id in [shared, lib] {
+            from_studio(
+                &mut synced,
+                set(id, "Source", Variant::String("return 4\n".to_string())),
+                Fragment::empty(),
+            );
+        }
+
+        assert_eq!(
+            on_disk(&folder),
+            ["src/Lib/Child.luau", "src/Lib/init.luau", "src/init.luau"]
+        );
+        assert_eq!(
+            within(&project, &synced.files.paths(lib)),
+            ["src/Lib/init.luau"]
         );
         assert_the_files_read_back_as_the_tree(&synced, &project);
     }

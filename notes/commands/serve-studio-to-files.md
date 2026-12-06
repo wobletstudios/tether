@@ -441,7 +441,9 @@ A form flips when the rule's input changes, and the flip always comes through a 
 2. A non-folder instance gains its first script anywhere below or loses its last: `Name.rbxm` ↔ `Name/init.rbxm` with the children laid out beside it.
 3. A script's `RunContext` changes: its ending changes (`.server.luau` ↔ `.client.luau` and so on).
 
-The stem is kept through every flip. An instance recorded as `Directory` stays a directory whatever its class. A pinned instance keeps its recorded source exactly, whatever its shape: `Layout::kept` never re-forms it.
+The stem is kept through every flip. An instance recorded as `Directory` stays a directory whatever its class. A pinned instance keeps its recorded form and path, whatever its shape: `Layout::kept` never re-forms it.
+
+A source read from disk can name a `.lua` file: a script `Name.lua`, or an init file `init.lua`. `own` only gives `.luau` names, and `as_written` does the same for the init file of a pinned source. The placed source then differs from the recorded one, so the script is written at the `.luau` path and the `.lua` file leaves with the stale sweep. A `.lua` file the project file names directly with `$path` is the exception: its path is pinned.
 
 ### Placing a subtree
 

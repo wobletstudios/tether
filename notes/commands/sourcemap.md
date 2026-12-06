@@ -109,7 +109,7 @@ Each path is made relative to the project folder (`strip_prefix(project.folder)`
 | --- | --- | --- |
 | `Script(kind)`, not [nested](README.md#nested) | the script file | `<stem>.meta.json` beside it |
 | `Model`, not nested | the `.rbxm` file | (never read, so never listed) |
-| `Script(kind)`, nested | `<folder>/init<kind's ending>` | `<folder>/init.meta.json` |
+| `Script(kind)`, nested | `<folder>/<init>`, the init file as it was read (`init.lua` for a folder that has one) | `<folder>/init.meta.json` |
 | `Model`, nested | `<folder>/init.rbxm` | `<folder>/init.meta.json` |
 | `Directory` | none | `<folder>/init.meta.json` |
 
@@ -140,6 +140,5 @@ A batch closes after 30 ms without a new path, or once 250 ms have passed since 
 ## Edge cases
 
 - A change that only sets properties (an edited script, a changed meta file) does not make the sourcemap stale, because `forward` looks only at added, removed, moved and renamed instances. A meta file created beside an existing script, or deleted, changes what `Files::paths` lists for that script, but unless it also renames the script the sourcemap is not rewritten until some other change makes it stale.
-- A nested script read from a `.lua` init file (`init.lua`, `init.server.lua`, …) is listed as the `.luau` name, because `Source::file()` builds the name from `Script::ending()`, which only gives `.luau` endings. That file does not exist.
 - A path outside the project folder keeps its root component, and joining the components with `/` doubles the leading separator on Unix (`/work/shared/x.luau` becomes `//work/shared/x.luau`).
 - When `$path` names a single file, only that file is watched, so a meta file beside it is not.
