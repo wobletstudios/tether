@@ -1,12 +1,10 @@
 pub mod chunks;
 
 use crate::reflection;
-use log::{Level, LevelFilter, Log, Metadata, Record};
 use rbx_binary::{CompressionType, Deserializer, Serializer};
 use rbx_dom_weak::WeakDom;
 use rbx_dom_weak::types::Ref;
 use rbx_reflection::{PropertyKind, ReflectionDatabase};
-use std::cell::RefCell;
 use std::sync::Mutex;
 
 pub const TYPES_RBX_BINARY_KNOWS: [u8; 31] = [
@@ -25,14 +23,9 @@ static REMEMBERED: Mutex<Remembered> = Mutex::new(Remembered {
     database: None,
 });
 
-thread_local! {
-    static HEARD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
-
 pub struct Read {
     pub dom: WeakDom,
     pub lost: Vec<Lost>,
-    pub heard: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -66,8 +59,6 @@ struct Remembered {
     database: Option<&'static ReflectionDatabase<'static>>,
 }
 
-struct Listener;
-
 pub fn read(bytes: &[u8]) -> Result<Read, String> {
     let file = chunks::parse(bytes)?;
     let mut lost = of_unknown_types(&file)?;
@@ -77,18 +68,12 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
 
     for _ in 0..MOST_READS_OF_ONE_FILE {
         let database = database();
-        let attempt = heard(|| {
-            Deserializer::new()
-                .reflection_database(database)
-                .deserialize(current.as_slice())
-        });
-        let refusal = match attempt.result {
+        let attempt = Deserializer::new()
+            .reflection_database(database)
+            .deserialize(current.as_slice());
+        let refusal = match attempt {
             Ok(dom) => {
-                return Ok(Read {
-                    dom,
-                    lost,
-                    heard: attempt.heard,
-                });
+                return Ok(Read { dom, lost });
             }
             Err(error) => error.to_string(),
         };
@@ -136,23 +121,6 @@ impl Lost {
                 self.class, self.property
             ),
         }
-    }
-}
-
-struct Attempt<T> {
-    result: T,
-    heard: Vec<String>,
-}
-
-fn heard<T>(parse: impl FnOnce() -> T) -> Attempt<T> {
-    let _ = log::set_logger(&Listener);
-    log::set_max_level(LevelFilter::Warn);
-
-    HEARD.with(|heard| heard.borrow_mut().clear());
-    let result = parse();
-    Attempt {
-        result,
-        heard: HEARD.take(),
     }
 }
 
@@ -286,21 +254,6 @@ fn database() -> &'static ReflectionDatabase<'static> {
     let database: &'static ReflectionDatabase<'static> = Box::leak(Box::new(copy));
     remembered.database = Some(database);
     database
-}
-
-impl Log for Listener {
-    fn enabled(&self, metadata: &Metadata) -> bool {
-        metadata.level() <= Level::Warn && metadata.target().starts_with("rbx_binary")
-    }
-
-    fn log(&self, record: &Record) {
-        if self.enabled(record.metadata()) {
-            let line = record.args().to_string();
-            HEARD.with(|heard| heard.borrow_mut().push(line));
-        }
-    }
-
-    fn flush(&self) {}
 }
 
 #[cfg(test)]

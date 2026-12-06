@@ -8,7 +8,6 @@ repository = "https://github.com/wobletstudios/tether"
 publish = false
 
 [dependencies]
-log = "0.4"
 lz4_flex = "0.13"
 rbx_binary = "3"
 rbx_dom_weak = "4"

@@ -541,7 +541,6 @@ dependencies = [
 name = "tether"
 version = "0.1.0"
 dependencies = [
- "log",
  "lz4_flex",
  "rbx_binary",
  "rbx_dom_weak",

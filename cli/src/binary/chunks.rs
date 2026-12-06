@@ -9,7 +9,6 @@ const RESERVED: [u8; 4] = [0; 4];
 pub const CLASS: &str = "INST";
 pub const PROPERTY: &str = "PROP";
 pub const PARENTS: &str = "PRNT";
-pub const SHARED_STRINGS: &str = "SSTR";
 pub const END: &str = "END";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -157,16 +156,6 @@ pub fn interleaved(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
     })
 }
 
-pub fn interleave(values: &[u32]) -> Vec<u8> {
-    let mut bytes = vec![0; values.len() * BYTES_OF_A_NUMBER];
-    for (at, value) in values.iter().enumerate() {
-        for (place, byte) in value.to_be_bytes().into_iter().enumerate() {
-            bytes[at + place * values.len()] = byte;
-        }
-    }
-    bytes
-}
-
 pub fn numbers(bytes: &[u8]) -> Vec<i32> {
     let mut last: i32 = 0;
     interleaved(bytes)
@@ -176,19 +165,6 @@ pub fn numbers(bytes: &[u8]) -> Vec<i32> {
             last
         })
         .collect()
-}
-
-pub fn folded(numbers: &[i32]) -> Vec<u8> {
-    let mut last: i32 = 0;
-    let zigzag: Vec<u32> = numbers
-        .iter()
-        .map(|&number| {
-            let step = number.wrapping_sub(last);
-            last = number;
-            ((step << 1) ^ (step >> 31)) as u32
-        })
-        .collect();
-    interleave(&zigzag)
 }
 
 pub struct Reader<'a> {
@@ -228,6 +204,29 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
     use rbx_dom_weak::{InstanceBuilder, WeakDom};
+
+    fn interleave(values: &[u32]) -> Vec<u8> {
+        let mut bytes = vec![0; values.len() * BYTES_OF_A_NUMBER];
+        for (at, value) in values.iter().enumerate() {
+            for (place, byte) in value.to_be_bytes().into_iter().enumerate() {
+                bytes[at + place * values.len()] = byte;
+            }
+        }
+        bytes
+    }
+
+    fn folded(numbers: &[i32]) -> Vec<u8> {
+        let mut last: i32 = 0;
+        let zigzag: Vec<u32> = numbers
+            .iter()
+            .map(|&number| {
+                let step = number.wrapping_sub(last);
+                last = number;
+                ((step << 1) ^ (step >> 31)) as u32
+            })
+            .collect();
+        interleave(&zigzag)
+    }
 
     fn model() -> Vec<u8> {
         let dom = WeakDom::new(
