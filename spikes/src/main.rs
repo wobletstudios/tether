@@ -8,6 +8,7 @@ mod reflection;
 mod report;
 mod run;
 mod socket;
+mod store;
 
 use std::env;
 use std::process::ExitCode;
@@ -22,6 +23,7 @@ Commands:
                                        Class=count     that many instances of a class, under one folder
                                        compression=K   lz4 (the default), zstd or none
                                        roots           every instance is a root, with no folder
+                                       groups=N        the instances are shared between N models
                                        stale           each carries a property the engine never had
                                        retyped         Anchored is written as a string
                                        mesh            each MeshPart carries a mesh id

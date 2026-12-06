@@ -4,13 +4,17 @@ use crate::generate;
 use crate::reflection;
 use crate::report;
 use crate::socket;
+use crate::store;
 use rbx_dom_weak::WeakDom;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::Instant;
 use tiny_http::{Header, Request, Response, Server};
 
 pub const PORT: u16 = 34890;
+
+const STORE: &str = "out/edit";
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Offer {
@@ -168,6 +172,17 @@ impl Session {
                     query.split('&').filter(|class| !class.is_empty()).collect();
                 Reply::json(&reflection::properties(&classes))
             }
+            ("POST", "/store") => match store::put(Path::new(STORE), query, body) {
+                Ok(said) => Reply {
+                    status: 200,
+                    body: said.into_bytes(),
+                },
+                Err(refusal) => Reply::refusal(400, &refusal),
+            },
+            ("GET", "/stored") => match store::get(Path::new(STORE), query) {
+                Ok(body) => Reply { status: 200, body },
+                Err(refusal) => Reply::refusal(404, &refusal),
+            },
             ("POST", "/dump") => Reply::json(&report::dump(body)),
             ("POST", "/echo") => Reply {
                 status: 200,
