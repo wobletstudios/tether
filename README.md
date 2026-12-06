@@ -45,22 +45,26 @@ Without `--open`, open any place in Studio and press Connect in the Tether windo
 
 ### The first sync
 
-When Studio connects, its place and the files usually differ. One side wins, chosen by `--auth`:
+When Studio connects, its place and the files usually differ. One side wins. `--mode files` and `--mode studio` decide it themselves, for the files and for Studio. In two-way mode `--auth` decides:
 
 1. **Studio wins (default).** The files are changed to match Studio. Before deleting a file or overwriting a model file, tether lists the paths in the terminal and asks `Go ahead? [y/N]`. Declining leaves both sides untouched and drops the connection. When the terminal is not interactive, tether refuses unless `--yes` was given. Nothing in Studio is ever destroyed by a Studio-wins first sync.
 2. **Files win.** Studio is changed to match the files. Instances in Studio that the files do not have are destroyed, except under a node marked `$ignoreUnknownInstances`, where they are left alone.
 
-A place opened by `--open` was built from the files moments earlier, so it connects without a first sync.
+A place opened by `--open` was built from the files moments earlier, so it uploads nothing: its instances are matched to the tree by position. If the place no longer has the shape it was built with, it goes through an ordinary first sync, which the files win in two-way mode.
 
 ### While serving
 
 - A saved file reaches Studio about 30 ms after the last write of a burst.
 - A Studio change reaches its file after one second of quiet, or five seconds at most during a long drag. The write is always the current state, never a replay of intermediate steps.
 - When both sides change the same property between syncs, the `--auth` side wins and the other side is put back.
-- Changes made from Studio that tether cannot honour are reverted in Studio with a notice in the Tether window and the terminal: renaming, moving or deleting something the project file names (a service, a `$path` root), editing the properties of a node declared in the project file, or adding children under a script file the project names directly.
-- Several Studio windows can connect to one `serve`. A window that connects while another is live takes the tree as it stands, as if files had won, whatever `--auth` says.
+- Changes made from Studio that the files cannot hold are refused:
+  - Renaming, moving or deleting something the project file names (a service, a `$path` root) is put back in Studio, with a notice in the Tether window.
+  - Editing a property of a node declared in the project file is put back, without a notice.
+  - An instance added where the files take no children stays in Studio but is not saved, with a notice in the Tether window. That is under a node marked `$ignoreUnknownInstances`, under a node declared in the project file, and under a script file the project names directly.
+- Several Studio windows can connect to one `serve`. In two-way mode, a window that connects while another is live takes the tree as it stands, as if files had won, whatever `--auth` says.
 - Each project gets its own port in 34900–34915, so up to 16 projects serve at once.
 - Changing the project file while serving asks for a restart.
+- Stopping `serve` with Ctrl+C does not write what is still waiting. Studio edits from the last second, five at most, may not have reached their files; they are still in Studio, and the next first sync brings them over.
 
 ### What tether will not do to your files
 
@@ -83,7 +87,7 @@ A place opened by `--open` was built from the files moments earlier, so it conne
 
 Consequences worth knowing:
 
-- Adding the first script under a model in Studio turns `Name.rbxm` into a `Name/` directory, and removing the last one turns it back. Every script is therefore always a text file.
+- Adding the first script under a model in Studio turns `Name.rbxm` into a `Name/` directory, and removing the last one turns it back. Every script is therefore a text file, except under a model file the project names with `$path`: that stays one file, scripts included.
 - Properties of scripts and folders live in `Name.meta.json` / `init.meta.json` (`properties`, `attributes`, `className`, `name`, `ignoreUnknownInstances`). A value equal to the class default is left out.
 - A file keeps its name until its instance is renamed. Names a filesystem refuses (`a/b`, `CON`, `init`, a trailing dot) are written with `_` and the real name goes in the meta file's `name`. Siblings whose names differ only by case get `~2`, `~3`.
 - A reference that crosses files (a `PrimaryPart` or a weld's `Part0` pointing into a sibling file) is stored as Rojo's `Rojo_Id` and `Rojo_Target_<Property>` attributes and turned back into a reference on reading. The attributes never appear in Studio.
@@ -128,6 +132,16 @@ src/Car.rbxm was rewritten without Part.Transparency, which this tether cannot r
 - `serve` needs a project whose root is a `DataModel`. `build` and `sourcemap` take any project.
 - The order of children is not synced. Children declared in the project file keep the project's order; children read from a directory are ordered by file name.
 - Publishing through Open Cloud is not built.
+
+## Known problems
+
+Found by reading the code closely; the first three were reproduced in tests. None is fixed yet.
+
+- **A rename in Studio that only changes case deletes the file** on a case-insensitive filesystem (macOS and Windows by default): `Maths` to `maths` removes `Maths.luau` and writes nothing in its place.
+- **A folder whose init file ends in `.lua`** gets an `init.luau` written beside it on the first edit from Studio, after which the folder no longer reads. The sourcemap also lists `init.luau` for such folders. Projects that use `.luau` throughout are not affected.
+- **A rename in Studio to a name with the same file name** (`a/b` to `a?b`, both stored as `a_b`) is not written.
+- **A Studio-wins first sync forgets `ignoreUnknownInstances`** on instances below a service. Instances Studio adds under them start being saved, and the setting is dropped from a meta file the next time tether rewrites it.
+- **Attributes of types that do not travel as JSON** (sequences, fonts, enum items) are removed in Studio when that instance's attributes are sent to it.
 
 ## How it works
 
