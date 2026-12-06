@@ -4,6 +4,7 @@ mod files;
 mod place;
 mod project;
 mod reflection;
+mod sourcemap;
 
 use std::process::ExitCode;
 

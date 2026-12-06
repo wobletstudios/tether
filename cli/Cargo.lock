@@ -861,6 +861,7 @@ dependencies = [
  "rbx_reflection",
  "rbx_reflection_database",
  "rbx_types",
+ "serde",
  "serde_json",
  "tempfile",
  "zstd",
