@@ -242,7 +242,8 @@ impl<'a> Files<'a> {
         let root = fragment.add(described.root);
         let links = links::resolved(&mut fragment.dom, &|link| {
             tree?.referent(*self.linked.get(link)?)
-        });
+        })
+        .links;
         fragment.unknown = described.unknown.into_iter().collect();
         fragment.open = described.open.into_iter().collect();
         self.seen.extend(described.seen);

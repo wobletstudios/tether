@@ -3,7 +3,10 @@ use crate::binary;
 use crate::core::Authority;
 use crate::core::compare;
 use crate::core::journal::Origin;
+use crate::core::tree::Fragment;
+use crate::files::links;
 use crate::place;
+use rbx_dom_weak::types::{Ref, Variant};
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -37,6 +40,9 @@ pub fn unpack(arguments: &Unpack) -> Result<(), String> {
         eprintln!("warning: {input}: {}", lost.says());
     }
     let mut fragment = binary::fragment(read);
+    for dropped in without_links(&mut fragment) {
+        eprintln!("warning: {input}: {dropped}");
+    }
 
     let walk = place::walk(&core.tree, &mut fragment);
     for &absent in &walk.absent {
@@ -77,11 +83,51 @@ pub fn unpack(arguments: &Unpack) -> Result<(), String> {
     Ok(())
 }
 
+fn without_links(place: &mut Fragment) -> Vec<String> {
+    let mut dropped: Vec<String> = Vec::new();
+    for unresolved in links::resolved(&mut place.dom, &|_| None).unresolved {
+        let path = path(place, unresolved.node);
+        let Some(instance) = place.dom.get_by_ref_mut(unresolved.node) else {
+            continue;
+        };
+        links::unpoint(instance, &unresolved.property);
+        let points_somewhere = matches!(
+            instance.properties.get(&unresolved.property.as_str().into()),
+            Some(Variant::Ref(target)) if target.is_some()
+        );
+        if points_somewhere {
+            continue;
+        }
+        let property = &unresolved.property;
+        dropped.push(match unresolved.holders {
+            0 => format!(
+                "{path}.{property} points at an instance that is not in the place, so it is left unset"
+            ),
+            holders => format!(
+                "{path}.{property} points at an id that {holders} instances share, so it is left unset"
+            ),
+        });
+    }
+    dropped
+}
+
+fn path(place: &Fragment, node: Ref) -> String {
+    let mut names: Vec<&str> = std::iter::successors(place.dom.get_by_ref(node), |instance| {
+        place.dom.get_by_ref(instance.parent())
+    })
+    .filter(|instance| instance.referent() != place.dom.root_ref())
+    .map(|instance| instance.name.as_str())
+    .collect();
+    names.reverse();
+    names.join(".")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::binary::Packing;
     use crate::files::read::tests::{laid_out, project};
+    use rbx_dom_weak::types::Attributes;
     use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
     const PROJECT: &str = r#"{
@@ -190,6 +236,59 @@ mod tests {
             r#"{ "on": true }"#
         );
         assert!(!folder.path().join("src/Flags.luau").exists());
+    }
+
+    fn linked(name: &str, value: &str) -> Attributes {
+        Attributes::new().with(name, Variant::String(value.to_string()))
+    }
+
+    fn car(name: &str) -> InstanceBuilder {
+        InstanceBuilder::new("Model")
+            .with_name(name)
+            .with_property("Attributes", linked("Rojo_Target_PrimaryPart", "w1"))
+            .with_child(
+                InstanceBuilder::new("Part")
+                    .with_name("Wheel")
+                    .with_property("Attributes", linked("Rojo_Id", "w1")),
+            )
+    }
+
+    #[test]
+    fn rojos_links_in_the_place_become_references_and_their_attributes_go() {
+        let folder = laid_out(&[("src/.gitkeep", b"")]);
+
+        unpacked(
+            &folder,
+            InstanceBuilder::new("DataModel").with_child(
+                InstanceBuilder::new("ReplicatedStorage")
+                    .with_child(car("Car"))
+                    .with_child(car("Copy"))
+                    .with_child(
+                        InstanceBuilder::new("ObjectValue")
+                            .with_name("Lost")
+                            .with_property("Attributes", linked("Rojo_Target_Value", "gone")),
+                    ),
+            ),
+        );
+
+        let project = project(&folder, PROJECT);
+        let Read { core, .. } = read(&project, Authority::Studio).unwrap();
+        let dom = core.tree.dom();
+        let named = |name: &str| {
+            dom.descendants()
+                .find(|instance| instance.name == name)
+                .unwrap()
+        };
+        for car in [named("Car"), named("Copy")] {
+            assert_eq!(
+                car.properties.get(&"PrimaryPart".into()),
+                Some(&Variant::Ref(car.children()[0]))
+            );
+        }
+        assert!(
+            dom.descendants()
+                .all(|instance| !instance.properties.contains_key(&"Attributes".into()))
+        );
     }
 
     #[test]

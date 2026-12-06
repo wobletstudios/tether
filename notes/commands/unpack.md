@@ -21,6 +21,13 @@ Its use is moving a project to tether from files tether cannot read, such as a R
 
 3. **Read the place.** `binary::read`, then each [lost](README.md#lost) property is printed as `warning: <FILE>: <Lost::says()>`, then `binary::fragment` makes the [fragment](README.md#fragment) and marks those properties [unknown](README.md#unknown-properties) on every instance of their class, as an upload from Studio is.
 
+   A place built by Rojo can carry Rojo's [link](README.md#link) attributes, which tether keeps out of Studio. `without_links` turns them into references with `links::resolved(place, elsewhere: none)` ([reading-the-project.md, Links](reading-the-project.md#links)), which also removes every `Rojo_Id`, and then removes the `Rojo_Target_<Property>` attribute of each reference left unresolved (`links::unpoint`). Unless that property already holds a reference, it prints one of:
+
+   - `warning: <FILE>: <path>.<Property> points at an instance that is not in the place, so it is left unset`
+   - `warning: <FILE>: <path>.<Property> points at an id that <n> instances share, so it is left unset`
+
+   The files then carry link attributes only where a reference crosses files, with ids the writer gives.
+
 4. **Walk the place.** `place::walk(tree, fragment)` (`cli/src/place.rs`) does in Rust what the plugin's `Upload.pull` does in Studio (serve-first-sync.md, step 8):
 
    ```text

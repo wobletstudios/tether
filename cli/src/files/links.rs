@@ -13,6 +13,18 @@ pub struct Link {
     pub id: String,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unresolved {
+    pub node: Ref,
+    pub property: String,
+    pub holders: usize,
+}
+
+pub struct Resolved {
+    pub links: Vec<Link>,
+    pub unresolved: Vec<Unresolved>,
+}
+
 struct Named {
     node: Ref,
     property: String,
@@ -22,10 +34,11 @@ struct Named {
 struct Pointing {
     node: Ref,
     property: String,
+    holders: usize,
     target: Option<Ref>,
 }
 
-pub fn resolved(dom: &mut WeakDom, elsewhere: &dyn Fn(&str) -> Option<Ref>) -> Vec<Link> {
+pub fn resolved(dom: &mut WeakDom, elsewhere: &dyn Fn(&str) -> Option<Ref>) -> Resolved {
     let mut links: Vec<Link> = Vec::new();
     let mut named: Vec<Named> = Vec::new();
     for instance in dom.descendants() {
@@ -66,6 +79,7 @@ pub fn resolved(dom: &mut WeakDom, elsewhere: &dyn Fn(&str) -> Option<Ref>) -> V
             Pointing {
                 node: named.node,
                 property: named.property,
+                holders: nearest.len(),
                 target: match nearest.as_slice() {
                     [] => elsewhere(&named.id),
                     [only] => Some(*only),
@@ -75,9 +89,15 @@ pub fn resolved(dom: &mut WeakDom, elsewhere: &dyn Fn(&str) -> Option<Ref>) -> V
         })
         .collect();
 
+    let mut unresolved: Vec<Unresolved> = Vec::new();
     for pointing in pointing {
         let (Some(target), Some(instance)) = (pointing.target, dom.get_by_ref_mut(pointing.node))
         else {
+            unresolved.push(Unresolved {
+                node: pointing.node,
+                property: pointing.property,
+                holders: pointing.holders,
+            });
             continue;
         };
         instance
@@ -90,7 +110,7 @@ pub fn resolved(dom: &mut WeakDom, elsewhere: &dyn Fn(&str) -> Option<Ref>) -> V
             without_attribute(instance, ID);
         }
     }
-    links
+    Resolved { links, unresolved }
 }
 
 fn nearest(dom: &WeakDom, from: Ref, holders: &[Ref]) -> Vec<Ref> {
@@ -123,6 +143,10 @@ pub fn mark(instance: &mut Instance, id: &str) {
 pub fn point(instance: &mut Instance, property: Ustr, id: &str) {
     instance.properties.remove(&property);
     with_attribute(instance, format!("{TARGET}{property}"), id);
+}
+
+pub fn unpoint(instance: &mut Instance, property: &str) {
+    without_attribute(instance, &format!("{TARGET}{property}"));
 }
 
 pub fn marked(attributes: Option<&Variant>, id: &str) -> Variant {
@@ -198,7 +222,7 @@ mod tests {
                 .with_child(wheel),
         );
 
-        let links = resolved(&mut dom, &|_| None);
+        let links = resolved(&mut dom, &|_| None).links;
 
         assert_eq!(
             links,
@@ -287,7 +311,7 @@ mod tests {
                 .with_child(copy),
         );
 
-        resolved(&mut dom, &|_| None);
+        let resolved = resolved(&mut dom, &|_| None);
 
         let primary_part = |car: Ref| {
             dom.get_by_ref(car)
@@ -298,15 +322,25 @@ mod tests {
         };
         assert_eq!(primary_part(original_car), Some(Variant::Ref(first)));
         assert_eq!(primary_part(copied_car), Some(Variant::Ref(second)));
+        assert_eq!(resolved.unresolved, []);
     }
 
     #[test]
     fn an_id_two_equally_near_instances_share_is_left_unresolved() {
         let mut dom = WeakDom::new(car(&[Ref::new(), Ref::new()]));
+        let pointing = dom.root_ref();
 
-        resolved(&mut dom, &|_| Some(Ref::new()));
+        let resolved = resolved(&mut dom, &|_| Some(Ref::new()));
 
         assert_eq!(dom.root().properties.get(&"PrimaryPart".into()), None);
+        assert_eq!(
+            resolved.unresolved,
+            [Unresolved {
+                node: pointing,
+                property: "PrimaryPart".to_string(),
+                holders: 2,
+            }]
+        );
         assert_eq!(
             dom.root().properties.get(&"Attributes".into()),
             Some(&Variant::Attributes(attributes(&[(
@@ -314,6 +348,21 @@ mod tests {
                 "w1"
             )])))
         );
+    }
+
+    #[test]
+    fn unpointing_takes_the_attribute_of_a_link_that_leads_nowhere() {
+        let mut dom = WeakDom::new(
+            InstanceBuilder::new("ObjectValue")
+                .with_property("Attributes", attributes(&[("Rojo_Target_Value", "gone")])),
+        );
+        let root = dom.root_ref();
+
+        let unresolved = resolved(&mut dom, &|_| None).unresolved;
+        unpoint(dom.get_by_ref_mut(root).unwrap(), &unresolved[0].property);
+
+        assert_eq!(unresolved[0].holders, 0);
+        assert_eq!(dom.root().properties.get(&"Attributes".into()), None);
     }
 
     #[test]

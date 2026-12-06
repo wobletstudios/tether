@@ -393,9 +393,10 @@ links::resolved(dom, elsewhere):
         nearest = nearest(instance, holding[id])
         target = one node in nearest ? it : none in nearest ? elsewhere(id) : none
         if target: instance.Property = Ref(target); remove that attribute
+        else: unresolved += Unresolved { node: instance, property: Property, holders: nearest.len }
     for link in links: remove Rojo_Id from link.node
     an Attributes left empty is removed
-    return links
+    return Resolved { links, unresolved }
 
 nearest(from, holders):
     one holder or none: holders
@@ -404,9 +405,9 @@ nearest(from, holders):
         if within is not empty: return within
 ```
 
-Text is a `String`, or a `BinaryString` that is valid UTF-8. A target that is found nowhere leaves its `Rojo_Target_` attribute in place. Because the whole project is one fragment, a reference between any two files of the project resolves on the first read. The returned links travel in `arriving` and `Files::settled` records them, so a later reread of one file can resolve `elsewhere` through `linked` and the tree.
 An id that several instances carry comes from copying: a model copied in Studio under a tool that leaves the attributes there, or a folder copied on disk. `nearest` gives each pointer the holder in the smallest subtree around it, so a copy's references stay inside the copy, as a duplicate made in Studio keeps them. When that subtree holds more than one holder, nothing says which was meant: the reference is left unresolved and `elsewhere` is not asked.
 
+Text is a `String`, or a `BinaryString` that is valid UTF-8. A reference left unresolved keeps its `Rojo_Target_` attribute; `Files::taken` does nothing more with `unresolved`, and `unpack` removes those attributes ([unpack.md](unpack.md), step 3). Because the whole project is one fragment, a reference between any two files of the project resolves on the first read. The returned links travel in `arriving` and `Files::settled` records them, so a later reread of one file can resolve `elsewhere` through `linked` and the tree.
 
 ## Failures
 
