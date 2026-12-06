@@ -136,11 +136,7 @@ src/Car.rbxm was rewritten without Part.Transparency, which this tether cannot r
 
 ## Known problems
 
-Found by reading the code closely; the first was reproduced in a test. None is fixed yet.
-
-- **A rename in Studio to a name with the same file name** (`a/b` to `a?b`, both stored as `a_b`) is not written.
-- **A Studio-wins first sync forgets `ignoreUnknownInstances`** on instances below a service. Instances Studio adds under them start being saved, and the setting is dropped from a meta file the next time tether rewrites it.
-- **Attributes of types that do not travel as JSON** (sequences, fonts, enum items) are removed in Studio when that instance's attributes are sent to it.
+`notes/open-problems.md` lists the problems found in the code that are not fixed yet, the ones that can lose data first.
 
 ## How it works
 
