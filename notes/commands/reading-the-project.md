@@ -145,7 +145,7 @@ The stage `build`, `sourcemap` and `serve` all begin with. It loads the [project
 
    ```text
    Reader::directory(path):
-       entries = list path, sorted                       # error "<path>: <io error>"
+       entries = list path, sorted (see below)           # error "<path>: <io error>"
        inits   = entries whose stem is "init", kind is not Meta, and which are files
        if 2 or more: error "<path>: holds more than one init file; <second> is the second"
        match the one init:
@@ -163,7 +163,7 @@ The stage `build`, `sourcemap` and `serve` all begin with. It loads the [project
            if child is Some: described.take(child)
    ```
 
-   An [init file](README.md#init-file) turns its folder into that instance: the folder's entries become its children. The init file and `init.meta.json` are skipped when the folder's entries are read (step 5 returns `None` for stem `init`). Entries are sorted by full path, so children read from a folder come in file-name order.
+   An [init file](README.md#init-file) turns its folder into that instance: the folder's entries become its children. The init file and `init.meta.json` are skipped when the folder's entries are read (step 5 returns `None` for stem `init`). Entries are sorted by `names::in_numbered_order` on their [stems](README.md#stem) (a folder's whole name is its stem), then by full path: by stem without its `~N`, the stem without a number first and the numbered ones by number. So children read from a folder come in file-name order, except that `Part~2` comes before `Part~10`: siblings that share a name are read in the order the writer numbered them, which is the order a comparison pairs them in ([accepting-a-patch.md](accepting-a-patch.md)).
 
 7. **Apply a meta file.** `Reader::with_meta(described, path, may_set_class)` reads the [meta file](README.md#meta-file) for the root, if there is one.
 
@@ -324,7 +324,7 @@ A model file keeps the name stored inside it when `names::stem(stored name) == n
 3. Every `~` becomes `_`.
 4. If the part before the first `.` is a Windows reserved name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, any case), or the result is empty, is `init`, or ends with `.` or a space, `_` is appended.
 
-`names::unnumbered(stem)` removes a final `~` followed by one or more digits, and nothing else.
+`names::unnumbered(stem)` removes a final `~` followed by one or more digits, and nothing else. `names::in_numbered_order` compares two stems by that and then by the number, a stem without one first.
 
 ## Property values from JSON
 

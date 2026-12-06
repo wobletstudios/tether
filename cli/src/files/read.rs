@@ -1,4 +1,5 @@
 use super::forms::{self, Form, Kind, Source, json_module, meta, model, script};
+use super::names;
 use crate::binary::Lost;
 use crate::files::json;
 use crate::project::{DEFAULT_FILE, Node, Project};
@@ -148,7 +149,13 @@ impl Reader<'_> {
             .map_err(|error| at(error.to_string()))?
             .filter_map(|entry| Some(entry.ok()?.path()))
             .collect();
-        entries.sort();
+        let stem = |entry: &PathBuf| {
+            let name = file_name(entry);
+            forms::named(&name).map_or(name, |named| named.stem)
+        };
+        entries.sort_by(|one, other| {
+            names::in_numbered_order(&stem(one), &stem(other)).then_with(|| one.cmp(other))
+        });
 
         let name = file_name(path);
         let mut inits = entries.iter().filter_map(|entry| {
@@ -445,6 +452,26 @@ pub mod tests {
 
     fn property<'a>(instance: &'a rbx_dom_weak::Instance, name: &str) -> Option<&'a Variant> {
         instance.properties.get(&Ustr::from(name))
+    }
+
+    #[test]
+    fn numbered_siblings_are_read_in_the_order_of_their_numbers() {
+        let (dom, _) = read(&[
+            ("src/Part.luau", b"return 1"),
+            ("src/Part~2.luau", b"return 2"),
+            ("src/Part~3/init.luau", b"return 3"),
+            ("src/Part~10.luau", b"return 10"),
+            ("src/Part~11.luau", b"return 11"),
+        ]);
+
+        let sources: Vec<Option<&Variant>> = at(&dom, "ReplicatedStorage/Shared")
+            .children()
+            .iter()
+            .map(|&child| property(dom.get_by_ref(child).unwrap(), "Source"))
+            .collect();
+        let expected = ["return 1", "return 2", "return 3", "return 10", "return 11"]
+            .map(|source| Variant::String(source.to_string()));
+        assert_eq!(sources, expected.iter().map(Some).collect::<Vec<_>>());
     }
 
     #[test]

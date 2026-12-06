@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 const REFUSED_BY_AN_OS: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
 const STAND_IN: char = '_';
 const NUMBERED: char = '~';
@@ -57,14 +59,22 @@ pub fn among(stem: &str, taken: &[String]) -> String {
 }
 
 pub fn unnumbered(stem: &str) -> &str {
-    match stem.rsplit_once(NUMBERED) {
-        Some((before, number))
-            if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) =>
-        {
-            before
-        }
-        _ => stem,
+    match digits(stem) {
+        Some(digits) => &stem[..stem.len() - digits.len() - NUMBERED.len_utf8()],
+        None => stem,
     }
+}
+
+pub fn in_numbered_order(one: &str, other: &str) -> Ordering {
+    let number = |stem: &str| digits(stem).and_then(|digits| digits.parse::<u64>().ok());
+    unnumbered(one)
+        .cmp(unnumbered(other))
+        .then(number(one).cmp(&number(other)))
+}
+
+fn digits(stem: &str) -> Option<&str> {
+    let number = stem.rsplit_once(NUMBERED)?.1;
+    (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(number)
 }
 
 #[cfg(test)]
@@ -104,6 +114,15 @@ mod tests {
 
         assert_eq!(among("Door", &taken), "Door");
         assert_eq!(among("part", &taken), "part~3");
+    }
+
+    #[test]
+    fn numbered_stems_sort_by_their_number_after_the_one_without() {
+        let mut stems = ["Part~10", "Part~2", "Door", "Part", "Part~3"];
+
+        stems.sort_by(|one, other| in_numbered_order(one, other));
+
+        assert_eq!(stems, ["Door", "Part", "Part~2", "Part~3", "Part~10"]);
     }
 
     #[test]
