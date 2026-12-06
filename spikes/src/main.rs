@@ -1,5 +1,6 @@
 mod chunks;
 mod compare;
+mod forms;
 mod generate;
 mod launch;
 mod plugin;
@@ -25,6 +26,8 @@ Commands:
                                        retyped         Anchored is written as a string
                                        mesh            each MeshPart carries a mesh id
                                        rich            each part is turned, coloured and given a material
+                                       old             asset ids, fonts and brick colours are written the
+                                                       way an older Studio saved them
   chunks <file>                      List the chunks of a .rbxm or .rbxl: size stored, size unpacked,
                                      compression, and the class or property each one holds
   run <experiment> [argument]...     Hand an experiment to the harness plugin in an open Studio window,

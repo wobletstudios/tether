@@ -1,7 +1,7 @@
 use crate::reflection;
 use rbx_binary::{CompressionType, Serializer};
 use rbx_dom_weak::types::{
-    Attributes, CFrame, Color3, ContentId, Enum, Matrix3, Ref, Tags, Vector3,
+    Attributes, BrickColor, CFrame, Color3, ContentId, Enum, Matrix3, Ref, Tags, Variant, Vector3,
 };
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 use std::fs;
@@ -11,8 +11,73 @@ const NEVER_A_PROPERTY: &str = "TetherGone";
 
 const NEON: u32 = 288;
 
-const ANCHORED: &[u8] = b"\x08\x00\x00\x00Anchored";
-const ANCHORED_STAND_IN: &[u8] = b"\x08\x00\x00\x00Anchorxd";
+const SOURCE_SANS_BOLD: u32 = 4;
+
+pub struct OldForm {
+    pub class: &'static str,
+    pub name: &'static str,
+    stand_in_of_equal_length: &'static str,
+    value: OldValue,
+    pub successor: &'static str,
+}
+
+enum OldValue {
+    Asset,
+    Font,
+    BrickColor,
+}
+
+pub const OLD_FORMS: [OldForm; 7] = [
+    OldForm {
+        class: "MeshPart",
+        name: "MeshId",
+        stand_in_of_equal_length: "MeshIx",
+        value: OldValue::Asset,
+        successor: "MeshContent",
+    },
+    OldForm {
+        class: "MeshPart",
+        name: "TextureID",
+        stand_in_of_equal_length: "TextureIX",
+        value: OldValue::Asset,
+        successor: "TextureContent",
+    },
+    OldForm {
+        class: "Decal",
+        name: "Texture",
+        stand_in_of_equal_length: "Texturx",
+        value: OldValue::Asset,
+        successor: "TextureContent",
+    },
+    OldForm {
+        class: "Sound",
+        name: "SoundId",
+        stand_in_of_equal_length: "SoundIx",
+        value: OldValue::Asset,
+        successor: "AudioContent",
+    },
+    OldForm {
+        class: "ImageLabel",
+        name: "Image",
+        stand_in_of_equal_length: "Imagx",
+        value: OldValue::Asset,
+        successor: "ImageContent",
+    },
+    OldForm {
+        class: "TextLabel",
+        name: "Font",
+        stand_in_of_equal_length: "Fonx",
+        value: OldValue::Font,
+        successor: "FontFace",
+    },
+    OldForm {
+        class: "Part",
+        name: "BrickColor",
+        stand_in_of_equal_length: "BrickColox",
+        value: OldValue::BrickColor,
+        successor: "Color3uint8",
+    },
+];
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct Mix {
@@ -27,6 +92,7 @@ pub struct Extras {
     pub retyped: bool,
     pub mesh: bool,
     pub rich: bool,
+    pub old: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -68,6 +134,7 @@ pub fn parse_recipe(words: &[String]) -> Result<Recipe, String> {
             "retyped" => recipe.extras.retyped = true,
             "mesh" => recipe.extras.mesh = true,
             "rich" => recipe.extras.rich = true,
+            "old" => recipe.extras.old = true,
             word => match word.strip_prefix("compression=") {
                 Some(name) => recipe.compression = parse_compression(name)?,
                 None => recipe.mixes.push(parse_mix(word)?),
@@ -136,6 +203,16 @@ fn instance(class: &str, index: usize, extras: Extras) -> InstanceBuilder {
     if extras.stale {
         builder = builder.with_property(NEVER_A_PROPERTY, "left behind");
     }
+    if extras.old {
+        for form in OLD_FORMS.iter().filter(|form| form.class == class) {
+            let value = match form.value {
+                OldValue::Asset => Variant::String("rbxassetid://1".to_string()),
+                OldValue::Font => Variant::Enum(Enum::from_u32(SOURCE_SANS_BOLD)),
+                OldValue::BrickColor => Variant::BrickColor(BrickColor::BrightRed),
+            };
+            builder = builder.with_property(form.stand_in_of_equal_length, value);
+        }
+    }
     if extras.mesh && class == "MeshPart" {
         builder = builder.with_property("MeshId", ContentId::from("rbxassetid://1"));
     }
@@ -172,7 +249,8 @@ fn instance(class: &str, index: usize, extras: Extras) -> InstanceBuilder {
 }
 
 fn write(dom: &WeakDom, roots: &[Ref], recipe: &Recipe) -> Result<Vec<u8>, String> {
-    let compression = if recipe.extras.retyped {
+    let names_are_patched = recipe.extras.retyped || recipe.extras.old;
+    let compression = if names_are_patched {
         CompressionType::None
     } else {
         recipe.compression
@@ -183,20 +261,28 @@ fn write(dom: &WeakDom, roots: &[Ref], recipe: &Recipe) -> Result<Vec<u8>, Strin
         .serialize(&mut bytes, dom, roots)
         .map_err(|error| error.to_string())?;
     if recipe.extras.retyped {
-        retype_anchored(&mut bytes);
+        rename(&mut bytes, "Anchorxd", "Anchored");
+    }
+    if recipe.extras.old {
+        for form in &OLD_FORMS {
+            rename(&mut bytes, form.stand_in_of_equal_length, form.name);
+        }
     }
     Ok(bytes)
 }
 
-fn retype_anchored(bytes: &mut [u8]) {
+fn rename(bytes: &mut [u8], stand_in: &str, name: &str) {
+    let prefixed = |text: &str| [&(text.len() as u32).to_le_bytes(), text.as_bytes()].concat();
+    let (stand_in, name) = (prefixed(stand_in), prefixed(name));
+
     let mut at = 0;
     while let Some(found) = bytes[at..]
-        .windows(ANCHORED_STAND_IN.len())
-        .position(|window| window == ANCHORED_STAND_IN)
+        .windows(stand_in.len())
+        .position(|window| window == stand_in)
     {
         let start = at + found;
-        bytes[start..start + ANCHORED.len()].copy_from_slice(ANCHORED);
-        at = start + ANCHORED.len();
+        bytes[start..start + name.len()].copy_from_slice(&name);
+        at = start + name.len();
     }
 }
 
@@ -264,6 +350,55 @@ pub mod tests {
             &chunk.detail,
             Detail::Property { class, property, .. } if class == "Part" && property == NEVER_A_PROPERTY
         )));
+    }
+
+    #[test]
+    fn each_old_form_has_a_stand_in_the_database_does_not_know_of_equal_length() {
+        let database = rbx_reflection_database::get_bundled();
+        for form in &OLD_FORMS {
+            assert_eq!(
+                form.stand_in_of_equal_length.len(),
+                form.name.len(),
+                "{}",
+                form.name
+            );
+            assert!(
+                !database.classes[form.class]
+                    .properties
+                    .contains_key(form.stand_in_of_equal_length),
+                "{}",
+                form.stand_in_of_equal_length
+            );
+        }
+    }
+
+    #[test]
+    fn old_writes_a_property_under_the_name_and_type_an_older_studio_used() {
+        let bytes = model(&recipe(&["old", "MeshPart=2", "TextLabel=1"])).unwrap();
+
+        let written: Vec<(String, String, Option<u8>)> = chunks::list(&bytes)
+            .unwrap()
+            .into_iter()
+            .filter_map(|chunk| match chunk.detail {
+                Detail::Property {
+                    class,
+                    property,
+                    type_id,
+                } if ["MeshId", "MeshIx", "MeshContent", "Font", "Fonx"]
+                    .contains(&property.as_str()) =>
+                {
+                    Some((class, property, type_id))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            written,
+            [
+                ("MeshPart".to_string(), "MeshId".to_string(), Some(0x01)),
+                ("TextLabel".to_string(), "Font".to_string(), Some(0x12)),
+            ]
+        );
     }
 
     #[test]

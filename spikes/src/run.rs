@@ -1,4 +1,5 @@
 use crate::compare;
+use crate::forms;
 use crate::generate;
 use crate::reflection;
 use crate::report;
@@ -145,10 +146,19 @@ impl Session {
                 }
                 None => Reply::refusal(404, "nothing was built to compare with"),
             },
-            ("GET", "/generate.rbxm") => match generated(query) {
-                Ok(body) => Reply { status: 200, body },
+            ("POST", "/forms") => match recipe(query) {
+                Ok(recipe) => Reply {
+                    status: 200,
+                    body: forms::changes(&recipe, body).join("\n").into_bytes(),
+                },
                 Err(refusal) => Reply::refusal(400, &refusal),
             },
+            ("GET", "/generate.rbxm") => {
+                match recipe(query).and_then(|recipe| generate::model(&recipe)) {
+                    Ok(body) => Reply { status: 200, body },
+                    Err(refusal) => Reply::refusal(400, &refusal),
+                }
+            }
             ("POST", "/report") => Reply {
                 status: 200,
                 body: report::describe(body).join("\n").into_bytes(),
@@ -184,13 +194,13 @@ impl Session {
     }
 }
 
-fn generated(query: &str) -> Result<Vec<u8>, String> {
+fn recipe(query: &str) -> Result<generate::Recipe, String> {
     let words: Vec<String> = query
         .split('&')
         .filter(|word| !word.is_empty())
         .map(str::to_string)
         .collect();
-    generate::model(&generate::parse_recipe(&words)?)
+    generate::parse_recipe(&words)
 }
 
 fn socket_key(request: &Request) -> Option<String> {

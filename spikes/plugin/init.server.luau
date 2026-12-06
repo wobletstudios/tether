@@ -19,6 +19,7 @@ local EXPERIMENTS: { [string]: Experiment } = {
     editing = require("@self/Experiments/Editing"),
     http = require("@self/Experiments/Http"),
     load = require("@self/Experiments/Load"),
+    migrate = require("@self/Experiments/Migrate"),
     order = require("@self/Experiments/Order"),
     refs = require("@self/Experiments/Refs"),
     save = require("@self/Experiments/Save"),
