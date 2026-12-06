@@ -1,0 +1,357 @@
+--!strict
+local selection = game:GetService("Selection")
+local serializationService = game:GetService("SerializationService")
+
+local binding = require("./Binding")
+local expect = require("./Expect")
+local neverSynced = require("./NeverSynced")
+local scheduler = require("./Scheduler")
+
+local SECONDS_BETWEEN_FLUSHES: number = 0.2
+local PARENT: string = "Parent"
+local TAG_SEPARATOR: string = "\0"
+
+export type Setting = {
+    refs: { [string]: { string } },
+    send: (header: { [string]: any }, payload: buffer?) -> (),
+    revision: () -> number,
+}
+
+local capture = {}
+
+local dirty: { [Instance]: boolean } = {}
+local fresh: { [Instance]: boolean } = {}
+local leaving: { [Instance]: boolean } = {}
+local arriving: { [Instance]: boolean } = {}
+local anchors: { [Instance]: boolean } = {}
+local watched: { [Instance]: { tags: string, attributes: RBXScriptConnection } } = {}
+
+local connections: { RBXScriptConnection } = {}
+local setting: Setting? = nil
+local live: boolean = false
+local awaiting: number? = nil
+local sequence: number = 0
+local nextProvisional: number = -1
+local provisional: { [number]: Instance } = {}
+local generation: number = 0
+
+local function read(instance: Instance, property: string): any
+    local found: boolean, value: any = pcall(function(): any
+        return (instance :: any)[property]
+    end)
+    return if found then value else nil
+end
+
+local function tagsOf(instance: Instance): string
+    return table.concat(instance:GetTags(), TAG_SEPARATOR)
+end
+
+local function watchSelection(): ()
+    local selected: { [Instance]: boolean } = {}
+    for _, instance in selection:Get() do
+        selected[instance] = true
+        if watched[instance] == nil and binding.id(instance) ~= nil then
+            watched[instance] = {
+                tags = tagsOf(instance),
+                attributes = instance.AttributeChanged:Connect(function(): ()
+                    dirty[instance] = true
+                end),
+            }
+        end
+    end
+    for instance, watching in watched do
+        if not selected[instance] then
+            watching.attributes:Disconnect()
+            watched[instance] = nil
+        end
+    end
+end
+
+local function isSynced(instance: Instance): boolean
+    local parent: Instance? = instance.Parent
+    return parent ~= nil and binding.id(parent) ~= nil and instance:IsDescendantOf(game)
+end
+
+local function takesRoot(instance: Instance, taken: { [Instance]: boolean }): boolean
+    if neverSynced.is(instance) or binding.isLeftAlone(instance) then
+        return false
+    end
+    local parent: Instance? = instance.Parent
+    if parent == nil or not instance:IsDescendantOf(game) then
+        return false
+    end
+    if binding.id(parent) ~= nil then
+        return not binding.isLeftAlone(parent)
+    end
+
+    return taken[parent] == true
+end
+
+local function refsOf(instance: Instance, refs: { [string]: { string } }): { any }
+    local pointed: { any } = {}
+    local properties: { string }? = refs[instance.ClassName]
+    if properties == nil then
+        return pointed
+    end
+    for _, property in properties do
+        local target: any = read(instance, property)
+        local id: number? = if typeof(target) == "Instance" then binding.id(target) else nil
+        local pair: { any } = { property, id or 0 }
+        table.insert(pointed, pair)
+    end
+
+    return pointed
+end
+
+local function shallowCopy(instance: Instance): Instance?
+    local copied: boolean, made: any = pcall(Instance.fromExisting, instance)
+    if not copied then
+        return nil
+    end
+    if instance:IsA("LuaSourceContainer") then
+        made.Source = (instance :: any).Source
+    end
+    for name, value in instance:GetAttributes() do
+        pcall(made.SetAttribute, made, name, value)
+    end
+    for _, tag in instance:GetTags() do
+        made:AddTag(tag)
+    end
+
+    return made
+end
+
+local function flush(): ()
+    local current: Setting? = setting
+    if current == nil or not live or awaiting ~= nil then
+        return
+    end
+    for instance, watching in watched do
+        local tags: string = tagsOf(instance)
+        if tags ~= watching.tags then
+            watching.tags = tags
+            dirty[instance] = true
+        end
+    end
+    if next(dirty) == nil and next(fresh) == nil and next(leaving) == nil and next(arriving) == nil then
+        return
+    end
+    scheduler.begin()
+
+    local removed: { number } = {}
+    local removedIds: { [number]: boolean } = {}
+    local gone: { Instance } = {}
+    for instance in leaving do
+        local id: number? = binding.id(instance)
+        if id ~= nil and not anchors[instance] and not isSynced(instance) then
+            removedIds[id] = true
+            table.insert(gone, instance)
+        end
+    end
+    for _, instance in gone do
+        local id: number = binding.id(instance) :: number
+        local parent: number? = binding.parentId(instance)
+        if parent == nil or not removedIds[parent] then
+            table.insert(removed, id)
+        end
+    end
+    for _, instance in gone do
+        binding.unbind(instance)
+        dirty[instance] = nil
+        arriving[instance] = nil
+    end
+    table.clear(leaving)
+
+    local taken: { [Instance]: boolean } = {}
+    local added: { Instance } = {}
+    local settling: boolean = true
+    while settling do
+        settling = false
+        for instance in fresh do
+            if not taken[instance] and binding.id(instance) == nil and takesRoot(instance, taken) then
+                taken[instance] = true
+                table.insert(added, instance)
+                settling = true
+            end
+        end
+    end
+    table.clear(fresh)
+    for _, instance in added do
+        binding.bind(nextProvisional, instance)
+        provisional[nextProvisional] = instance
+        nextProvisional -= 1
+    end
+
+    local moved: { any } = {}
+    for instance in arriving do
+        local id: number? = binding.id(instance)
+        local parent: Instance? = instance.Parent
+        local parentId: number? = if parent then binding.id(parent) else nil
+        if id ~= nil and parentId ~= nil and not taken[instance] and not anchors[instance] then
+            if binding.parentId(instance) ~= parentId then
+                table.insert(moved, { id, parentId })
+                binding.settle(instance)
+            end
+        end
+    end
+    table.clear(arriving)
+
+    local copies: { Instance } = {}
+    local listed: { any } = {}
+    local function copy(instance: Instance, parentId: number?): ()
+        local made: Instance? = shallowCopy(instance)
+        if made == nil then
+            return
+        end
+        table.insert(copies, made)
+        table.insert(listed, {
+            id = binding.id(instance),
+            parent = parentId,
+            refs = refsOf(instance, current.refs),
+        })
+        scheduler.breathe()
+    end
+    for _, instance in added do
+        local parent: Instance? = instance.Parent
+        if parent ~= nil then
+            binding.settle(instance)
+            copy(instance, binding.id(parent))
+        end
+        dirty[instance] = nil
+    end
+    for instance in dirty do
+        if binding.id(instance) ~= nil and not anchors[instance] and isSynced(instance) then
+            copy(instance, nil)
+        end
+    end
+    table.clear(dirty)
+
+    if #removed == 0 and #moved == 0 and #listed == 0 then
+        return
+    end
+    sequence += 1
+    awaiting = sequence
+    local sending: number = generation
+    local payload: buffer? = if #copies > 0 then serializationService:SerializeInstancesAsync(copies) else nil
+    for _, made in copies do
+        made:Destroy()
+    end
+    if sending ~= generation then
+        return
+    end
+    current.send({
+        type = "change",
+        base = current.revision(),
+        seq = sequence,
+        removed = removed,
+        moved = moved,
+        copies = listed,
+    }, payload)
+end
+
+function capture.arm(given: Setting): ()
+    capture.stop()
+    setting = given
+    generation += 1
+    local armed: number = generation
+
+    local itemChanged: RBXScriptSignal = (game :: any).ItemChanged
+    table.insert(
+        connections,
+        itemChanged:Connect(function(instance: Instance, property: string): ()
+            if property == PARENT or expect.explains(instance, property, read(instance, property)) then
+                return
+            end
+            dirty[instance] = true
+        end)
+    )
+    table.insert(
+        connections,
+        game.DescendantAdded:Connect(function(instance: Instance): ()
+            if binding.id(instance) == nil then
+                fresh[instance] = true
+            elseif not expect.explains(instance, PARENT, instance.Parent) then
+                arriving[instance] = true
+            end
+        end)
+    )
+    table.insert(
+        connections,
+        game.DescendantRemoving:Connect(function(instance: Instance): ()
+            if binding.id(instance) ~= nil then
+                leaving[instance] = true
+                arriving[instance] = true
+            end
+        end)
+    )
+    table.insert(connections, selection.SelectionChanged:Connect(watchSelection))
+
+    task.spawn(function(): ()
+        while armed == generation do
+            task.wait(SECONDS_BETWEEN_FLUSHES)
+            if armed == generation then
+                flush()
+            end
+        end
+    end)
+end
+
+function capture.go(fixed: { Instance }): ()
+    table.clear(anchors)
+    for _, anchor in fixed do
+        anchors[anchor] = true
+    end
+    live = true
+    watchSelection()
+end
+
+function capture.settled(message: any): ()
+    for _, pair in message.ids do
+        local instance: Instance? = provisional[pair[1]]
+        provisional[pair[1]] = nil
+        if instance ~= nil and binding.id(instance) == pair[1] then
+            if pair[2] > 0 then
+                binding.bind(pair[2], instance)
+            else
+                binding.unbind(instance)
+            end
+        end
+    end
+    for _, pair in message.ids do
+        local instance: Instance? = binding.instance(pair[2])
+        if instance ~= nil then
+            binding.settle(instance)
+            for _, child in instance:GetChildren() do
+                if binding.id(child) ~= nil then
+                    binding.settle(child)
+                end
+            end
+        end
+    end
+    if awaiting == message.seq then
+        awaiting = nil
+    end
+end
+
+function capture.stop(): ()
+    generation += 1
+    for _, connection in connections do
+        connection:Disconnect()
+    end
+    table.clear(connections)
+    for _, watching in watched do
+        watching.attributes:Disconnect()
+    end
+    table.clear(watched)
+    table.clear(dirty)
+    table.clear(fresh)
+    table.clear(leaving)
+    table.clear(arriving)
+    table.clear(anchors)
+    table.clear(provisional)
+    setting = nil
+    live = false
+    awaiting = nil
+end
+
+return capture
