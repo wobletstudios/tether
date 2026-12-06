@@ -5,6 +5,7 @@ const HEADER_LENGTH: usize = 32;
 const ZSTD_START: &[u8] = &[0x28, 0xb5, 0x2f, 0xfd];
 const NO_COMPRESSION: u32 = 0;
 const RESERVED: [u8; 4] = [0; 4];
+const ZSTD_LEVEL: i32 = 0;
 
 pub const CLASS: &str = "INST";
 pub const PROPERTY: &str = "PROP";
@@ -38,13 +39,38 @@ pub struct Property<'a> {
     pub values: &'a [u8],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Compression {
+    Plain,
+    Lz4,
+    Zstd,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stored<'a> {
+    pub file: File,
+    pub raw: Vec<Raw<'a>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Raw<'a> {
+    pub compression: Compression,
+    pub bytes: &'a [u8],
+}
+
 pub fn parse(bytes: &[u8]) -> Result<File, String> {
+    stored(bytes).map(|stored| stored.file)
+}
+
+pub fn stored(bytes: &[u8]) -> Result<Stored<'_>, String> {
     if !bytes.starts_with(FILE_START) || bytes.len() < HEADER_LENGTH {
         return Err("not a Roblox binary file".to_string());
     }
     let mut reader = Reader::new(&bytes[HEADER_LENGTH..]);
     let mut chunks = Vec::new();
+    let mut raw = Vec::new();
     loop {
+        let start = reader.bytes;
         let name = String::from_utf8_lossy(reader.take(4)?)
             .trim_end_matches('\0')
             .to_string();
@@ -52,28 +78,60 @@ pub fn parse(bytes: &[u8]) -> Result<File, String> {
         let length = reader.u32()? as usize;
         reader.take(RESERVED.len())?;
 
-        let data = if compressed == NO_COMPRESSION as usize {
-            reader.take(length)?.to_vec()
+        let plain = compressed == NO_COMPRESSION as usize;
+        let stored = reader.take(if plain { length } else { compressed })?;
+        let compression = if plain {
+            Compression::Plain
+        } else if stored.starts_with(ZSTD_START) {
+            Compression::Zstd
         } else {
-            let stored = reader.take(compressed)?;
-            if stored.starts_with(ZSTD_START) {
-                zstd::bulk::decompress(stored, length)
-                    .map_err(|error| format!("{name} chunk: {error}"))?
-            } else {
-                lz4_flex::block::decompress(stored, length)
-                    .map_err(|error| format!("{name} chunk: {error}"))?
-            }
+            Compression::Lz4
         };
+        let data = match compression {
+            Compression::Plain => stored.to_vec(),
+            Compression::Zstd => zstd::bulk::decompress(stored, length)
+                .map_err(|error| format!("{name} chunk: {error}"))?,
+            Compression::Lz4 => lz4_flex::block::decompress(stored, length)
+                .map_err(|error| format!("{name} chunk: {error}"))?,
+        };
+        raw.push(Raw {
+            compression,
+            bytes: &start[..start.len() - reader.bytes.len()],
+        });
 
         let last = name == END;
         chunks.push(Chunk { name, data });
         if last {
-            return Ok(File {
-                header: bytes[..HEADER_LENGTH].to_vec(),
-                chunks,
+            return Ok(Stored {
+                file: File {
+                    header: bytes[..HEADER_LENGTH].to_vec(),
+                    chunks,
+                },
+                raw,
             });
         }
     }
+}
+
+pub fn packed(chunk: &Chunk, compression: Compression) -> Result<Vec<u8>, String> {
+    let payload = match compression {
+        Compression::Plain => chunk.data.clone(),
+        Compression::Lz4 => lz4_flex::block::compress(&chunk.data),
+        Compression::Zstd => zstd::bulk::compress(&chunk.data, ZSTD_LEVEL)
+            .map_err(|error| format!("{} chunk: {error}", chunk.name))?,
+    };
+    let compressed_length = match compression {
+        Compression::Plain => NO_COMPRESSION,
+        Compression::Lz4 | Compression::Zstd => payload.len() as u32,
+    };
+    let mut name = [0; 4];
+    name[..chunk.name.len()].copy_from_slice(chunk.name.as_bytes());
+    let mut bytes = name.to_vec();
+    bytes.extend(compressed_length.to_le_bytes());
+    bytes.extend((chunk.data.len() as u32).to_le_bytes());
+    bytes.extend(RESERVED);
+    bytes.extend(payload);
+    Ok(bytes)
 }
 
 pub fn written(file: &File) -> Vec<u8> {

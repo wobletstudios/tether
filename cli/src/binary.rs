@@ -1,4 +1,5 @@
 pub mod chunks;
+pub mod patch;
 
 use crate::reflection;
 use rbx_binary::{CompressionType, Deserializer, Serializer};
