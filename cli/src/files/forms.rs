@@ -1,0 +1,156 @@
+pub mod meta;
+pub mod model;
+pub mod script;
+
+use script::Script;
+use std::path::{Path, PathBuf};
+
+pub const INIT: &str = "init";
+pub const KEPT_EMPTY: &str = ".gitkeep";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Form {
+    Project,
+    Directory,
+    Script(Script),
+    Model,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Source {
+    pub form: Form,
+    pub path: PathBuf,
+    pub nested: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Script(Script),
+    Model,
+    Meta,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Named {
+    pub stem: String,
+    pub kind: Kind,
+}
+
+const ENDINGS: [(&str, Kind); 15] = [
+    (".server.luau", Kind::Script(Script::Server)),
+    (".server.lua", Kind::Script(Script::Server)),
+    (".client.luau", Kind::Script(Script::Client)),
+    (".client.lua", Kind::Script(Script::Client)),
+    (".plugin.luau", Kind::Script(Script::Plugin)),
+    (".plugin.lua", Kind::Script(Script::Plugin)),
+    (".local.luau", Kind::Script(Script::Local)),
+    (".local.lua", Kind::Script(Script::Local)),
+    (".legacy.luau", Kind::Script(Script::Legacy)),
+    (".legacy.lua", Kind::Script(Script::Legacy)),
+    (".luau", Kind::Script(Script::Module)),
+    (".lua", Kind::Script(Script::Module)),
+    (".meta.json", Kind::Meta),
+    (".rbxm", Kind::Model),
+    (".gitkeep", Kind::Meta),
+];
+
+pub fn named(file_name: &str) -> Option<Named> {
+    if file_name == KEPT_EMPTY {
+        return None;
+    }
+    ENDINGS.iter().find_map(|&(ending, kind)| {
+        let stem = file_name.strip_suffix(ending)?;
+        (!stem.is_empty()).then(|| Named {
+            stem: stem.to_string(),
+            kind,
+        })
+    })
+}
+
+impl Source {
+    pub fn meta(&self) -> PathBuf {
+        if self.nested || self.form == Form::Directory {
+            return self.path.join(format!("{INIT}{}", meta::ENDING));
+        }
+        let stem = self
+            .path
+            .file_name()
+            .and_then(|name| named(&name.to_string_lossy()))
+            .map(|named| named.stem)
+            .unwrap_or_default();
+        self.path.with_file_name(format!("{stem}{}", meta::ENDING))
+    }
+
+    pub fn file(&self) -> Option<PathBuf> {
+        match (self.form, self.nested) {
+            (Form::Project | Form::Directory, _) => None,
+            (_, false) => Some(self.path.clone()),
+            (Form::Script(script), true) => {
+                Some(self.path.join(format!("{INIT}{}", script.ending())))
+            }
+            (Form::Model, true) => Some(self.path.join(format!("{INIT}{}", model::ENDING))),
+        }
+    }
+
+    pub fn folder(&self) -> Option<&Path> {
+        (self.nested || self.form == Form::Directory).then_some(self.path.as_path())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_name_gives_its_stem_and_kind() {
+        let named = |file_name: &str| named(file_name).map(|named| (named.stem, named.kind));
+
+        assert_eq!(
+            named("Cannon.server.luau"),
+            Some(("Cannon".to_string(), Kind::Script(Script::Server)))
+        );
+        assert_eq!(
+            named("Cannon.luau"),
+            Some(("Cannon".to_string(), Kind::Script(Script::Module)))
+        );
+        assert_eq!(
+            named("a.b.lua"),
+            Some(("a.b".to_string(), Kind::Script(Script::Module)))
+        );
+        assert_eq!(
+            named("Cannon.rbxm"),
+            Some(("Cannon".to_string(), Kind::Model))
+        );
+        assert_eq!(
+            named("init.meta.json"),
+            Some(("init".to_string(), Kind::Meta))
+        );
+        assert_eq!(named("README.md"), None);
+        assert_eq!(named(".gitkeep"), None);
+        assert_eq!(named(".luau"), None);
+    }
+
+    #[test]
+    fn a_source_knows_where_its_files_are() {
+        let script = |nested: bool, path: &str| Source {
+            form: Form::Script(Script::Server),
+            path: PathBuf::from(path),
+            nested,
+        };
+
+        assert_eq!(
+            script(false, "src/Run.server.luau").meta(),
+            Path::new("src/Run.meta.json")
+        );
+        assert_eq!(
+            script(true, "src/Run").meta(),
+            Path::new("src/Run/init.meta.json")
+        );
+        assert_eq!(
+            script(true, "src/Run").file(),
+            Some(PathBuf::from("src/Run/init.server.luau"))
+        );
+        assert_eq!(script(true, "src/Run").folder(), Some(Path::new("src/Run")));
+        assert_eq!(script(false, "src/Run.server.luau").folder(), None);
+    }
+}

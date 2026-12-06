@@ -1,0 +1,662 @@
+pub mod forms;
+pub mod json;
+pub mod links;
+pub mod names;
+pub mod read;
+pub mod watch;
+
+use crate::binary::Lost;
+use crate::core::compare::compare;
+use crate::core::journal::Revision;
+use crate::core::tree::{Added, Applied, Fragment, HOLDER, Id, Patch, Tree};
+use crate::project::Project;
+use forms::{Form, Kind, Source};
+use rbx_dom_weak::types::Ref;
+use read::{Described, Reader, file_name, hash};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub struct Files<'a> {
+    project: &'a Project,
+    sources: HashMap<Id, Source>,
+    by_path: HashMap<PathBuf, Id>,
+    seen: HashMap<PathBuf, u64>,
+    in_step_at: HashMap<Id, Revision>,
+    root: Option<Id>,
+    link_of: HashMap<Id, String>,
+    linked: HashMap<String, Id>,
+    pub lost: Vec<(PathBuf, Lost)>,
+}
+
+pub struct Change {
+    pub base: Revision,
+    pub patch: Patch,
+    pub fragment: Fragment,
+    pub arriving: Arriving,
+}
+
+#[derive(Default)]
+pub struct Arriving {
+    sources: Vec<(Ref, Source)>,
+    links: Vec<links::Link>,
+}
+
+#[derive(Default)]
+pub struct Changes {
+    pub changes: Vec<Change>,
+    pub notes: Vec<String>,
+}
+
+impl<'a> Files<'a> {
+    pub fn new(project: &'a Project) -> Files<'a> {
+        Files {
+            project,
+            sources: HashMap::new(),
+            by_path: HashMap::new(),
+            seen: HashMap::new(),
+            in_step_at: HashMap::new(),
+            root: None,
+            link_of: HashMap::new(),
+            linked: HashMap::new(),
+            lost: Vec::new(),
+        }
+    }
+
+    pub fn first(&mut self) -> Result<Change, String> {
+        let described = Reader {
+            project: self.project,
+        }
+        .whole()?;
+        let taken = self.taken(described, None);
+        Ok(Change {
+            base: 0,
+            patch: Patch {
+                added: vec![Added {
+                    parent: HOLDER,
+                    root: taken.root,
+                }],
+                ..Patch::default()
+            },
+            fragment: taken.fragment,
+            arriving: taken.arriving,
+        })
+    }
+
+    pub fn watched(&self) -> Vec<PathBuf> {
+        let mut roots = vec![self.project.file.clone()];
+        roots.extend(
+            self.sources
+                .values()
+                .filter(|source| source.form != Form::Project)
+                .map(|source| source.path.clone()),
+        );
+        watch::covering(roots.into_iter())
+    }
+
+    pub fn changed(&mut self, paths: &[PathBuf], tree: &Tree, revision: Revision) -> Changes {
+        let mut changes = Changes::default();
+        let mut entries: Vec<PathBuf> = Vec::new();
+        for path in paths {
+            let now = fs::read(path).ok().map(|bytes| hash(&bytes));
+            let was = self.seen.get(path).copied();
+            if path.is_file() && now == was {
+                continue;
+            }
+            if !path.exists() && was.is_none() && !self.by_path.contains_key(path) {
+                continue;
+            }
+            if now.is_none() {
+                self.seen.remove(path);
+            }
+            if *path == self.project.file {
+                changes
+                    .notes
+                    .push("the project file changed; restart tether to use it".to_string());
+                continue;
+            }
+            entries.extend(self.entry_of(path));
+        }
+
+        for entry in watch::covering(entries.into_iter()) {
+            match self.reread(&entry, tree, revision) {
+                Ok(Some(change)) => changes.changes.push(change),
+                Ok(None) => {}
+                Err(problem) => changes.notes.push(problem),
+            }
+        }
+        changes
+    }
+
+    pub fn settled(
+        &mut self,
+        tree: &Tree,
+        arriving: Arriving,
+        applied: &Applied,
+        revision: Revision,
+    ) {
+        for removed in &applied.removed {
+            for id in &removed.ids {
+                self.in_step_at.remove(id);
+                self.forget(*id);
+                self.unlink(*id);
+            }
+        }
+        for (referent, source) in arriving.sources {
+            if let Some(id) = tree.id_of(referent) {
+                self.record(id, source, revision);
+            }
+        }
+        for link in arriving.links {
+            if let Some(id) = tree.id_of(link.node) {
+                self.link(id, link.id);
+            }
+        }
+        self.root = tree.root();
+    }
+
+    pub fn paths(&self, id: Id) -> Vec<PathBuf> {
+        let Some(source) = self.sources.get(&id) else {
+            return Vec::new();
+        };
+        if source.form == Form::Project {
+            return if self.root == Some(id) {
+                vec![source.path.clone()]
+            } else {
+                Vec::new()
+            };
+        }
+        let mut paths: Vec<PathBuf> = source.file().into_iter().collect();
+        let meta = source.meta();
+        if self.seen.contains_key(&meta) {
+            paths.push(meta);
+        }
+        paths
+    }
+
+    fn forget(&mut self, id: Id) -> Option<Source> {
+        let source = self.sources.remove(&id)?;
+        if self.by_path.get(&source.path) == Some(&id) {
+            self.by_path.remove(&source.path);
+        }
+        Some(source)
+    }
+
+    fn link(&mut self, id: Id, link: String) {
+        self.linked.insert(link.clone(), id);
+        self.link_of.insert(id, link);
+    }
+
+    fn unlink(&mut self, id: Id) {
+        if let Some(link) = self.link_of.remove(&id) {
+            self.linked.remove(&link);
+        }
+    }
+
+    fn record(&mut self, id: Id, source: Source, revision: Revision) {
+        if source.form != Form::Project {
+            self.by_path.insert(source.path.clone(), id);
+        }
+        self.sources.insert(id, source);
+        self.in_step_at.insert(id, revision);
+    }
+
+    fn taken(&mut self, described: Described, tree: Option<&Tree>) -> Taken {
+        let mut fragment = Fragment::empty();
+        let root = fragment.add(described.root);
+        let links = links::resolved(&mut fragment.dom, &|link| {
+            tree?.referent(*self.linked.get(link)?)
+        });
+        fragment.unknown = described.unknown.into_iter().collect();
+        fragment.open = described.open.into_iter().collect();
+        self.seen.extend(described.seen);
+        self.lost
+            .retain(|(path, _)| !described.lost.iter().any(|(reread, _)| reread == path));
+        self.lost.extend(described.lost);
+        Taken {
+            fragment,
+            root,
+            arriving: Arriving {
+                sources: described.sources,
+                links,
+            },
+        }
+    }
+
+    fn entry_of(&self, path: &Path) -> Option<PathBuf> {
+        let name = file_name(path);
+        if name == forms::KEPT_EMPTY {
+            return None;
+        }
+        if name.starts_with('.') || self.project.is_ignored(path) {
+            return None;
+        }
+        let named = forms::named(&name);
+        let folder = path.parent()?;
+        let mut entry = match &named {
+            Some(named) if named.stem == forms::INIT => folder.to_path_buf(),
+            Some(named) if named.kind == Kind::Meta => {
+                let known = self.by_path.iter().find(|(known, id)| {
+                    known.parent() == Some(folder)
+                        && self
+                            .sources
+                            .get(id)
+                            .is_some_and(|source| source.meta() == path)
+                });
+                match known {
+                    Some((known, _)) => known.clone(),
+                    None => fs::read_dir(folder)
+                        .ok()?
+                        .filter_map(|entry| Some(entry.ok()?.path()))
+                        .find(|other| {
+                            forms::named(&file_name(other)).is_some_and(|other| {
+                                other.kind != Kind::Meta && other.stem == named.stem
+                            })
+                        })?,
+                }
+            }
+            Some(_) => path.to_path_buf(),
+            None if path.is_dir() || self.by_path.contains_key(path) => path.to_path_buf(),
+            None => return None,
+        };
+
+        if self.by_path.contains_key(&entry) {
+            return Some(entry);
+        }
+        loop {
+            let parent = entry.parent()?.to_path_buf();
+            if let Some(id) = self.by_path.get(&parent) {
+                let holds_entries = self
+                    .sources
+                    .get(id)
+                    .is_some_and(|source| source.folder().is_some());
+                return holds_entries.then_some(entry);
+            }
+            entry = parent;
+        }
+    }
+
+    fn reread(
+        &mut self,
+        entry: &Path,
+        tree: &Tree,
+        revision: Revision,
+    ) -> Result<Option<Change>, String> {
+        let known = self.by_path.get(entry).copied();
+        let described = Reader {
+            project: self.project,
+        }
+        .at(entry)?;
+        let base = known
+            .and_then(|id| self.in_step_at.get(&id).copied())
+            .unwrap_or(revision);
+
+        match (known, described) {
+            (None, None) => Ok(None),
+            (Some(id), None) => Ok(Some(Change {
+                base,
+                patch: Patch {
+                    removed: vec![id],
+                    ..Patch::default()
+                },
+                fragment: Fragment::empty(),
+                arriving: Arriving::default(),
+            })),
+            (None, Some(described)) => {
+                let Some(&parent) = entry.parent().and_then(|parent| self.by_path.get(parent))
+                else {
+                    return Ok(None);
+                };
+                let taken = self.taken(described, Some(tree));
+                Ok(Some(Change {
+                    base,
+                    patch: Patch {
+                        added: vec![Added {
+                            parent,
+                            root: taken.root,
+                        }],
+                        ..Patch::default()
+                    },
+                    fragment: taken.fragment,
+                    arriving: taken.arriving,
+                }))
+            }
+            (Some(id), Some(described)) => {
+                let Taken {
+                    mut fragment,
+                    root,
+                    arriving,
+                } = self.taken(described, Some(tree));
+                let difference = compare(tree, id, &fragment, root);
+                let paired: HashMap<Ref, Id> = difference
+                    .pairs
+                    .iter()
+                    .map(|pair| (pair.node, pair.id))
+                    .collect();
+                let mut still_arriving = Arriving::default();
+                for (referent, source) in arriving.sources {
+                    match paired.get(&referent) {
+                        Some(&id) => self.record(id, source, base),
+                        None => still_arriving.sources.push((referent, source)),
+                    }
+                }
+                for link in arriving.links {
+                    match paired.get(&link.node) {
+                        Some(&id) => self.link(id, link.id),
+                        None => still_arriving.links.push(link),
+                    }
+                }
+                Ok(Some(Change {
+                    base,
+                    patch: difference.toward_tree(tree, &mut fragment),
+                    fragment,
+                    arriving: still_arriving,
+                }))
+            }
+        }
+    }
+}
+
+struct Taken {
+    fragment: Fragment,
+    root: Ref,
+    arriving: Arriving,
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::core::journal::Origin;
+    use crate::core::tree::tests::named;
+    use crate::core::{Authority, Core};
+    use rbx_dom_weak::Ustr;
+    use rbx_dom_weak::types::Variant;
+    use read::tests::{laid_out, project};
+    use tempfile::TempDir;
+
+    pub const PROJECT: &str = r#"{
+        "name": "game",
+        "tree": {
+            "$className": "DataModel",
+            "ReplicatedStorage": { "Shared": { "$path": "src", "$properties": { "Archivable": false } } }
+        }
+    }"#;
+
+    pub const SHARED: &str = "game.ReplicatedStorage.Shared";
+
+    pub struct Synced<'a> {
+        pub core: Core,
+        pub files: Files<'a>,
+    }
+
+    pub fn started(project: &Project) -> Synced<'_> {
+        let mut synced = Synced {
+            core: Core::new(Authority::Studio),
+            files: Files::new(project),
+        };
+        let change = synced.files.first().unwrap();
+        synced.accept(change);
+        synced
+    }
+
+    impl Synced<'_> {
+        pub fn accept(&mut self, mut change: Change) -> Applied {
+            let accepted = self.core.accept(
+                Origin::Files,
+                change.base,
+                change.patch,
+                &mut change.fragment,
+            );
+            self.files.settled(
+                &self.core.tree,
+                change.arriving,
+                &accepted.applied,
+                self.core.journal.revision(),
+            );
+            accepted.applied
+        }
+
+        pub fn touch(&mut self, folder: &TempDir, paths: &[&str]) -> Vec<Applied> {
+            let root = folder.path().canonicalize().unwrap();
+            let paths: Vec<PathBuf> = paths.iter().map(|path| root.join(path)).collect();
+            let changes = self
+                .files
+                .changed(&paths, &self.core.tree, self.core.journal.revision());
+            assert_eq!(changes.notes, Vec::<String>::new());
+            changes
+                .changes
+                .into_iter()
+                .map(|change| self.accept(change))
+                .filter(|applied| !applied.is_empty())
+                .collect()
+        }
+
+        pub fn property(&self, path: &str, property: &str) -> Option<Variant> {
+            let id = named(&self.core.tree, path);
+            self.core
+                .tree
+                .instance(id)
+                .unwrap()
+                .properties
+                .get(&Ustr::from(property))
+                .cloned()
+        }
+    }
+
+    fn write(folder: &TempDir, path: &str, bytes: &[u8]) {
+        let path = folder.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn after_the_first_read_each_instance_knows_its_files() {
+        let folder = laid_out(&[
+            ("src/Maths.luau", b"return 1"),
+            ("src/Maths.meta.json", b"{}"),
+            ("src/Lib/init.luau", b"return {}"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let synced = started(&project);
+
+        let names = |id: Id| -> Vec<String> {
+            synced
+                .files
+                .paths(id)
+                .iter()
+                .map(|path| {
+                    path.strip_prefix(&project.folder)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect()
+        };
+        let tree = &synced.core.tree;
+        assert_eq!(
+            names(named(tree, &format!("{SHARED}.Maths"))),
+            ["src/Maths.luau", "src/Maths.meta.json"]
+        );
+        assert_eq!(
+            names(named(tree, &format!("{SHARED}.Lib"))),
+            ["src/Lib/init.luau"]
+        );
+        assert_eq!(names(named(tree, SHARED)), Vec::<String>::new());
+        assert_eq!(names(named(tree, "game")), ["default.project.json"]);
+        assert_eq!(
+            names(named(tree, "game.ReplicatedStorage")),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn an_edited_script_changes_only_its_source() {
+        let folder = laid_out(&[("src/Maths.luau", b"return 1"), ("src/Other.luau", b"")]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let maths = named(&synced.core.tree, &format!("{SHARED}.Maths"));
+
+        write(&folder, "src/Maths.luau", b"return 2");
+        let applied = synced.touch(&folder, &["src/Maths.luau"]);
+
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].updated[0].id, maths);
+        assert_eq!(applied[0].updated[0].properties, [Ustr::from("Source")]);
+        assert_eq!(
+            synced.property(&format!("{SHARED}.Maths"), "Source"),
+            Some(Variant::String("return 2".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_report_about_a_file_that_did_not_change_is_dropped() {
+        let folder = laid_out(&[("src/Maths.luau", b"return 1")]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let root = folder.path().canonicalize().unwrap();
+
+        let changes = synced.files.changed(
+            &[
+                root.join("src/Maths.luau"),
+                root.join("src/never-there.luau"),
+            ],
+            &synced.core.tree,
+            synced.core.journal.revision(),
+        );
+
+        assert!(changes.changes.is_empty());
+    }
+
+    #[test]
+    fn a_new_file_a_new_folder_and_a_deleted_file_follow_into_the_tree() {
+        let folder = laid_out(&[("src/Maths.luau", b"return 1")]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        write(&folder, "src/ui/deep/Button.luau", b"return {}");
+        write(&folder, "src/New.server.luau", b"");
+        fs::remove_file(folder.path().join("src/Maths.luau")).unwrap();
+        let applied = synced.touch(
+            &folder,
+            &[
+                "src/ui/deep/Button.luau",
+                "src/ui/deep",
+                "src/ui",
+                "src/New.server.luau",
+                "src/Maths.luau",
+            ],
+        );
+
+        assert_eq!(applied.len(), 3);
+        let tree = &synced.core.tree;
+        assert_eq!(
+            tree.instance(named(tree, &format!("{SHARED}.ui.deep.Button")))
+                .unwrap()
+                .class,
+            "ModuleScript"
+        );
+        assert_eq!(
+            tree.instance(named(tree, &format!("{SHARED}.New")))
+                .unwrap()
+                .class,
+            "Script"
+        );
+        assert_eq!(tree.children(named(tree, SHARED)).len(), 2);
+
+        write(&folder, "src/ui/deep/Button.luau", b"return 5");
+        let applied = synced.touch(&folder, &["src/ui/deep/Button.luau"]);
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].updated[0].properties, [Ustr::from("Source")]);
+    }
+
+    #[test]
+    fn a_meta_file_and_an_init_file_change_the_instance_they_belong_to() {
+        let folder = laid_out(&[("src/Maths.luau", b"return 1"), ("src/Lib/A.luau", b"")]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        write(
+            &folder,
+            "src/Maths.meta.json",
+            br#"{ "properties": { "Archivable": false } }"#,
+        );
+        write(&folder, "src/Lib/init.luau", b"return {}");
+        let applied = synced.touch(&folder, &["src/Maths.meta.json", "src/Lib/init.luau"]);
+
+        assert_eq!(applied.len(), 2);
+        assert_eq!(
+            synced.property(&format!("{SHARED}.Maths"), "Archivable"),
+            Some(Variant::Bool(false))
+        );
+        let tree = &synced.core.tree;
+        let lib = named(tree, &format!("{SHARED}.Lib"));
+        assert_eq!(tree.instance(lib).unwrap().class, "ModuleScript");
+        assert_eq!(tree.children(lib).len(), 1);
+        assert_eq!(
+            synced.files.sources.get(&lib).map(|source| source.form),
+            Some(Form::Script(forms::script::Script::Module))
+        );
+
+        fs::remove_file(folder.path().join("src/Maths.meta.json")).unwrap();
+        let applied = synced.touch(&folder, &["src/Maths.meta.json"]);
+        assert_eq!(applied.len(), 1);
+        assert_eq!(
+            synced.property(&format!("{SHARED}.Maths"), "Archivable"),
+            None
+        );
+    }
+
+    #[test]
+    fn rereading_a_project_path_keeps_what_the_project_gives_it() {
+        let folder = laid_out(&[("src/Maths.luau", b"return 1")]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        write(
+            &folder,
+            "src/init.meta.json",
+            br#"{ "attributes": { "Hot": true } }"#,
+        );
+        let applied = synced.touch(&folder, &["src/init.meta.json"]);
+
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].updated[0].properties, [Ustr::from("Attributes")]);
+        let tree = &synced.core.tree;
+        assert_eq!(tree.instance(named(tree, SHARED)).unwrap().name, "Shared");
+        assert_eq!(
+            synced.property(SHARED, "Archivable"),
+            Some(Variant::Bool(false))
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_reported_and_the_tree_keeps_what_it_had() {
+        let folder = laid_out(&[
+            ("src/Maths.luau", b"return 1"),
+            ("src/Maths.meta.json", b"{}"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let root = folder.path().canonicalize().unwrap();
+
+        write(&folder, "src/Maths.meta.json", b"{ nope");
+        let changes = synced.files.changed(
+            &[root.join("src/Maths.meta.json")],
+            &synced.core.tree,
+            synced.core.journal.revision(),
+        );
+
+        assert!(changes.changes.is_empty());
+        assert_eq!(changes.notes.len(), 1);
+        assert!(
+            changes.notes[0].contains("Maths.meta.json"),
+            "{:?}",
+            changes.notes
+        );
+        assert!(
+            synced
+                .property(&format!("{SHARED}.Maths"), "Source")
+                .is_some()
+        );
+    }
+}

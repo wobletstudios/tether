@@ -1,0 +1,575 @@
+use super::forms::{self, Form, Kind, Source, meta, model, script};
+use crate::binary::Lost;
+use crate::files::json;
+use crate::project::{Node, Project};
+use crate::reflection;
+use rayon::prelude::*;
+use rbx_dom_weak::types::{Attributes, Ref, Variant};
+use rbx_dom_weak::{InstanceBuilder, Ustr};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const ATTRIBUTES: &str = "Attributes";
+const PLACE: &str = "DataModel";
+const FOLDER: &str = "Folder";
+const STARTER_PLAYER: &str = "StarterPlayer";
+const STARTER_PLAYER_CHILDREN: [&str; 2] = ["StarterPlayerScripts", "StarterCharacterScripts"];
+
+pub struct Described {
+    pub root: InstanceBuilder,
+    pub class: Ustr,
+    pub sources: Vec<(Ref, Source)>,
+    pub unknown: Vec<(Ref, Vec<Ustr>)>,
+    pub open: Vec<Ref>,
+    pub lost: Vec<(PathBuf, Lost)>,
+    pub seen: Vec<(PathBuf, u64)>,
+}
+
+pub struct Reader<'a> {
+    pub project: &'a Project,
+}
+
+impl Reader<'_> {
+    pub fn whole(&self) -> Result<Described, String> {
+        self.node(&self.project.name, &self.project.tree, None)
+    }
+
+    pub fn at(&self, path: &Path) -> Result<Option<Described>, String> {
+        match rooted_at(&self.project.name, &self.project.tree, path) {
+            Some(rooted) if path.exists() => self.node(rooted.name, rooted.node, None).map(Some),
+            Some(_) => Ok(None),
+            None => self.entry(path),
+        }
+    }
+
+    pub fn entry(&self, path: &Path) -> Result<Option<Described>, String> {
+        let name = file_name(path);
+        if name.starts_with('.') || self.project.is_ignored(path) {
+            return Ok(None);
+        }
+        let Ok(found) = fs::metadata(path) else {
+            return Ok(None);
+        };
+        if found.is_dir() {
+            return self.directory(path).map(Some);
+        }
+        let Some(named) = forms::named(&name) else {
+            return Ok(None);
+        };
+        if named.stem == forms::INIT {
+            return Ok(None);
+        }
+        let at = |problem: String| format!("{}: {problem}", path.display());
+        let bytes = fs::read(path).map_err(|error| at(error.to_string()))?;
+        let seen = (path.to_path_buf(), hash(&bytes));
+        let mut described = match named.kind {
+            Kind::Meta => return Ok(None),
+            Kind::Script(script) => {
+                let builder = script::read(
+                    script,
+                    &named.stem,
+                    &bytes,
+                    self.project.emit_legacy_scripts,
+                );
+                Described::of(
+                    builder,
+                    script.class(self.project.emit_legacy_scripts),
+                    Source {
+                        form: Form::Script(script),
+                        path: path.to_path_buf(),
+                        nested: false,
+                    },
+                )
+            }
+            Kind::Model => {
+                let model = model::read(&bytes, &named.stem).map_err(at)?;
+                let mut described = Described::of(
+                    model.root,
+                    &model.class,
+                    Source {
+                        form: Form::Model,
+                        path: path.to_path_buf(),
+                        nested: false,
+                    },
+                );
+                described.unknown = model.unknown;
+                described.lost = model
+                    .lost
+                    .into_iter()
+                    .map(|lost| (path.to_path_buf(), lost))
+                    .collect();
+                described.seen.push(seen);
+                return Ok(Some(described));
+            }
+        };
+        described.seen.push(seen);
+        let meta_path = described.sources[0].1.meta();
+        self.with_meta(described, &meta_path, false).map(Some)
+    }
+
+    fn directory(&self, path: &Path) -> Result<Described, String> {
+        let at = |problem: String| format!("{}: {problem}", path.display());
+        let mut entries: Vec<PathBuf> = fs::read_dir(path)
+            .map_err(|error| at(error.to_string()))?
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .collect();
+        entries.sort();
+
+        let name = file_name(path);
+        let mut inits = entries.iter().filter_map(|entry| {
+            let named = forms::named(&file_name(entry))?;
+            (named.stem == forms::INIT && named.kind != Kind::Meta && entry.is_file())
+                .then_some((entry, named.kind))
+        });
+        let init = inits.next();
+        if let Some((second, _)) = inits.next() {
+            return Err(at(format!(
+                "holds more than one init file; {} is the second",
+                file_name(second)
+            )));
+        }
+
+        let source = |form: Form| Source {
+            form,
+            path: path.to_path_buf(),
+            nested: form != Form::Directory,
+        };
+        let mut described = match init {
+            Some((file, Kind::Script(script))) => {
+                let bytes = fs::read(file).map_err(|error| at(error.to_string()))?;
+                let emits_legacy = self.project.emit_legacy_scripts;
+                let mut described = Described::of(
+                    script::read(script, &name, &bytes, emits_legacy),
+                    script.class(emits_legacy),
+                    source(Form::Script(script)),
+                );
+                described.seen.push((file.clone(), hash(&bytes)));
+                described
+            }
+            Some((file, Kind::Model)) => {
+                let bytes = fs::read(file).map_err(|error| at(error.to_string()))?;
+                let model = model::read(&bytes, &name)
+                    .map_err(|problem| format!("{}: {problem}", file.display()))?;
+                let mut described = Described::of(model.root, &model.class, source(Form::Model));
+                described.unknown = model.unknown;
+                described.lost = model
+                    .lost
+                    .into_iter()
+                    .map(|lost| (file.clone(), lost))
+                    .collect();
+                described.seen.push((file.clone(), hash(&bytes)));
+                described
+            }
+            _ => Described::of(
+                InstanceBuilder::new("Folder").with_name(&name),
+                "Folder",
+                source(Form::Directory),
+            ),
+        };
+        let meta_path = described.sources[0].1.meta();
+        described = self.with_meta(described, &meta_path, init.is_none())?;
+
+        let children: Vec<Result<Option<Described>, String>> =
+            entries.par_iter().map(|entry| self.entry(entry)).collect();
+        for child in children {
+            if let Some(child) = child? {
+                described.take(child);
+            }
+        }
+        Ok(described)
+    }
+
+    fn with_meta(
+        &self,
+        mut described: Described,
+        path: &Path,
+        may_set_class: bool,
+    ) -> Result<Described, String> {
+        let Ok(bytes) = fs::read(path) else {
+            return Ok(described);
+        };
+        let at = |problem: String| format!("{}: {problem}", path.display());
+        described.seen.push((path.to_path_buf(), hash(&bytes)));
+        let meta = meta::read(&bytes).map_err(at)?;
+        if let Some(class_name) = &meta.class_name {
+            if !may_set_class {
+                return Err(at(
+                    "`className` only belongs in the init.meta.json of a directory without an init file"
+                        .to_string(),
+                ));
+            }
+            described.root.set_class(class_name.as_str());
+            described.class = class_name.as_str().into();
+        }
+        let class = described.class;
+        described.root = meta::apply(&meta, described.root, &class).map_err(at)?;
+        if meta.ignore_unknown == Some(true) {
+            described.open.push(described.root.referent());
+        }
+        Ok(described)
+    }
+
+    fn node(&self, name: &str, node: &Node, parent: Option<&str>) -> Result<Described, String> {
+        let mut described = match &node.path {
+            Some(path) => {
+                let mut described = self.entry(path)?.ok_or_else(|| {
+                    format!(
+                        "{}: `{name}` points here, but nothing tether reads is here",
+                        path.display()
+                    )
+                })?;
+                described.root.set_name(name);
+                let is_a_plain_directory =
+                    described.sources[0].1.form == Form::Directory && described.class == FOLDER;
+                let class_name = match &node.class_name {
+                    Some(class_name) => Some(class_name.as_str()),
+                    None if is_a_plain_directory => inferred(name, parent),
+                    None => None,
+                };
+                if let Some(class_name) = class_name
+                    && class_name != described.class.as_str()
+                {
+                    if described.sources[0].1.form != Form::Directory {
+                        return Err(format!(
+                            "`{name}` is given the class {class_name}, but {} is a {}",
+                            path.display(),
+                            described.class
+                        ));
+                    }
+                    described.root.set_class(class_name);
+                    described.class = class_name.into();
+                }
+                if node.ignore_unknown == Some(true) {
+                    described.open.push(described.root.referent());
+                }
+                described
+            }
+            None => {
+                let class = node
+                    .class_name
+                    .as_deref()
+                    .or_else(|| inferred(name, parent))
+                    .ok_or_else(|| format!("`{name}` needs a `$className` or a `$path`"))?;
+                let mut described = Described::of(
+                    InstanceBuilder::new(class).with_name(name),
+                    class,
+                    Source {
+                        form: Form::Project,
+                        path: self.project.file.clone(),
+                        nested: false,
+                    },
+                );
+                if node.ignore_unknown != Some(false) {
+                    described.open.push(described.root.referent());
+                }
+                described
+            }
+        };
+
+        let class = described.class;
+        for (property, written) in &node.properties {
+            let property = reflection::canonical_name(&class, property);
+            let value = json::resolved(&class, property, written)
+                .map_err(|problem| format!("`{name}`: {problem}"))?;
+            described.root.add_property(property, value);
+        }
+        if !node.attributes.is_empty() {
+            let attributes: Attributes = json::attributes(&node.attributes)
+                .map_err(|problem| format!("`{name}`: {problem}"))?;
+            described
+                .root
+                .add_property(ATTRIBUTES, Variant::from(attributes));
+        }
+        for child in &node.children {
+            let child = self.node(&child.name, &child.node, Some(&class))?;
+            described.take(child);
+        }
+        Ok(described)
+    }
+}
+
+impl Described {
+    fn of(root: InstanceBuilder, class: &str, source: Source) -> Described {
+        Described {
+            sources: vec![(root.referent(), source)],
+            class: class.into(),
+            root,
+            unknown: Vec::new(),
+            open: Vec::new(),
+            lost: Vec::new(),
+            seen: Vec::new(),
+        }
+    }
+
+    fn take(&mut self, child: Described) {
+        self.root.add_child(child.root);
+        self.sources.extend(child.sources);
+        self.unknown.extend(child.unknown);
+        self.open.extend(child.open);
+        self.lost.extend(child.lost);
+        self.seen.extend(child.seen);
+    }
+}
+
+pub struct Rooted<'a> {
+    pub name: &'a str,
+    pub node: &'a Node,
+}
+
+pub fn inferred<'a>(name: &'a str, parent: Option<&str>) -> Option<&'a str> {
+    let is_named_for_its_class = match parent {
+        Some(PLACE) => reflection::is_service(name),
+        Some(STARTER_PLAYER) => STARTER_PLAYER_CHILDREN.contains(&name),
+        _ => false,
+    };
+    is_named_for_its_class.then_some(name)
+}
+
+pub fn rooted_at<'a>(name: &'a str, node: &'a Node, path: &Path) -> Option<Rooted<'a>> {
+    if node.path.as_deref() == Some(path) {
+        return Some(Rooted { name, node });
+    }
+    node.children
+        .iter()
+        .find_map(|child| rooted_at(&child.name, &child.node, path))
+}
+
+pub fn hash(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+pub fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::binary::{self, Packing};
+    use rbx_dom_weak::WeakDom;
+    use rbx_dom_weak::types::Enum;
+    use tempfile::TempDir;
+
+    pub fn laid_out(files: &[(&str, &[u8])]) -> TempDir {
+        let folder = tempfile::tempdir().unwrap();
+        for (path, bytes) in files {
+            let path = folder.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        folder
+    }
+
+    pub fn project(folder: &TempDir, text: &str) -> Project {
+        let file = folder.path().join("default.project.json");
+        fs::write(&file, text).unwrap();
+        Project::load(&file).unwrap()
+    }
+
+    pub fn model(root: InstanceBuilder) -> Vec<u8> {
+        let dom = WeakDom::new(root);
+        binary::write(&dom, &[dom.root_ref()], Packing::Compressed).unwrap()
+    }
+
+    const PLACE_OF_SRC: &str = r#"{
+        "name": "game",
+        "emitLegacyScripts": false,
+        "globIgnorePaths": ["**/*.story.luau"],
+        "tree": {
+            "$className": "DataModel",
+            "ReplicatedStorage": { "Shared": { "$path": "src" } },
+            "Lighting": { "$properties": { "Brightness": 3 }, "$attributes": { "Night": true } }
+        }
+    }"#;
+
+    fn read(files: &[(&str, &[u8])]) -> (WeakDom, Described) {
+        let folder = laid_out(files);
+        let project = project(&folder, PLACE_OF_SRC);
+        let mut described = Reader { project: &project }.whole().unwrap();
+        let root = std::mem::replace(&mut described.root, InstanceBuilder::empty());
+        (WeakDom::new(root), described)
+    }
+
+    fn at<'a>(dom: &'a WeakDom, path: &str) -> &'a rbx_dom_weak::Instance {
+        path.split('/').fold(dom.root(), |instance, name| {
+            instance
+                .children()
+                .iter()
+                .map(|&child| dom.get_by_ref(child).unwrap())
+                .find(|child| child.name == name)
+                .unwrap_or_else(|| panic!("nothing is named {name} in {path}"))
+        })
+    }
+
+    fn property<'a>(instance: &'a rbx_dom_weak::Instance, name: &str) -> Option<&'a Variant> {
+        instance.properties.get(&Ustr::from(name))
+    }
+
+    #[test]
+    fn a_project_becomes_its_services_with_each_path_read_under_them() {
+        let (dom, described) = read(&[
+            ("src/Maths.luau", b"return 1\n"),
+            ("src/Run.server.luau", b"print()\r\n"),
+            ("src/ui/Button.luau", b"return {}"),
+            ("src/ui/Button.story.luau", b"ignored"),
+            ("src/notes.md", b"ignored"),
+            ("src/.hidden/x.luau", b"ignored"),
+        ]);
+
+        assert_eq!(dom.root().class, "DataModel");
+        assert_eq!(dom.root().name, "game");
+        let shared = at(&dom, "ReplicatedStorage/Shared");
+        assert_eq!(shared.class, "Folder");
+        assert_eq!(shared.children().len(), 3);
+        assert_eq!(
+            at(&dom, "ReplicatedStorage/Shared/Maths").class,
+            "ModuleScript"
+        );
+        let run = at(&dom, "ReplicatedStorage/Shared/Run");
+        assert_eq!(run.class, "Script");
+        assert_eq!(
+            property(run, "Source"),
+            Some(&Variant::String("print()\n".to_string()))
+        );
+        assert_eq!(
+            property(run, "RunContext"),
+            Some(&Enum::from_u32(reflection::enum_item("RunContext", "Server").unwrap()).into())
+        );
+        assert_eq!(at(&dom, "ReplicatedStorage/Shared/ui").children().len(), 1);
+        assert_eq!(
+            property(at(&dom, "Lighting"), "Brightness"),
+            Some(&Variant::Float32(3.0))
+        );
+        assert_eq!(
+            property(at(&dom, "Lighting"), "Attributes"),
+            Some(&Attributes::new().with("Night", true).into())
+        );
+        assert_eq!(described.sources.len(), 8);
+        assert_eq!(described.open.len(), 3);
+    }
+
+    #[test]
+    fn an_init_file_turns_its_directory_into_that_instance() {
+        let (dom, described) = read(&[
+            ("src/Lib/init.luau", b"return {}"),
+            ("src/Lib/Part.luau", b"return 1"),
+            (
+                "src/Plain/init.meta.json",
+                br#"{ "className": "Configuration", "ignoreUnknownInstances": true }"#,
+            ),
+            (
+                "src/Tower/init.rbxm",
+                &model(InstanceBuilder::new("Model").with_name("Tower")),
+            ),
+            ("src/Tower/Fire.server.luau", b""),
+        ]);
+
+        let lib = at(&dom, "ReplicatedStorage/Shared/Lib");
+        assert_eq!(lib.class, "ModuleScript");
+        assert_eq!(lib.children().len(), 1);
+        assert_eq!(
+            at(&dom, "ReplicatedStorage/Shared/Plain").class,
+            "Configuration"
+        );
+        let tower = at(&dom, "ReplicatedStorage/Shared/Tower");
+        assert_eq!(tower.class, "Model");
+        assert_eq!(tower.children().len(), 1);
+        let nested = described
+            .sources
+            .iter()
+            .filter(|(_, source)| source.nested)
+            .count();
+        assert_eq!(nested, 2);
+        assert_eq!(described.open.len(), 4);
+    }
+
+    #[test]
+    fn a_meta_file_beside_a_script_sets_its_properties_and_name() {
+        let (dom, _) = read(&[
+            ("src/a_b.luau", b"return 1"),
+            (
+                "src/a_b.meta.json",
+                br#"{ "name": "a+b", "properties": { "Archivable": false } }"#,
+            ),
+        ]);
+
+        let script = at(&dom, "ReplicatedStorage/Shared/a+b");
+        assert_eq!(script.class, "ModuleScript");
+        assert_eq!(property(script, "Archivable"), Some(&Variant::Bool(false)));
+    }
+
+    #[test]
+    fn a_model_file_is_one_instance_with_everything_under_it() {
+        let (dom, described) = read(&[(
+            "src/House.rbxm",
+            &model(
+                InstanceBuilder::new("Model")
+                    .with_name("House")
+                    .with_child(InstanceBuilder::new("Part").with_name("Door")),
+            ),
+        )]);
+
+        let house = at(&dom, "ReplicatedStorage/Shared/House");
+        assert_eq!(house.class, "Model");
+        assert_eq!(
+            at(&dom, "ReplicatedStorage/Shared/House/Door").class,
+            "Part"
+        );
+        let models: Vec<&Source> = described
+            .sources
+            .iter()
+            .map(|(_, source)| source)
+            .filter(|source| source.form == Form::Model)
+            .collect();
+        assert_eq!(models.len(), 1);
+        assert!(!models[0].nested);
+    }
+
+    #[test]
+    fn problems_name_the_file_they_are_in() {
+        let refusal = |files: &[(&str, &[u8])], text: &str| {
+            let folder = laid_out(files);
+            let project = project(&folder, text);
+            let problem = Reader { project: &project }.whole().err().unwrap();
+            problem.replace(
+                &folder.path().canonicalize().unwrap().display().to_string(),
+                "",
+            )
+        };
+
+        assert_eq!(
+            refusal(
+                &[("src/a.meta.json", b"{"), ("src/a.luau", b"")],
+                PLACE_OF_SRC
+            ),
+            "/src/a.meta.json: EOF while parsing an object at line 1 column 1"
+        );
+        assert_eq!(
+            refusal(&[("src/a.rbxm", b"junk")], PLACE_OF_SRC),
+            "/src/a.rbxm: not a Roblox binary file"
+        );
+        assert_eq!(
+            refusal(
+                &[("src/init.luau", b""), ("src/init.server.luau", b"")],
+                PLACE_OF_SRC
+            ),
+            "/src: holds more than one init file; init.server.luau is the second"
+        );
+        assert_eq!(
+            refusal(&[], PLACE_OF_SRC),
+            "/src: `Shared` points here, but nothing tether reads is here"
+        );
+        assert_eq!(
+            refusal(
+                &[],
+                r#"{ "tree": { "$className": "DataModel", "Stuff": {} } }"#
+            ),
+            "`Stuff` needs a `$className` or a `$path`"
+        );
+    }
+}
