@@ -1,0 +1,159 @@
+# tether
+
+tether keeps a Roblox project's files and a Studio place in step, in both directions. Scripts, folders, properties and whole models edited in Studio land in files; files saved in an editor land in Studio.
+
+It reads Rojo's project format (`default.project.json`, `init` files, `.meta.json`, `.rbxm`), so an existing Rojo project serves without changes.
+
+## Status
+
+| Part | State |
+| --- | --- |
+| CLI (`cli/`) | Unit and integration tests throughout, including a scripted Studio window driving a whole session. |
+| Studio plugin (`plugin/`) | Type-checks under `luau-lsp` in strict mode with the new solver; the pure modules have specs in `plugin/tests/`. **It has not yet been run inside Studio.** |
+| Windows | Paths and the Studio launch are written for it and unit-tested, but never run on Windows. |
+
+## Getting started
+
+```sh
+cd cli && cargo build --release      # builds target/release/tether, with the plugin packed inside
+tether plugin install                # writes Tether.rbxm into Studio's plugins folder; restart Studio
+tether serve --open                  # builds the place, opens it in Studio, and syncs
+```
+
+Without `--open`, open any place in Studio and press Connect in the Tether window. Studio asks once for permission to reach `127.0.0.1`.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `tether serve` | Syncs until stopped. |
+| `tether build --output game.rbxl` | Writes the place (or `.rbxm` for a project whose root is not a `DataModel`). |
+| `tether sourcemap [--output FILE] [--watch]` | Writes a Rojo-format sourcemap for `luau-lsp`. |
+| `tether plugin install` / `uninstall` | Adds or removes the Studio plugin. |
+
+| Option | Applies to | Meaning |
+| --- | --- | --- |
+| `--project FILE` | all | The project file, or a folder holding `default.project.json`. Defaults to the current folder. |
+| `--mode two-way\|files\|studio` | `serve` | `files`: files → Studio only. `studio`: Studio → files only (file edits are not read). Default `two-way`. |
+| `--auth studio\|files` | `serve` | Which side wins the first sync, and wins when both changed the same thing. Default `studio`. |
+| `--open` | `serve` | Builds the place into tether's cache folder and opens it in Studio. Skipped when Studio already has that place open. |
+| `--sourcemap FILE` | `serve` | Keeps a sourcemap at `FILE` up to date while serving. |
+| `--yes` | `serve` | Does not ask before a first sync deletes files or overwrites model files. |
+| `--strict` | `build` | Fails when a model file was not fully read. |
+
+## What to expect
+
+### The first sync
+
+When Studio connects, its place and the files usually differ. One side wins, chosen by `--auth`:
+
+1. **Studio wins (default).** The files are changed to match Studio. Before deleting a file or overwriting a model file, tether lists the paths in the terminal and asks `Go ahead? [y/N]`. Declining leaves both sides untouched and drops the connection. When the terminal is not interactive, tether refuses unless `--yes` was given. Nothing in Studio is ever destroyed by a Studio-wins first sync.
+2. **Files win.** Studio is changed to match the files. Instances in Studio that the files do not have are destroyed, except under a node marked `$ignoreUnknownInstances`, where they are left alone.
+
+A place opened by `--open` was built from the files moments earlier, so it connects without a first sync.
+
+### While serving
+
+- A saved file reaches Studio about 30 ms after the last write of a burst.
+- A Studio change reaches its file after one second of quiet, or five seconds at most during a long drag. The write is always the current state, never a replay of intermediate steps.
+- When both sides change the same property between syncs, the `--auth` side wins and the other side is put back.
+- Changes made from Studio that tether cannot honour are reverted in Studio with a notice in the Tether window and the terminal: renaming, moving or deleting something the project file names (a service, a `$path` root), editing the properties of a node declared in the project file, or adding children under a script file the project names directly.
+- Several Studio windows can connect to one `serve`. A window that connects while another is live takes the tree as it stands, as if files had won, whatever `--auth` says.
+- Each project gets its own port in 34900–34915, so up to 16 projects serve at once.
+- Changing the project file while serving asks for a restart.
+
+### What tether will not do to your files
+
+- It deletes only files it read or wrote itself during this run. A directory is removed only when empty.
+- It never overwrites a file it did not know about; it prints a note and leaves the file.
+- It does not rewrite a file whose contents are already right, so a save does not echo back as a change.
+- A script keeps its line endings (`CRLF` stays `CRLF`).
+- The server listens on `127.0.0.1` only, and refuses requests from web pages (any request carrying an `Origin`, or a `Host` that is not the local address).
+
+## File layout
+
+| Instance | Files |
+| --- | --- |
+| `ModuleScript` | `Name.luau` |
+| `Script`, `LocalScript` | `Name.server.luau`, `Name.client.luau`, `Name.local.luau`, `Name.legacy.luau`, `Name.plugin.luau`, by class and `RunContext`, following Rojo's `emitLegacyScripts` rule |
+| Script with children | `Name/init.luau` (or `init.server.luau`, …) and the children beside it |
+| `Folder` | `Name/`, with `.gitkeep` when empty |
+| Any other instance with a script somewhere below it | `Name/init.rbxm` holding the instance alone, and the children beside it |
+| Any other instance | `Name.rbxm` holding the whole subtree |
+
+Consequences worth knowing:
+
+- Adding the first script under a model in Studio turns `Name.rbxm` into a `Name/` directory, and removing the last one turns it back. Every script is therefore always a text file.
+- Properties of scripts and folders live in `Name.meta.json` / `init.meta.json` (`properties`, `attributes`, `className`, `name`, `ignoreUnknownInstances`). A value equal to the class default is left out.
+- A file keeps its name until its instance is renamed. Names a filesystem refuses (`a/b`, `CON`, `init`, a trailing dot) are written with `_` and the real name goes in the meta file's `name`. Siblings whose names differ only by case get `~2`, `~3`.
+- A reference that crosses files (a `PrimaryPart` or a weld's `Part0` pointing into a sibling file) is stored as Rojo's `Rojo_Id` and `Rojo_Target_<Property>` attributes and turned back into a reference on reading. The attributes never appear in Studio.
+- Project file settings read: `name`, `tree`, `emitLegacyScripts`, `globIgnorePaths`, and in the tree `$className`, `$path`, `$properties`, `$attributes`, `$ignoreUnknownInstances`. Rojo's serve and syncback settings are accepted with a warning and ignored.
+
+## Model files that are newer than tether
+
+Studio's file format gains property types faster than any outside reader learns them. tether reads `.rbxm` files with [rbx-dom](https://github.com/rojo-rbx/rbx-dom), so a model saved by a newer Studio can hold properties this tether cannot read. Those files are fine; the reader is behind.
+
+**Reading.** tether reads everything else in the file and lists what it skipped, by file, class and property:
+
+```
+warning: src/Car.rbxm: Part.Transparency is saved as type 0x7f, which this tether cannot read
+```
+
+`tether build` prints the list and still builds; the skipped properties take Studio's defaults in the built place. `tether build --strict` fails instead, which is the right setting for CI. Skipped properties are never compared during sync, so they cannot cause a file to be rewritten by themselves.
+
+**Writing.** When Studio changes a model whose file holds unread properties, tether has two paths:
+
+1. *Property values changed, or an instance inside the file was renamed.* The file is patched in place: only the changed property's chunk is replaced and every other byte, including what tether cannot read, is kept. The result is read back and compared before it replaces the file.
+2. *Instances were added, removed or moved, a reference changed, or the model has references into other files.* The file is rewritten from what tether read, without the unread properties, and tether says so:
+
+```
+src/Car.rbxm was rewritten without Part.Transparency, which this tether cannot read (its instances were added, removed, moved or renamed). Update tether, then save the model from Studio again.
+```
+
+**Fixing a build that is missing properties.**
+
+1. Run `tether build --strict` to see every affected file and property.
+2. Update tether; a newer rbx-dom usually reads the property. Build again.
+3. If a file was rewritten without a property (the second message above), the value survives in two places: version control, and Studio. Either restore the file from version control, or update tether and connect Studio with the default `--auth studio`: the first sync finds the property missing from the file and writes it back.
+4. Until a tether that reads the property exists, leave that model alone in Studio while serving, or change only its property values.
+
+**How Rojo and Argon handle the same case** (checked December 2026). Neither updates a model file with only the properties it understands. Rojo's two-way sync writes back script `Source` and nothing else; `rojo syncback` re-serializes each file through rbx-dom, which drops whatever was not decoded without saying so. Argon does not write model files. In-place patching is tether's own, in `cli/src/binary/patch.rs`.
+
+## What does not sync
+
+- Terrain, `Workspace.CurrentCamera`, and instances with `Archivable` off.
+- Properties of services and of nodes declared in the project file go files → Studio only.
+- Attributes and tags changed in Studio are picked up when another property of that instance changes, or while it is selected; Studio does not announce them the way it announces properties.
+- `.model.json`, `.rbxmx`, `.txt`, `.csv`, JSON/TOML data modules and nested project files are not read.
+- `serve` needs a project whose root is a `DataModel`. `build` and `sourcemap` take any project.
+- The order of children is not synced. Children declared in the project file keep the project's order; children read from a directory are ordered by file name.
+- Publishing through Open Cloud is not built.
+
+## How it works
+
+The CLI owns one tree of instances (`cli/src/core`). Files and each Studio window are views of it; the built place and the sourcemap are outputs. A single loop (`cli/src/commands/serve.rs`) owns the tree and both views; the file watcher and the sockets only post events to it, and the views never call each other.
+
+Every change, from either side, is a patch against a revision of the tree. The core accepts what still applies, rejects the rest by name, and the origin is told what to put back. Because a write to disk is a projection of the tree rather than a queue of edits, a burst of Studio changes costs one write per file.
+
+The plugin talks to the CLI over one WebSocket on localhost. Instances cross it as `.rbxm` bytes, produced and consumed by Studio's own serializer, so the plugin never needs a table of property types. Messages are a JSON header followed by that payload.
+
+| Path | Holds |
+| --- | --- |
+| `cli/src/core` | The tree, patches, comparison, the revision journal. |
+| `cli/src/files` | Reading the project into the tree, the layout rules, the write path, cross-file links. |
+| `cli/src/binary` | Reading `.rbxm` with a list of what was skipped; in-place patching. |
+| `cli/src/server` | The local endpoint, the wire format, the per-window session. |
+| `cli/src/studio.rs`, `cli/src/plugin` | Finding and launching Studio; packing and installing the plugin. |
+| `plugin/` | The Studio plugin. `tests/` is left out of the packed plugin. |
+| `spikes/` | The experiment harness the design was measured with. |
+
+## Developing
+
+```sh
+cd cli && cargo test                 # the CLI
+lune run plugin/tests/Run.luau       # the plugin's pure modules
+```
+
+The plugin is packed into the binary at build time from `plugin/`, so `tether plugin install` always installs the plugin that matches the CLI.
+
+`default.project.json` and `.vscode/settings.json` are for the Luau language server only. The project file marks the repo as Roblox code. The settings turn on the new type solver, which Flux in `plugin/Packages` is written for, and stop the server from calling `rojo`, which this repo does not pin. The build reads neither.
