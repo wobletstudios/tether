@@ -1,4 +1,5 @@
 use crate::commands::serve::{Serve, Watched};
+use crate::commands::unpack::Unpack;
 use crate::commands::{Build, Plugin, Sourcemap};
 use crate::core::Authority;
 use crate::project::DEFAULT_FILE;
@@ -12,6 +13,7 @@ Usage:
   tether serve     [--project FILE] [--mode MODE] [--auth SIDE] [--open]
                    [--sourcemap FILE] [--yes]
   tether build     [--project FILE] --output FILE [--strict]
+  tether unpack    [--project FILE] --input FILE [--yes]
   tether sourcemap [--project FILE] [--output FILE] [--watch]
   tether plugin    install | uninstall
   tether help
@@ -25,8 +27,9 @@ Options:
                     the first sync: studio (default) or files.
   --open            `serve` builds the place and opens it in Studio.
   --sourcemap FILE  `serve` keeps a sourcemap at FILE up to date.
-  --yes             `serve` does not ask before a first sync deletes files or
-                    overwrites model files.
+  --yes             `serve` and `unpack` do not ask before deleting files or
+                    overwriting model files.
+  --input FILE      The place `unpack` writes into the project's files.
   --output FILE     Where to write. `sourcemap` prints when it is left out.
   --watch           `sourcemap` keeps --output up to date until stopped.
   --strict          `build` fails when a model file was not fully read.
@@ -35,6 +38,7 @@ Options:
 pub enum Command {
     Serve(Serve),
     Build(Build),
+    Unpack(Unpack),
     Sourcemap(Sourcemap),
     KeepSourcemap(Watched),
     Plugin(Plugin),
@@ -45,6 +49,7 @@ pub enum Command {
 #[derive(Default)]
 struct Given {
     project: Option<PathBuf>,
+    input: Option<PathBuf>,
     output: Option<PathBuf>,
     sourcemap: Option<PathBuf>,
     mode: Option<String>,
@@ -78,6 +83,7 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             "--yes",
         ],
         "build" => &["--project", "--output", "--strict"],
+        "unpack" => &["--project", "--input", "--yes"],
         "sourcemap" => &["--project", "--output", "--watch"],
         other => return Err(format!("`{other}` is not a tether command")),
     };
@@ -95,6 +101,7 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
         };
         match option.as_str() {
             "--project" => given.project = Some(value()?.into()),
+            "--input" => given.input = Some(value()?.into()),
             "--output" => given.output = Some(value()?.into()),
             "--sourcemap" => given.sourcemap = Some(value()?.into()),
             "--mode" => given.mode = Some(value()?),
@@ -138,6 +145,11 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             project,
             output: given.output.ok_or("`tether build` needs --output FILE")?,
             strict: given.strict,
+        }),
+        "unpack" => Command::Unpack(Unpack {
+            project,
+            input: given.input.ok_or("`tether unpack` needs --input FILE")?,
+            yes: given.yes,
         }),
         _ if given.watch => Command::KeepSourcemap(Watched {
             project,
@@ -235,6 +247,21 @@ mod tests {
         assert_eq!(
             parsed(&["serve", "--mode", "both"]).err().unwrap(),
             "`--mode both` is not a mode; use two-way, files or studio"
+        );
+    }
+
+    #[test]
+    fn unpack_needs_a_place_to_read() {
+        let Ok(Command::Unpack(unpack)) = parsed(&["unpack", "--input", "game.rbxl", "--yes"])
+        else {
+            panic!("not an unpack");
+        };
+
+        assert_eq!(unpack.input, PathBuf::from("game.rbxl"));
+        assert!(unpack.yes);
+        assert_eq!(
+            parsed(&["unpack"]).err().unwrap(),
+            "`tether unpack` needs --input FILE"
         );
     }
 

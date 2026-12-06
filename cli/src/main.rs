@@ -31,6 +31,7 @@ fn main() -> ExitCode {
         Ok(Command::Plugin(action)) => commands::plugin(&action),
         Ok(Command::Build(build)) => commands::build(&build),
         Ok(Command::Sourcemap(sourcemap)) => commands::sourcemap(&sourcemap),
+        Ok(Command::Unpack(unpack)) => commands::unpack::unpack(&unpack),
         Err(problem) => Err(format!("{problem}\n\n{}", arguments::HELP)),
     };
     match done {

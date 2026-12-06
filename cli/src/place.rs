@@ -1,13 +1,27 @@
 use crate::binary::{self, Packing};
-use crate::core::tree::Tree;
-use rbx_dom_weak::types::{Attributes, Variant};
-use rbx_dom_weak::{InstanceBuilder, WeakDom};
+use crate::core::compare::Anchored;
+use crate::core::tree::{Fragment, Id, Tree};
+use crate::reflection;
+use crate::server::client::anchors;
+use crate::wire::Step;
+use rbx_dom_weak::types::{Attributes, Ref, Variant};
+use rbx_dom_weak::{Instance, InstanceBuilder, WeakDom};
 
 pub const PLACE: &str = "DataModel";
 
 const LAUNCH_KEY: &str = "TetherLaunch";
 const HOLDS_THE_LAUNCH_KEY: &str = "ServerStorage";
 const ATTRIBUTES: &str = "Attributes";
+const ARCHIVABLE: &str = "Archivable";
+const WORKSPACE: &str = "Workspace";
+const CURRENT_CAMERA: &str = "CurrentCamera";
+const CLASSES_NEVER_SYNCED_LUAU_LEAVES_OUT: [&str; 3] =
+    ["Terrain", "StarterPlayerScripts", "StarterCharacterScripts"];
+
+pub struct Walk {
+    pub anchored: Vec<Anchored>,
+    pub absent: Vec<Id>,
+}
 
 pub fn built(tree: &Tree) -> Result<Vec<u8>, String> {
     let root = tree.root().ok_or("the project describes no instances")?;
@@ -51,6 +65,100 @@ pub fn built_to_launch(tree: &Tree, key: &str) -> Result<Vec<u8>, String> {
     binary::write(&place, &services, Packing::Compressed)
 }
 
+pub fn walk(tree: &Tree, place: &mut Fragment) -> Walk {
+    let camera = current_camera(&place.dom);
+    let mut walk = Walk {
+        anchored: Vec::new(),
+        absent: Vec::new(),
+    };
+    for anchor in anchors(tree) {
+        let Some(found) = resolved(&place.dom, &anchor.path) else {
+            walk.absent.push(anchor.id);
+            continue;
+        };
+        let is_the_place = found == place.dom.root_ref();
+        let Some(instance) = place.dom.get_by_ref(found) else {
+            continue;
+        };
+        let roots: Vec<Ref> = instance
+            .children()
+            .iter()
+            .copied()
+            .filter(|&child| {
+                let Some(child_instance) = place.dom.get_by_ref(child) else {
+                    return false;
+                };
+                let is_a_service = is_the_place && reflection::is_service(&child_instance.class);
+                let is_unnamed = anchor.open && !anchor.names.contains(&child_instance.name);
+                !is_a_service && !is_unnamed && !is_never_synced(&place.dom, child, camera)
+            })
+            .collect();
+        for &root in &roots {
+            prune(place, root, camera);
+        }
+        walk.anchored.push(Anchored {
+            id: anchor.id,
+            roots,
+        });
+    }
+    walk
+}
+
+fn resolved(dom: &WeakDom, path: &[Step]) -> Option<Ref> {
+    let mut at = dom.root_ref();
+    for step in path {
+        let children = dom.get_by_ref(at)?.children();
+        let with = |matches: &dyn Fn(&Instance) -> bool| {
+            children
+                .iter()
+                .copied()
+                .find(|&child| dom.get_by_ref(child).is_some_and(matches))
+        };
+        at = with(&|child| child.class == step.class.as_str())
+            .or_else(|| with(&|child| child.name == step.name))?;
+    }
+    Some(at)
+}
+
+fn prune(place: &mut Fragment, root: Ref, camera: Option<Ref>) {
+    let mut waiting = vec![root];
+    while let Some(next) = waiting.pop() {
+        let Some(instance) = place.dom.get_by_ref(next) else {
+            continue;
+        };
+        for child in instance.children().to_vec() {
+            if is_never_synced(&place.dom, child, camera) {
+                place.dom.destroy(child);
+            } else {
+                waiting.push(child);
+            }
+        }
+    }
+}
+
+fn is_never_synced(dom: &WeakDom, referent: Ref, camera: Option<Ref>) -> bool {
+    let Some(instance) = dom.get_by_ref(referent) else {
+        return true;
+    };
+    let is_archivable = instance.properties.get(&ARCHIVABLE.into()) != Some(&Variant::Bool(false));
+    !is_archivable
+        || CLASSES_NEVER_SYNCED_LUAU_LEAVES_OUT.contains(&instance.class.as_str())
+        || camera == Some(referent)
+}
+
+fn current_camera(dom: &WeakDom) -> Option<Ref> {
+    dom.root().children().iter().find_map(|&child| {
+        let instance = dom.get_by_ref(child)?;
+        if instance.class != WORKSPACE {
+            return None;
+        }
+        match instance.properties.get(&CURRENT_CAMERA.into()) {
+            Some(Variant::Ref(camera)) if camera.is_some() => Some(*camera),
+            _ => None,
+        }
+    })
+}
+
 pub fn ending(tree: &Tree) -> &'static str {
     let is_a_place = tree
         .root()
@@ -62,7 +170,8 @@ pub fn ending(tree: &Tree) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::tree::tests::grown;
+    use crate::core::tree::tests::{grown, named};
+    use crate::core::tree::{Patch, Updated};
 
     #[test]
     fn a_place_built_to_launch_carries_its_key_on_server_storage() {
@@ -133,6 +242,109 @@ mod tests {
         let root = read.dom.get_by_ref(read.dom.root().children()[0]).unwrap();
         assert_eq!(root.name, "Library");
         assert_eq!(ending(&tree), "rbxm");
+    }
+
+    #[test]
+    fn a_place_file_is_walked_the_way_the_plugin_walks_studio() {
+        let tree = grown(
+            InstanceBuilder::new("DataModel")
+                .with_name("game")
+                .with_child(InstanceBuilder::new("Workspace"))
+                .with_child(InstanceBuilder::new("ReplicatedStorage")),
+        );
+        let camera = InstanceBuilder::new("Camera");
+        let camera_ref = camera.referent();
+        let mut place = Fragment::holding(WeakDom::new(
+            InstanceBuilder::new("DataModel")
+                .with_child(
+                    InstanceBuilder::new("Workspace")
+                        .with_property("CurrentCamera", Variant::Ref(camera_ref))
+                        .with_child(camera)
+                        .with_child(InstanceBuilder::new("Terrain"))
+                        .with_child(
+                            InstanceBuilder::new("Model")
+                                .with_name("Car")
+                                .with_child(InstanceBuilder::new("Part").with_name("Wheel"))
+                                .with_child(
+                                    InstanceBuilder::new("Part")
+                                        .with_name("Ghost")
+                                        .with_property("Archivable", false),
+                                ),
+                        ),
+                )
+                .with_child(InstanceBuilder::new("Lighting")),
+        ));
+
+        let walk = walk(&tree, &mut place);
+
+        let workspace = named(&tree, "game.Workspace");
+        let storage = named(&tree, "game.ReplicatedStorage");
+        let roots_of = |id: Id| {
+            walk.anchored
+                .iter()
+                .find(|anchored| anchored.id == id)
+                .map(|anchored| {
+                    anchored
+                        .roots
+                        .iter()
+                        .map(|&root| place.dom.get_by_ref(root).unwrap().name.clone())
+                        .collect::<Vec<String>>()
+                })
+        };
+        assert_eq!(roots_of(tree.root().unwrap()), Some(vec![]));
+        assert_eq!(roots_of(workspace), Some(vec!["Car".to_string()]));
+        assert_eq!(walk.absent, [storage]);
+        let car = walk.anchored[1].roots[0];
+        let kept: Vec<&str> = place
+            .dom
+            .get_by_ref(car)
+            .unwrap()
+            .children()
+            .iter()
+            .map(|&child| place.dom.get_by_ref(child).unwrap().name.as_str())
+            .collect();
+        assert_eq!(kept, ["Wheel"]);
+    }
+
+    #[test]
+    fn an_open_node_walks_only_the_children_the_tree_names() {
+        let mut tree = grown(
+            InstanceBuilder::new("DataModel")
+                .with_name("game")
+                .with_child(
+                    InstanceBuilder::new("ServerStorage")
+                        .with_child(InstanceBuilder::new("Folder").with_name("Kept")),
+                ),
+        );
+        let storage = named(&tree, "game.ServerStorage");
+        tree.apply(
+            Patch {
+                updated: vec![Updated {
+                    open: Some(true),
+                    ..Updated::of(storage)
+                }],
+                ..Patch::default()
+            },
+            &mut Fragment::empty(),
+        );
+        let mut place = Fragment::holding(WeakDom::new(
+            InstanceBuilder::new("DataModel").with_child(
+                InstanceBuilder::new("ServerStorage")
+                    .with_child(InstanceBuilder::new("Folder").with_name("Kept"))
+                    .with_child(InstanceBuilder::new("Folder").with_name("Theirs")),
+            ),
+        ));
+
+        let walk = walk(&tree, &mut place);
+
+        let storage_roots = &walk
+            .anchored
+            .iter()
+            .find(|anchored| anchored.id == storage)
+            .unwrap()
+            .roots;
+        assert_eq!(storage_roots.len(), 1);
+        assert_eq!(place.dom.get_by_ref(storage_roots[0]).unwrap().name, "Kept");
     }
 
     #[test]

@@ -251,7 +251,7 @@ Rereading a file, the Studio-wins first sync and a live Studio change all hold a
 | --- | --- | --- |
 | `compare(tree, id, fragment, node)` | One tree instance with one fragment node, then everything below both. | `Files::reread` ([serve-files-to-studio.md](serve-files-to-studio.md)) |
 | `compare_children(tree, parent, children, fragment, nodes)` | A given list of tree children against a given list of fragment nodes, then below. | `compare_anchors` |
-| `compare_anchors(tree, fragment, anchored)` | `compare_children` for each [wire anchor](README.md#wire-anchor), with its loose children and the place's roots under it. Extras under an open node are taken out and returned as `left_alone`. | `Client::uploaded`, the first sync ([serve-first-sync.md](serve-first-sync.md)) |
+| `compare_anchors(tree, fragment, anchored)` | `compare_children` for each [wire anchor](README.md#wire-anchor), with its loose children and the place's roots under it. Extras under an open node are taken out and returned as `left_alone`. | `Client::uploaded`, the first sync ([serve-first-sync.md](serve-first-sync.md)); `tether unpack` ([unpack.md](unpack.md)) |
 | `compare_alone(tree, pairs, fragment)` | Nothing: takes the pairs as given and compares only their own names and properties. | `server::client::changed`, a live change ([serve-studio-to-files.md](serve-studio-to-files.md)) |
 
 Each returns a `Difference`:

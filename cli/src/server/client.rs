@@ -413,7 +413,7 @@ impl Client {
     }
 }
 
-fn anchors(tree: &Tree) -> Vec<wire::Anchor> {
+pub fn anchors(tree: &Tree) -> Vec<wire::Anchor> {
     let mut anchors = Vec::new();
     let mut waiting: Vec<(Id, Vec<wire::Step>)> = tree
         .root()

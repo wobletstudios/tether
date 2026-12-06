@@ -28,6 +28,7 @@ Without `--open`, open any place in Studio and press Connect in the Tether windo
 | --- | --- |
 | `tether serve` | Syncs until stopped. |
 | `tether build --output game.rbxl` | Writes the place (or `.rbxm` for a project whose root is not a `DataModel`). |
+| `tether unpack --input game.rbxl` | Writes a place into the project's files, as a first sync that Studio wins would. |
 | `tether sourcemap [--output FILE] [--watch]` | Writes a Rojo-format sourcemap for `luau-lsp`. |
 | `tether plugin install` / `uninstall` | Adds or removes the Studio plugin. |
 
@@ -38,8 +39,21 @@ Without `--open`, open any place in Studio and press Connect in the Tether windo
 | `--auth studio\|files` | `serve` | Which side wins the first sync, and wins when both changed the same thing. Default `studio`. |
 | `--open` | `serve` | Builds the place into tether's cache folder and opens it in Studio. Skipped when Studio already has that place open. |
 | `--sourcemap FILE` | `serve` | Keeps a sourcemap at `FILE` up to date while serving. |
-| `--yes` | `serve` | Does not ask before a first sync deletes files or overwrites model files. |
+| `--yes` | `serve`, `unpack` | Does not ask before a first sync deletes files or overwrites model files. |
+| `--input FILE` | `unpack` | The place to write into the files. |
 | `--strict` | `build` | Fails when a model file was not fully read. |
+
+## Moving a project to tether
+
+A Rojo project tether can read serves as it is. A project it cannot read, such as one in a Rojo fork's format, moves over through a place file:
+
+1. Build the place with the tool that reads the project today, as in `rojo build --output game.rbxl`.
+2. Delete the files under each `$path` folder the project names, and keep the folders.
+3. Run `tether unpack --input game.rbxl`.
+
+`unpack` treats the place file as Studio in a first sync that Studio wins. It walks the same services, leaves out what the plugin leaves out (terrain, the current camera, instances with `Archivable` off), and writes everything in tether's layout, so any subtree without scripts becomes one `.rbxm`. A service the project names but the place lacks keeps its files, with a warning. Before deleting a file or overwriting a model file it lists them and asks, as `serve` does; `--yes` skips the question.
+
+Without step 2, `unpack` works on a project tether can read and changes only what differs. Directories it read stay directories, so the files keep their old layout where they already match.
 
 ## What to expect
 

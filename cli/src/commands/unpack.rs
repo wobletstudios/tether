@@ -1,0 +1,226 @@
+use super::{Read, agrees_to, loaded, read, warn_of_what_was_lost};
+use crate::binary;
+use crate::core::Authority;
+use crate::core::compare;
+use crate::core::journal::Origin;
+use crate::place;
+use std::fs;
+use std::path::PathBuf;
+use std::time::Instant;
+
+const THE_PLACE_FILE: Origin = Origin::Client(0);
+
+pub struct Unpack {
+    pub project: PathBuf,
+    pub input: PathBuf,
+    pub yes: bool,
+}
+
+pub fn unpack(arguments: &Unpack) -> Result<(), String> {
+    let project = loaded(&arguments.project)?;
+    if !project.is_a_place() {
+        return Err(
+            "`tether unpack` needs a project whose tree is a place (`\"$className\": \"DataModel\"`)"
+                .to_string(),
+        );
+    }
+    let Read {
+        mut core,
+        mut files,
+    } = read(&project, Authority::Studio)?;
+    warn_of_what_was_lost(&project, &files);
+
+    let input = arguments.input.display();
+    let bytes = fs::read(&arguments.input).map_err(|error| format!("{input}: {error}"))?;
+    let read = binary::read(&bytes).map_err(|error| format!("{input}: {error}"))?;
+    for lost in &read.lost {
+        eprintln!("warning: {input}: {}", lost.says());
+    }
+    let mut fragment = binary::fragment(read);
+
+    let walk = place::walk(&core.tree, &mut fragment);
+    for &absent in &walk.absent {
+        eprintln!(
+            "warning: {} is not in {input}, so its files are left as they are",
+            core.tree.path(absent)
+        );
+    }
+    let compared = compare::compare_anchors(&core.tree, &fragment, &walk.anchored);
+    let mut patch = compared.difference.toward_tree(&core.tree, &mut fragment);
+    let fitted = files.fitted(&core.tree, &mut patch);
+    for note in &fitted.notes {
+        eprintln!("warning: {note}");
+    }
+    let agreed = arguments.yes
+        || agrees_to(
+            &project,
+            &files.at_stake(&core.tree, &patch),
+            &format!("{input} differs from the files, and the place wins."),
+            "Pass --yes to allow it.",
+        );
+    if !agreed {
+        return Err("nothing was unpacked".to_string());
+    }
+
+    let base = core.journal.revision();
+    let accepted = core.accept(THE_PLACE_FILE, base, patch, &mut fragment);
+    files.reflect(&core.tree, &accepted.applied, Instant::now());
+    let written = files.write(&core.tree, core.journal.revision());
+    for note in &written.notes {
+        eprintln!("warning: {note}");
+    }
+    println!(
+        "Unpacked {input}: {} files written, {} deleted.",
+        written.written.len(),
+        written.deleted.len()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::binary::Packing;
+    use crate::files::read::tests::{laid_out, project};
+    use rbx_dom_weak::{InstanceBuilder, WeakDom};
+
+    const PROJECT: &str = r#"{
+        "name": "game",
+        "tree": {
+            "$className": "DataModel",
+            "ReplicatedStorage": { "$path": "src" }
+        }
+    }"#;
+
+    fn saved(place: InstanceBuilder, folder: &tempfile::TempDir) -> PathBuf {
+        let dom = WeakDom::new(place);
+        let bytes = binary::write(&dom, dom.root().children(), Packing::Plain).unwrap();
+        let path = folder.path().join("game.rbxl");
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn unpacked(folder: &tempfile::TempDir, place: InstanceBuilder) {
+        let project = project(folder, PROJECT);
+        unpack(&Unpack {
+            project: project.file.clone(),
+            input: saved(place, folder),
+            yes: true,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_place_is_written_out_in_tethers_layout() {
+        let folder = laid_out(&[("src/.gitkeep", b"")]);
+
+        unpacked(
+            &folder,
+            InstanceBuilder::new("DataModel").with_child(
+                InstanceBuilder::new("ReplicatedStorage")
+                    .with_child(
+                        InstanceBuilder::new("ModuleScript")
+                            .with_name("Maths")
+                            .with_property("Source", "return 9\n"),
+                    )
+                    .with_child(
+                        InstanceBuilder::new("Model")
+                            .with_name("Car")
+                            .with_child(InstanceBuilder::new("Part").with_name("Wheel")),
+                    )
+                    .with_child(
+                        InstanceBuilder::new("Model").with_name("Door").with_child(
+                            InstanceBuilder::new("Script")
+                                .with_name("Opens")
+                                .with_property("Source", "print('open')\n"),
+                        ),
+                    ),
+            ),
+        );
+
+        let at = |path: &str| folder.path().join(path);
+        assert_eq!(
+            fs::read_to_string(at("src/Maths.luau")).unwrap(),
+            "return 9\n"
+        );
+        assert!(at("src/Car.rbxm").is_file());
+        assert!(at("src/Door/init.rbxm").is_file());
+        assert!(at("src/Door/Opens.server.luau").is_file());
+    }
+
+    #[test]
+    fn files_the_place_lacks_are_deleted_and_files_it_matches_are_kept() {
+        let folder = laid_out(&[
+            ("src/Maths.luau", b"return 9\n"),
+            ("src/Old.luau", b"return 1\n"),
+        ]);
+
+        unpacked(
+            &folder,
+            InstanceBuilder::new("DataModel").with_child(
+                InstanceBuilder::new("ReplicatedStorage").with_child(
+                    InstanceBuilder::new("ModuleScript")
+                        .with_name("Maths")
+                        .with_property("Source", "return 9\n"),
+                ),
+            ),
+        );
+
+        assert!(folder.path().join("src/Maths.luau").is_file());
+        assert!(!folder.path().join("src/Old.luau").exists());
+    }
+
+    #[test]
+    fn a_json_module_keeps_its_file_whatever_the_place_holds() {
+        let folder = laid_out(&[("src/Flags.json", br#"{ "on": true }"#)]);
+
+        unpacked(
+            &folder,
+            InstanceBuilder::new("DataModel").with_child(
+                InstanceBuilder::new("ReplicatedStorage").with_child(
+                    InstanceBuilder::new("ModuleScript")
+                        .with_name("Flags")
+                        .with_property("Source", "return { on = false }"),
+                ),
+            ),
+        );
+
+        assert_eq!(
+            fs::read_to_string(folder.path().join("src/Flags.json")).unwrap(),
+            r#"{ "on": true }"#
+        );
+        assert!(!folder.path().join("src/Flags.luau").exists());
+    }
+
+    #[test]
+    fn a_service_the_place_lacks_keeps_its_files() {
+        let folder = laid_out(&[("src/Maths.luau", b"return 1\n")]);
+
+        unpacked(
+            &folder,
+            InstanceBuilder::new("DataModel").with_child(InstanceBuilder::new("Workspace")),
+        );
+
+        assert_eq!(
+            fs::read_to_string(folder.path().join("src/Maths.luau")).unwrap(),
+            "return 1\n"
+        );
+    }
+
+    #[test]
+    fn a_model_project_is_refused() {
+        let folder = laid_out(&[("src/Maths.luau", b"return 1\n")]);
+        let project = project(&folder, r#"{ "name": "lib", "tree": { "$path": "src" } }"#);
+
+        let refused = unpack(&Unpack {
+            project: project.file.clone(),
+            input: folder.path().join("game.rbxl"),
+            yes: true,
+        });
+
+        assert_eq!(
+            refused,
+            Err("`tether unpack` needs a project whose tree is a place (`\"$className\": \"DataModel\"`)".to_string())
+        );
+    }
+}

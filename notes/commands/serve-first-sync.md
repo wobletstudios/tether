@@ -324,7 +324,7 @@ The `updated` entries come out in pair order.
 
 ## The confirmation in the terminal
 
-`commands::agrees_to` (`commands.rs`) runs only for a Studio-wins first sync, on the patch as `fitted` left it, and only without `--yes`. Its purpose is that tether never deletes a file or rewrites a model file to match a place without the user seeing which ones.
+`commands::agrees_to` (`commands.rs`) runs only for a Studio-wins first sync, on the patch as `fitted` left it, and only without `--yes`. Its purpose is that tether never deletes a file or rewrites a model file to match a place without the user seeing which ones. `tether unpack` asks with it too ([unpack.md](unpack.md)), with its own `why` and `otherwise`.
 
 ```text
 agrees_to(project, at_stake = files.at_stake(tree, patch), why, otherwise):

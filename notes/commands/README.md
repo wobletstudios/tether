@@ -11,6 +11,7 @@ Read in this order; each file assumes the ones above it.
 | [reading-the-project.md](reading-the-project.md) | The stage `build`, `sourcemap` and `serve` all start with: the project file and its folders become the tree. |
 | [accepting-a-patch.md](accepting-a-patch.md) | The stage every change goes through: `Core::accept`, conflicts, rejections, and the comparison that turns a difference into a patch. |
 | [build.md](build.md) | `tether build`. |
+| [unpack.md](unpack.md) | `tether unpack`: a place file written into the files, as a Studio-wins first sync. |
 | [sourcemap.md](sourcemap.md) | `tether sourcemap`, one-shot and `--watch`. |
 | [plugin.md](plugin.md) | `tether plugin install` and `uninstall`, and how the plugin is packed into the binary. |
 | [serve.md](serve.md) | `tether serve`: start-up, `--open`, the endpoint, the event loop, modes, how it ends. |
