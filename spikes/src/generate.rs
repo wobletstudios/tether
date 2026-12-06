@@ -93,6 +93,7 @@ pub struct Extras {
     pub mesh: bool,
     pub rich: bool,
     pub old: bool,
+    pub groups: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -135,10 +136,17 @@ pub fn parse_recipe(words: &[String]) -> Result<Recipe, String> {
             "mesh" => recipe.extras.mesh = true,
             "rich" => recipe.extras.rich = true,
             "old" => recipe.extras.old = true,
-            word => match word.strip_prefix("compression=") {
-                Some(name) => recipe.compression = parse_compression(name)?,
-                None => recipe.mixes.push(parse_mix(word)?),
-            },
+            word => {
+                if let Some(name) = word.strip_prefix("compression=") {
+                    recipe.compression = parse_compression(name)?;
+                } else if let Some(count) = word.strip_prefix("groups=") {
+                    recipe.extras.groups = count
+                        .parse()
+                        .map_err(|_| format!("`{word}` is not groups=count, as in groups=100"))?;
+                } else {
+                    recipe.mixes.push(parse_mix(word)?);
+                }
+            }
         }
     }
     if recipe.mixes.is_empty() {
@@ -184,13 +192,22 @@ pub fn place(recipe: &Recipe) -> Result<Vec<u8>, String> {
 }
 
 pub fn generated(recipe: &Recipe) -> InstanceBuilder {
-    let mut folder = InstanceBuilder::new("Folder").with_name("Generated");
-    for mix in &recipe.mixes {
-        for index in 1..=mix.count {
-            folder.add_child(instance(&mix.class, index, recipe.extras));
-        }
+    let folder = InstanceBuilder::new("Folder").with_name("Generated");
+    let instances = recipe
+        .mixes
+        .iter()
+        .flat_map(|mix| (1..=mix.count).map(|index| instance(&mix.class, index, recipe.extras)));
+    if recipe.extras.groups == 0 {
+        return folder.with_children(instances);
     }
-    folder
+
+    let mut groups: Vec<InstanceBuilder> = (1..=recipe.extras.groups)
+        .map(|group| InstanceBuilder::new("Model").with_name(format!("Group{group}")))
+        .collect();
+    for (position, instance) in instances.enumerate() {
+        groups[position % recipe.extras.groups].add_child(instance);
+    }
+    folder.with_children(groups)
 }
 
 fn instance(class: &str, index: usize, extras: Extras) -> InstanceBuilder {
@@ -350,6 +367,21 @@ pub mod tests {
             &chunk.detail,
             Detail::Property { class, property, .. } if class == "Part" && property == NEVER_A_PROPERTY
         )));
+    }
+
+    #[test]
+    fn groups_share_the_instances_between_that_many_models() {
+        let bytes = model(&recipe(&["Part=5", "Folder=2", "groups=3"])).unwrap();
+
+        let dom = rbx_binary::from_reader(bytes.as_slice()).unwrap();
+        let folder = dom.get_by_ref(dom.root().children()[0]).unwrap();
+        let held: Vec<(&str, usize)> = folder
+            .children()
+            .iter()
+            .map(|&group| dom.get_by_ref(group).unwrap())
+            .map(|group| (group.class.as_str(), group.children().len()))
+            .collect();
+        assert_eq!(held, [("Model", 3), ("Model", 2), ("Model", 2)]);
     }
 
     #[test]
