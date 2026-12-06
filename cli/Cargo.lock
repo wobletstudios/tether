@@ -651,6 +651,7 @@ dependencies = [
  "rbx_dom_weak",
  "rbx_reflection",
  "rbx_reflection_database",
+ "rbx_types",
  "serde_json",
  "zstd",
 ]
