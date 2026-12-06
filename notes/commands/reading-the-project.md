@@ -276,6 +276,7 @@ The stage `build`, `sourcemap` and `serve` all begin with. It loads the [project
 | `.luau`, `.lua` | `Script::Module` | `ModuleScript` | `ModuleScript` |
 | `.meta.json` | `Meta` | read with its instance | |
 | `.project.json` | `Project` | the nested project's tree | |
+| `.json` | `Json` | `ModuleScript`, `Source = json_module::source(data)` | `ModuleScript` |
 | `.rbxm` | `Model` | the class stored in the file | |
 | `.gitkeep` | `Meta` | nothing | |
 
@@ -284,7 +285,7 @@ What is skipped, in the order `Reader::entry` checks:
 1. A name starting with `.`, which covers `.gitkeep` (kept in a folder only so it exists), hidden files and hidden folders.
 2. A path matching `globIgnorePaths`.
 3. A path that vanished between listing and reading.
-4. A name with no known ending (`README.md`, `.rbxmx`, `.model.json`, `.txt`).
+4. A name with no known ending (`README.md`, `.rbxmx`, `.txt`), or one ending in `.model.json` (`NOT_READ`).
 5. A file whose stem is `init` (its folder reads it).
 6. A meta file (read by `with_meta` for its instance).
 
@@ -297,6 +298,7 @@ What is skipped, in the order `Reader::entry` checks:
 | `Name/` with no init file | a `Folder`, or the class in `init.meta.json`'s `className` | `Directory`, path = the folder |
 | `Name/` holding `default.project.json` | that project's tree, named by its `name`; nothing else in the folder is read | as each of its nodes reads |
 | `Name.project.json` | that project's tree, named by its `name`, or by the node that points at it | as each of its nodes reads |
+| `Name.json` | a `ModuleScript` returning the file's data, as Rojo writes it: tab-indented tables, keys in file order, bare keys where they are Luau identifiers | `Json`, path = the file |
 | `Name.meta.json` beside a script | changes to that script | none of its own |
 | `init.meta.json` in a folder | changes to the folder's instance | none of its own |
 | a project node without `$path` | an instance of its `$className` or inferred class | `Project`, path = the project file |

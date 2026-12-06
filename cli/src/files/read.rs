@@ -1,4 +1,4 @@
-use super::forms::{self, Form, Kind, Source, meta, model, script};
+use super::forms::{self, Form, Kind, Source, json_module, meta, model, script};
 use crate::binary::Lost;
 use crate::files::json;
 use crate::project::{DEFAULT_FILE, Node, Project};
@@ -73,6 +73,15 @@ impl Reader<'_> {
         let mut described = match named.kind {
             Kind::Meta => return Ok(None),
             Kind::Project => return self.nested(path, path).map(Some),
+            Kind::Json => Described::of(
+                json_module::read(&bytes, &named.stem).map_err(at)?,
+                json_module::CLASS,
+                Source {
+                    form: Form::Json,
+                    path: path.to_path_buf(),
+                    nested: false,
+                },
+            ),
             Kind::Script(script) => {
                 let builder = script::read(
                     script,
@@ -484,6 +493,33 @@ pub mod tests {
         assert_eq!(
             at(&dom, "ReplicatedStorage/Inner/Data/A").class,
             "ModuleScript"
+        );
+    }
+
+    #[test]
+    fn a_json_file_reads_as_a_module_returning_its_data() {
+        let (dom, described) = read(&[
+            ("src/Flags.json", br#"{ "on": true }"#),
+            (
+                "src/Flags.meta.json",
+                br#"{ "properties": { "Archivable": false } }"#,
+            ),
+            ("src/Car.model.json", b"{}"),
+        ]);
+
+        let flags = at(&dom, "ReplicatedStorage/Shared/Flags");
+        assert_eq!(flags.class, "ModuleScript");
+        assert_eq!(
+            property(flags, "Source"),
+            Some(&Variant::String("return {\n\ton = true,\n}".to_string()))
+        );
+        assert_eq!(property(flags, "Archivable"), Some(&Variant::Bool(false)));
+        assert_eq!(at(&dom, "ReplicatedStorage/Shared").children().len(), 1);
+        assert!(
+            described
+                .sources
+                .iter()
+                .any(|(_, source)| source.form == Form::Json)
         );
     }
 

@@ -77,6 +77,7 @@ impl Files<'_> {
         });
         patch.moved.retain(|moved| {
             let fits = !self.is_pinned(moved.id)
+                && !self.is_json(moved.id)
                 && match moved.parent {
                     Parent::Known(parent) => self.takes_children(tree, parent),
                     Parent::Added(_) => true,
@@ -119,6 +120,27 @@ impl Files<'_> {
                         id: updated.id,
                         property: set.property.to_string(),
                     });
+                }
+            }
+            if source.form == Form::Json {
+                if updated.name.take().is_some() {
+                    fitted.rejected.push(Rejected::Rename { id: updated.id });
+                    fitted.notes.push(format!(
+                        "{} is read from a JSON file, so its name was put back",
+                        tree.path(updated.id)
+                    ));
+                }
+                let before = updated.properties.len();
+                updated.properties.retain(|set| set.property != SOURCE);
+                if updated.properties.len() != before {
+                    fitted.rejected.push(Rejected::Set {
+                        id: updated.id,
+                        property: SOURCE.to_string(),
+                    });
+                    fitted.notes.push(format!(
+                        "{} is read from a JSON file, so its source was put back",
+                        tree.path(updated.id)
+                    ));
                 }
             }
             !updated.is_empty()
@@ -331,12 +353,18 @@ impl Files<'_> {
         })
     }
 
+    fn is_json(&self, id: Id) -> bool {
+        self.sources
+            .get(&id)
+            .is_some_and(|source| source.form == Form::Json)
+    }
+
     fn takes_children(&self, tree: &Tree, id: Id) -> bool {
         if tree.is_open(id) {
             return false;
         }
         match self.sources.get(&id) {
-            Some(source) if source.form == Form::Project => false,
+            Some(source) if matches!(source.form, Form::Project | Form::Json) => false,
             Some(source) if self.named_by_the_project.contains(&source.path) => {
                 source.folder().is_some() || source.form == Form::Model
             }
@@ -617,6 +645,20 @@ impl Files<'_> {
                 let existing = fs::read(&file).ok();
                 let bytes = script::written(text, existing.as_deref());
                 Ok(vec![(file, Some(bytes)), (source.meta(), meta)])
+            }
+            Form::Json => {
+                left_out.push(SOURCE);
+                let meta = meta::written(
+                    &meta::Kept {
+                        class,
+                        name: name_in_meta,
+                        class_name: None,
+                        ignore_unknown: opened_here,
+                        left_out: &left_out,
+                    },
+                    kept_in_meta.iter().copied(),
+                );
+                Ok(vec![(source.meta(), meta)])
             }
             Form::Model => {
                 let file = source.file().ok_or("a model without a file")?;
@@ -1382,6 +1424,40 @@ mod tests {
             ]
         );
         assert_eq!(fitted.notes.len(), 3);
+    }
+
+    #[test]
+    fn a_json_module_keeps_its_file_and_takes_only_its_other_properties_from_studio() {
+        let folder = laid_out(&[("src/Flags.json", br#"{ "on": true }"#)]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let flags = named(&synced.core.tree, &format!("{SHARED}.Flags"));
+        let mut patch = set(flags, "Source", Variant::String("return 1".to_string()));
+        patch.updated[0].name = Some("Renamed".to_string());
+        patch.updated[0].properties.push(Set {
+            property: "Archivable".into(),
+            value: Some(Variant::Bool(false)),
+        });
+
+        let fitted = synced.files.fitted(&synced.core.tree, &mut patch);
+        let written = from_studio(&mut synced, patch, Fragment::empty());
+
+        assert_eq!(
+            fitted.rejected,
+            [
+                Rejected::Rename { id: flags },
+                Rejected::Set {
+                    id: flags,
+                    property: "Source".to_string()
+                },
+            ]
+        );
+        assert_eq!(within(&project, &written.written), ["src/Flags.meta.json"]);
+        assert_eq!(
+            fs::read_to_string(folder.path().join("src/Flags.json")).unwrap(),
+            r#"{ "on": true }"#
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
     }
 
     #[test]

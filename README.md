@@ -78,7 +78,7 @@ A place opened by `--open` was built from the files moments earlier, so it uploa
 
 | Instance | Files |
 | --- | --- |
-| `ModuleScript` | `Name.luau` |
+| `ModuleScript` | `Name.luau`, or `Name.json` for one read from JSON |
 | `Script`, `LocalScript` | `Name.server.luau`, `Name.client.luau`, `Name.local.luau`, `Name.legacy.luau`, `Name.plugin.luau`, by class and `RunContext`, following Rojo's `emitLegacyScripts` rule |
 | Script with children | `Name/init.luau` (or `init.server.luau`, …) and the children beside it |
 | `Folder` | `Name/`, with `.gitkeep` when empty |
@@ -93,6 +93,7 @@ Consequences worth knowing:
 - A reference that crosses files (a `PrimaryPart` or a weld's `Part0` pointing into a sibling file) is stored as Rojo's `Rojo_Id` and `Rojo_Target_<Property>` attributes and turned back into a reference on reading. The attributes never appear in Studio.
 - Project file settings read: `name`, `tree`, `emitLegacyScripts`, `globIgnorePaths`, and in the tree `$className`, `$path`, `$properties`, `$attributes`, `$ignoreUnknownInstances`. Rojo's serve and syncback settings are accepted with a warning and ignored.
 - A nested project is read as Rojo reads it: a `$path` to a `*.project.json`, a `*.project.json` file in a folder, or a folder holding `default.project.json` (as each Wally package does) becomes that project's tree, named by its `name`, with its own `globIgnorePaths` and `emitLegacyScripts`. What it names with `$path` is pinned, as the outer project's paths are. Editing a nested project file while serving asks for a restart.
+- A `.json` file becomes a `ModuleScript` that returns its data, with the same generated source as Rojo's. It is read-only from Studio: an edit to its source or name, or a move, is put back with a notice, and nothing can be added under it. Its other properties go to its meta file, and removing it deletes the file.
 
 ## Model files that are newer than tether
 
@@ -129,7 +130,7 @@ src/Car.rbxm was rewritten without Part.Transparency, which this tether cannot r
 - Terrain, `Workspace.CurrentCamera`, and instances with `Archivable` off.
 - Properties of services and of nodes declared in the project file go files → Studio only.
 - Attributes and tags changed in Studio are picked up when another property of that instance changes, or while it is selected; Studio does not announce them the way it announces properties.
-- `.model.json`, `.rbxmx`, `.txt`, `.csv` and JSON/TOML data modules are not read.
+- `.model.json`, `.rbxmx`, `.txt`, `.csv` and TOML data modules are not read.
 - `serve` needs a project whose root is a `DataModel`. `build` and `sourcemap` take any project.
 - The order of children is not synced. Children declared in the project file keep the project's order; children read from a directory are ordered by file name.
 - Publishing through Open Cloud is not built.

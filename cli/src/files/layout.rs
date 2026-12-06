@@ -1,5 +1,5 @@
 use super::forms::script::{RUN_CONTEXT, Script};
-use super::forms::{self, Form, Source, model};
+use super::forms::{self, Form, Source, json_module, model};
 use super::names;
 use super::read::file_name;
 use crate::core::tree::{Id, Tree};
@@ -126,11 +126,14 @@ impl Layout<'_> {
             instance.properties.get(&RUN_CONTEXT.into()),
             self.emits_legacy,
         );
-        let stays_a_directory = self
-            .recorded
-            .get(&id)
-            .is_some_and(|recorded| recorded.form == Form::Directory);
+        let recorded = self.recorded.get(&id).map(|recorded| recorded.form);
+        let stays_a_directory = recorded == Some(Form::Directory);
         match script {
+            Some(Script::Module) if recorded == Some(Form::Json) => Source {
+                form: Form::Json,
+                path: folder.join(format!("{stem}{}", json_module::ENDING)),
+                nested: false,
+            },
             Some(script) if has_children => Source {
                 form: Form::Script(script),
                 path: folder.join(stem),
