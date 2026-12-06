@@ -57,6 +57,7 @@ While `tether serve` runs, a file saved under the project is reread, turned into
    changed(paths, tree, revision):
        entries = []
        for path in paths:
+           path = as_spelled_on_disk(path)
            now = hash of the file's bytes, or None when it cannot be read (gone, a directory)
            was = seen[path]
            if path is a file and now == was: skip              # contents unchanged
@@ -71,6 +72,8 @@ While `tether serve` runs, a file saved under the project is reread, turned into
                Ok(None)         -> nothing
                Err(problem)     -> notes += problem
    ```
+
+   `as_spelled_on_disk(path)` exists for filesystems that ignore case. After a file is renamed from `Maths.luau` to `maths.luau`, the watcher reports both spellings, and both still open the file. A reported path that is neither in `seen` nor in `by_path` is passed through `fs::canonicalize`, which gives the name as the folder stores it; when that name is one tether knows, it is used in place of the reported one. Without this the old spelling would read as a new file beside the renamed one.
 
    [Seen](README.md#seen) holds the hash of each file as tether last read or wrote it. Because the writer stores the hash of every file it writes ([serve-studio-to-files.md](serve-studio-to-files.md)), tether's own writes arrive here with `now == was` and are dropped, so they do not [echo](README.md#echo) back as file changes.
 

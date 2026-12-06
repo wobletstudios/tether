@@ -350,7 +350,9 @@ impl Session<'_> {
         for note in &written.notes {
             self.say(WARN, note);
         }
-        let touched_a_path = !written.written.is_empty() || !written.deleted.is_empty();
+        let touched_a_path = !written.written.is_empty()
+            || !written.deleted.is_empty()
+            || !written.respelled.is_empty();
         if touched_a_path && let Some(kept) = &mut self.sourcemap {
             kept.is_stale = true;
         }

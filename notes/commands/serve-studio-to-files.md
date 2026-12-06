@@ -232,7 +232,7 @@ One edit made in a live Studio [window](README.md#window): the plugin notices it
         if next_write() is None or later than now: return
         written = files.write(tree, journal.revision())
         for note in written.notes: say("warn", note)
-        if written.written or written.deleted: sourcemap is stale
+        if written.written or written.deleted or written.respelled: sourcemap is stale
     ```
 
     A write therefore happens once Studio has been quiet for one second, and at most five seconds after the first change since the last write, however long a drag goes on. It writes the tree as it is then, not the intermediate edits. `write` takes the whole queue, so `next_write()` is `None` again afterwards.
@@ -359,9 +359,11 @@ write(tree, revision):
     anchors = [id in queue.whole if tree.holds(id)], sorted by id
     outermost = [a in anchors if no other anchor contains a]
     for anchor in outermost:
-        before = [(id, sources[id]) for id in tree.subtree(anchor) if it has a source]
         placed = layout(tree, queue.renamed).standing(anchor)
                  or note "<path> has no folder to be saved in"; continue
+        for id in respelled(placed, stale):                    # see "A new name that is the old one respelled"
+            queue.touched += id; queue.set[id] += Edited { id, "Name" }
+        before = [(id, sources[id]) for id in tree.subtree(anchor) if it has a source]
         same = { p.id for p in placed if sources[p.id] == p.source }
         for (id, source) in before: forget(id); stale += source
         for p in placed: claim(p.source); record(p.id, p.source, revision)
@@ -393,6 +395,31 @@ write(tree, revision):
 - `record(id, source, revision)` stores the source, its `by_path` entry and `in_step_at[id] = revision`.
 - `queue.edits_alone(id, same)` is `Some(queue.set[id] or [])` when the instance keeps its file and is not reshaped, else `None`. `Some` allows the in-place patch.
 - A file that moved (renamed, re-formed, re-parented) is written at its new path, and its old path, now stale and not wanted, is deleted after all writes.
+
+### A new name that is the old one respelled
+
+On a filesystem that ignores case, `Maths.luau` and `maths.luau` are one file. Writing the new path and deleting the old one would delete it, so `respelled` runs first and renames on disk instead.
+
+```text
+respelled(placed, stale):                                  # layout order: a folder before what it holds
+    renamed = []
+    for p in placed with a recorded source r = sources[p.id]:
+        if respell(r.path, p.source.path): renamed += p.id
+        if neither r nor p.source has a folder: respell(r.meta(), p.source.meta())
+    return renamed
+
+respell(old, new):
+    if old == new: return false
+    if fs::canonicalize(old) != fs::canonicalize(new), or either fails: return false   # is_one_entry
+    if fs::rename(old, new) fails: return false
+    in seen, by_path, sources, lost and stale: replace the prefix `old` with `new` in every path at or under it
+    written.respelled += new
+    return true
+```
+
+- `fs::canonicalize` gives a path as the folders on the way store it, so two spellings are one entry exactly when both resolve to the same result. On a filesystem that tells case apart the new spelling does not exist, the check fails, and the rename goes the ordinary way.
+- Renaming a folder carries everything in it, and the records of everything below follow by prefix. By the time the loop reaches those instances their recorded sources equal their placed ones, so they count as being in the same file and are not written.
+- The renamed instance itself is marked [touched](README.md#touched) with a `Name` edit, so `put` still runs for it. That refreshes a name kept outside the file name: the `name` in a [meta file](README.md#meta-file), or the name stored in a model file, which goes through the [in-place patch](README.md#in-place-patch) when the model holds [unknown properties](README.md#unknown-properties).
 
 ### `put`
 
