@@ -32,6 +32,7 @@ local EXPERIMENTS: { [string]: Experiment } = {
 }
 
 local SECONDS_BETWEEN_LOOKS: number = 1
+local REFUSED_BY_THE_REQUEST_LIMIT: string = "Number of requests exceeded limit"
 
 local function names(): string
     local sorted: { string } = {}
@@ -76,6 +77,28 @@ plugin.Unloading:Connect(function(): ()
     looking = false
 end)
 
+local function deliver(outcome: server.Outcome): ()
+    local started: number = os.clock()
+    local refusals: number = 0
+    local sending: server.Outcome = outcome
+
+    while looking do
+        local delivered: boolean, problem: any = pcall(server.result, sending)
+        if delivered or not string.find(tostring(problem), REFUSED_BY_THE_REQUEST_LIMIT, 1, true) then
+            return
+        end
+
+        task.wait(SECONDS_BETWEEN_LOOKS)
+        refusals += 1
+        local lines: { string } = table.clone(outcome.lines)
+        table.insert(
+            lines,
+            string.format("the request limit refused this result %d times over %.0f s", refusals, os.clock() - started)
+        )
+        sending = { ok = outcome.ok, lines = lines }
+    end
+end
+
 while looking do
     local offer: server.Offer? = server.next({
         client = client,
@@ -83,7 +106,7 @@ while looking do
         launchKey = serverStorage:GetAttribute(LAUNCH_KEY_ATTRIBUTE) or "",
     })
     if offer then
-        pcall(server.result, run(offer))
+        deliver(run(offer))
     end
 
     task.wait(SECONDS_BETWEEN_LOOKS)

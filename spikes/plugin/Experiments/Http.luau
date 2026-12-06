@@ -11,6 +11,7 @@ local CLOSED_PORTS: number = 16
 
 local REQUESTS_PAST_THE_DOCUMENTED_LIMIT: number = 2200
 local IN_FLIGHT: number = 5
+local PROGRESS_EVERY: number = 200
 
 local function everyByte(): string
     local bytes: { string } = {}
@@ -105,6 +106,8 @@ return function(arguments: { string }, note: (line: string) -> ()): ()
 
     local firstDifferent: number? = nil
     local different: string = ""
+    local progress: { string } = {}
+    local started: number = os.clock()
     local flood = measure.run(function(): nil
         together(REQUESTS_PAST_THE_DOCUMENTED_LIMIT, IN_FLIGHT, function(index: number): ()
             local problem: string = closed(FIRST_CLOSED_PORT)
@@ -112,9 +115,13 @@ return function(arguments: { string }, note: (line: string) -> ()): ()
                 firstDifferent = index
                 different = problem
             end
+            if index % PROGRESS_EVERY == 0 then
+                table.insert(progress, string.format("%d after %.1f s", index, os.clock() - started))
+            end
         end)
         return nil
     end)
     note(`{REQUESTS_PAST_THE_DOCUMENTED_LIMIT} requests to a closed port: {measure.describe(flood)}`)
+    note(`  progress: {table.concat(progress, ", ")}`)
     note(if firstDifferent then `  request {firstDifferent} failed differently: {different}` else "  every one failed the same way, so refused requests are not limited")
 end

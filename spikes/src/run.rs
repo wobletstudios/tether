@@ -167,6 +167,9 @@ impl Session {
                 Ok(halves) => Reply::json(&halves),
                 Err(refusal) => Reply::refusal(400, &refusal),
             },
+            ("POST", "/result") if self.offer.is_some() => {
+                Reply::refusal(409, "the experiment has not been handed out")
+            }
             ("POST", "/result") => match serde_json::from_slice(body) {
                 Ok(outcome) => {
                     self.outcome = Some(outcome);
@@ -352,6 +355,7 @@ mod tests {
     #[test]
     fn a_result_is_kept_as_the_outcome() {
         let mut session = session();
+        session.answer("GET", "/next", b"");
 
         let reply = session.answer(
             "POST",
@@ -370,8 +374,19 @@ mod tests {
     }
 
     #[test]
+    fn a_result_for_an_experiment_not_handed_out_is_refused() {
+        let mut session = session();
+
+        let reply = session.answer("POST", "/result", br#"{"ok":true,"lines":[]}"#);
+
+        assert_eq!(reply.status, 409);
+        assert_eq!(session.outcome, None);
+    }
+
+    #[test]
     fn a_result_that_is_not_an_outcome_is_refused() {
         let mut session = session();
+        session.answer("GET", "/next", b"");
 
         let reply = session.answer("POST", "/result", b"done");
 
