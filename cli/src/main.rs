@@ -1,6 +1,7 @@
 mod binary;
 mod core;
 mod files;
+mod place;
 mod project;
 mod reflection;
 
