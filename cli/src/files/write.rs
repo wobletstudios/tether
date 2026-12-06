@@ -1,0 +1,1470 @@
+use super::Files;
+use super::forms::script::{self, RUN_CONTEXT, SOURCE};
+use super::forms::{Form, KEPT_EMPTY, Source, meta, model};
+use super::layout::{Layout, Placed, stem_of};
+use super::links;
+use super::read::{self, file_name, hash};
+use crate::binary::patch;
+use crate::core::Rejected;
+use crate::core::journal::Revision;
+use crate::core::tree::{Applied, Id, Parent, Patch, Tree};
+use crate::reflection;
+use rbx_dom_weak::types::{Ref, Variant};
+use rbx_dom_weak::{InstanceBuilder, Ustr, WeakDom};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const QUIET_FOR: Duration = Duration::from_millis(1000);
+const LONGEST_WAIT: Duration = Duration::from_secs(5);
+const FOLDER: &str = "Folder";
+const ATTRIBUTES: &str = "Attributes";
+const NAME: &str = "Name";
+
+#[derive(Default)]
+pub struct Queue {
+    whole: HashSet<Id>,
+    alone: HashSet<Id>,
+    touched: HashSet<Id>,
+    renamed: HashSet<Id>,
+    reshaped: HashSet<Id>,
+    set: HashMap<Id, Vec<Edited>>,
+    doomed: Vec<Source>,
+    first: Option<Instant>,
+    last: Option<Instant>,
+}
+
+#[derive(Clone, Copy)]
+struct Edited {
+    id: Id,
+    property: Ustr,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Written {
+    pub written: Vec<PathBuf>,
+    pub deleted: Vec<PathBuf>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Fitted {
+    pub rejected: Vec<Rejected>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct AtStake {
+    pub deleted: Vec<PathBuf>,
+    pub overwritten: Vec<PathBuf>,
+}
+
+type Wanted = Vec<(PathBuf, Option<Vec<u8>>)>;
+
+impl Files<'_> {
+    pub fn fitted(&self, tree: &Tree, patch: &mut Patch) -> Fitted {
+        let mut fitted = Fitted::default();
+        patch.added.retain(|added| {
+            let fits = self.takes_children(tree, added.parent);
+            if !fits {
+                fitted.notes.push(format!(
+                    "{} takes no new instances from Studio, so what was added to it is not saved",
+                    tree.path(added.parent)
+                ));
+            }
+            fits
+        });
+        patch.moved.retain(|moved| {
+            let fits = !self.is_pinned(moved.id)
+                && match moved.parent {
+                    Parent::Known(parent) => self.takes_children(tree, parent),
+                    Parent::Added(_) => true,
+                };
+            if !fits {
+                fitted.rejected.push(Rejected::Move { id: moved.id });
+                fitted.notes.push(format!(
+                    "{} cannot be moved there from Studio, so it was put back",
+                    tree.path(moved.id)
+                ));
+            }
+            fits
+        });
+        patch.removed.retain(|&id| {
+            let pinned = self.is_pinned(id);
+            if pinned {
+                fitted.rejected.push(Rejected::Removal { id });
+                fitted.notes.push(format!(
+                    "{} is named by the project file, so it was put back",
+                    tree.path(id)
+                ));
+            }
+            !pinned
+        });
+        patch.updated.retain_mut(|updated| {
+            let Some(source) = self.sources.get(&updated.id) else {
+                return true;
+            };
+            if updated.name.is_some() && self.is_pinned(updated.id) {
+                updated.name = None;
+                fitted.rejected.push(Rejected::Rename { id: updated.id });
+                fitted.notes.push(format!(
+                    "{} is named by the project file, so its name was put back",
+                    tree.path(updated.id)
+                ));
+            }
+            if source.form == Form::Project {
+                for set in updated.properties.drain(..) {
+                    fitted.rejected.push(Rejected::Set {
+                        id: updated.id,
+                        property: set.property.to_string(),
+                    });
+                }
+            }
+            !updated.is_empty()
+        });
+        fitted.notes.dedup();
+        fitted
+    }
+
+    pub fn at_stake(&self, tree: &Tree, patch: &Patch) -> AtStake {
+        let mut at_stake = AtStake::default();
+        let model_holding = |id: Id| {
+            let source = self.sources.get(&self.owner(tree, id)?)?;
+            (source.form == Form::Model)
+                .then(|| source.file())
+                .flatten()
+        };
+        for &id in &patch.removed {
+            if !self.sources.contains_key(&id) {
+                at_stake.overwritten.extend(model_holding(id));
+            }
+            for below in tree.subtree(id) {
+                let file = self.sources.get(&below).and_then(|source| source.file());
+                at_stake.deleted.extend(file);
+            }
+        }
+        for updated in &patch.updated {
+            at_stake.overwritten.extend(model_holding(updated.id));
+        }
+        for added in &patch.added {
+            at_stake.overwritten.extend(model_holding(added.parent));
+        }
+        at_stake.deleted.sort();
+        at_stake.overwritten.sort();
+        at_stake.overwritten.dedup();
+        at_stake
+    }
+
+    pub fn reflect(&mut self, tree: &Tree, applied: &Applied, now: Instant) {
+        if applied.is_empty() {
+            return;
+        }
+        for removed in &applied.removed {
+            for &id in &removed.ids {
+                self.doom(id);
+                self.unlink(id);
+            }
+            self.shrank(tree, removed.parent);
+        }
+        for &id in &applied.added {
+            self.arrived(tree, id);
+        }
+        for moved in &applied.moved {
+            for id in tree.subtree(moved.id) {
+                self.doom(id);
+            }
+            self.shrank(tree, moved.from);
+            self.arrived(tree, moved.id);
+        }
+        for changed in &applied.updated {
+            if changed.renamed_from.is_some() {
+                self.renamed(tree, changed.id);
+            }
+            if !changed.properties.is_empty() {
+                self.rewrite(tree, changed.id, &changed.properties);
+            }
+        }
+        self.wait(now);
+    }
+
+    pub fn restore(&mut self, tree: &Tree, rejected: &[Rejected], now: Instant) {
+        for rejected in rejected {
+            match rejected {
+                Rejected::Set { id, property } => {
+                    self.rewrite(tree, *id, &[property.as_str().into()]);
+                }
+                Rejected::Rename { id } if self.sources.contains_key(id) => {
+                    self.rewrite(tree, *id, &[]);
+                }
+                Rejected::Rename { id } => self.rewrite(tree, *id, &[NAME.into()]),
+                Rejected::Removal { id } => {
+                    for below in tree.subtree(*id) {
+                        if let Some(source) = self.forget(below) {
+                            for path in owned(&source) {
+                                self.seen.remove(&path);
+                            }
+                        }
+                    }
+                    self.arrived(tree, *id);
+                }
+                Rejected::Move { .. } | Rejected::Missing { .. } => continue,
+            }
+            self.wait(now);
+        }
+    }
+
+    pub fn next_write(&self) -> Option<Instant> {
+        Some((self.queue.last? + QUIET_FOR).min(self.queue.first? + LONGEST_WAIT))
+    }
+
+    pub fn write(&mut self, tree: &Tree, revision: Revision) -> Written {
+        let mut queue = std::mem::take(&mut self.queue);
+        let mut written = Written::default();
+        let mut wanted: HashSet<PathBuf> = HashSet::new();
+        let mut folders: HashSet<PathBuf> = HashSet::new();
+        let mut stale: Vec<Source> = std::mem::take(&mut queue.doomed);
+
+        let mut anchors: Vec<Id> = queue
+            .whole
+            .iter()
+            .copied()
+            .filter(|&id| tree.holds(id))
+            .collect();
+        anchors.sort_unstable();
+        let outermost: Vec<Id> = anchors
+            .iter()
+            .copied()
+            .filter(|&anchor| {
+                !anchors
+                    .iter()
+                    .any(|&other| other != anchor && tree.is_within(anchor, other))
+            })
+            .collect();
+
+        for &anchor in &outermost {
+            let before: Vec<(Id, Source)> = tree
+                .subtree(anchor)
+                .into_iter()
+                .filter_map(|id| Some((id, self.sources.get(&id)?.clone())))
+                .collect();
+            let Some(placed) = self.layout(tree, &queue.renamed).standing(anchor) else {
+                written.notes.push(format!(
+                    "{} has no folder to be saved in",
+                    tree.path(anchor)
+                ));
+                continue;
+            };
+            let in_the_same_file: HashSet<Id> = placed
+                .iter()
+                .filter(|placed| self.sources.get(&placed.id) == Some(&placed.source))
+                .map(|placed| placed.id)
+                .collect();
+            for (id, source) in before {
+                self.forget(id);
+                stale.push(source);
+            }
+            for placed in &placed {
+                claim(&placed.source, &mut wanted, &mut folders);
+                self.record(placed.id, placed.source.clone(), revision);
+            }
+            for placed in &placed {
+                let is_in_the_same_file = in_the_same_file.contains(&placed.id);
+                if is_in_the_same_file && !queue.touched.contains(&placed.id) {
+                    continue;
+                }
+                let edits = queue.edits_alone(placed.id, is_in_the_same_file);
+                self.put(tree, placed, edits, &mut written);
+            }
+        }
+
+        for &id in &queue.alone {
+            let covered = outermost
+                .iter()
+                .any(|&anchor| anchor == id || tree.is_within(id, anchor));
+            if covered || !tree.holds(id) {
+                continue;
+            }
+            let Some(source) = self.layout(tree, &queue.renamed).alone(id) else {
+                continue;
+            };
+            let was = self.forget(id);
+            let edits = queue.edits_alone(id, was.as_ref() == Some(&source));
+            stale.extend(was);
+            claim(&source, &mut wanted, &mut folders);
+            self.record(id, source.clone(), revision);
+            self.put(tree, &Placed { id, source }, edits, &mut written);
+        }
+
+        while let Some(target) = self.newly_linked.pop() {
+            let placed = self.owner(tree, target).and_then(|owner| {
+                let source = self.sources.get(&owner)?.clone();
+                Some(Placed { id: owner, source })
+            });
+            if let Some(placed) = placed {
+                self.put(tree, &placed, None, &mut written);
+            }
+        }
+
+        stale.sort_by_key(|source| std::cmp::Reverse(source.path.components().count()));
+        for source in &stale {
+            for path in owned(source) {
+                let ours = !wanted.contains(&path) && self.seen.remove(&path).is_some();
+                if ours && fs::remove_file(&path).is_ok() {
+                    written.deleted.push(path);
+                }
+            }
+        }
+        for source in &stale {
+            if let Some(folder) = source.folder()
+                && !folders.contains(folder)
+            {
+                let _ = fs::remove_dir(folder);
+            }
+        }
+        written
+    }
+
+    pub(super) fn is_pinned(&self, id: Id) -> bool {
+        self.sources.get(&id).is_some_and(|source| {
+            source.form == Form::Project || self.named_by_the_project.contains(&source.path)
+        })
+    }
+
+    fn takes_children(&self, tree: &Tree, id: Id) -> bool {
+        if tree.is_open(id) {
+            return false;
+        }
+        match self.sources.get(&id) {
+            Some(source) if source.form == Form::Project => false,
+            Some(source) if self.named_by_the_project.contains(&source.path) => {
+                source.folder().is_some() || source.form == Form::Model
+            }
+            _ => true,
+        }
+    }
+
+    fn layout<'a>(&'a self, tree: &'a Tree, renamed: &'a HashSet<Id>) -> Layout<'a> {
+        Layout {
+            tree,
+            recorded: &self.sources,
+            named_by_the_project: &self.named_by_the_project,
+            renamed,
+            emits_legacy: self.project.emit_legacy_scripts,
+        }
+    }
+
+    fn link_for(&mut self, tree: &Tree, target: Id) -> String {
+        if let Some(link) = self.link_of.get(&target) {
+            return link.clone();
+        }
+        let link = tree
+            .referent(target)
+            .map(|referent| referent.to_string())
+            .unwrap_or_default();
+        self.link(target, link.clone());
+        self.newly_linked.push(target);
+        link
+    }
+
+    fn wait(&mut self, now: Instant) {
+        self.queue.first.get_or_insert(now);
+        self.queue.last = Some(now);
+    }
+
+    fn doom(&mut self, id: Id) {
+        self.in_step_at.remove(&id);
+        if let Some(source) = self.forget(id) {
+            self.queue.doomed.push(source);
+        }
+    }
+
+    fn rewrite(&mut self, tree: &Tree, id: Id, properties: &[Ustr]) {
+        if let Some(owner) = self.owner(tree, id) {
+            self.queue.touched.insert(owner);
+            self.queue.alone.insert(owner);
+            self.queue
+                .set
+                .entry(owner)
+                .or_default()
+                .extend(properties.iter().map(|&property| Edited { id, property }));
+        }
+    }
+
+    fn renamed(&mut self, tree: &Tree, id: Id) {
+        if self.sources.contains_key(&id) {
+            self.queue.renamed.insert(id);
+            self.arrived(tree, id);
+        } else {
+            self.rewrite(tree, id, &[NAME.into()]);
+        }
+    }
+
+    fn shrank(&mut self, tree: &Tree, parent: Id) {
+        match self.sources.get(&parent).map(|source| source.form) {
+            Some(Form::Project) => {}
+            Some(Form::Directory) => {
+                self.queue.alone.insert(parent);
+            }
+            _ => self.reshaped(tree, parent),
+        }
+    }
+
+    fn arrived(&mut self, tree: &Tree, id: Id) {
+        let Some(parent) = tree.parent(id) else {
+            return;
+        };
+        match self.sources.get(&parent).map(|source| source.form) {
+            Some(Form::Project) => {
+                self.queue.whole.insert(id);
+            }
+            Some(Form::Directory) => {
+                self.queue.whole.insert(id);
+                self.queue.alone.insert(parent);
+            }
+            _ => self.reshaped(tree, parent),
+        }
+    }
+
+    fn reshaped(&mut self, tree: &Tree, id: Id) {
+        if let Some(owner) = self.owner(tree, id) {
+            self.queue.touched.insert(owner);
+            self.queue.reshaped.insert(owner);
+        }
+        let anchor = self.anchor(tree, id);
+        self.queue.whole.insert(anchor);
+    }
+
+    fn owner(&self, tree: &Tree, id: Id) -> Option<Id> {
+        let mut at = id;
+        while !self.sources.contains_key(&at) {
+            at = tree.parent(at)?;
+        }
+        Some(at)
+    }
+
+    fn anchor(&self, tree: &Tree, id: Id) -> Id {
+        let mut at = id;
+        loop {
+            if self.is_pinned(at) {
+                return at;
+            }
+            let Some(parent) = tree.parent(at) else {
+                return at;
+            };
+            match self.sources.get(&parent).map(|source| source.form) {
+                Some(Form::Directory | Form::Project) => return at,
+                _ => at = parent,
+            }
+        }
+    }
+
+    fn put(
+        &mut self,
+        tree: &Tree,
+        placed: &Placed,
+        edits: Option<&[Edited]>,
+        written: &mut Written,
+    ) {
+        let wanted = match self.wanted(tree, placed, edits, &mut written.notes) {
+            Ok(wanted) => wanted,
+            Err(problem) => {
+                written
+                    .notes
+                    .push(format!("{}: {problem}", placed.source.path.display()));
+                return;
+            }
+        };
+        for (path, bytes) in wanted {
+            let Some(bytes) = bytes else {
+                if self.seen.remove(&path).is_some() && fs::remove_file(&path).is_ok() {
+                    written.deleted.push(path);
+                }
+                continue;
+            };
+            let now = hash(&bytes);
+            let known = self.seen.get(&path).copied();
+            let exists = path.exists();
+            if exists && known == Some(now) {
+                continue;
+            }
+            if exists && known.is_none() {
+                if file_name(&path) != KEPT_EMPTY {
+                    written.notes.push(format!(
+                        "{} is not a file tether reads, so it was left as it is",
+                        path.display()
+                    ));
+                }
+                continue;
+            }
+            let made = path
+                .parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| fs::write(&path, &bytes));
+            match made {
+                Ok(()) => {
+                    self.seen.insert(path.clone(), now);
+                    written.written.push(path);
+                }
+                Err(error) => written.notes.push(format!("{}: {error}", path.display())),
+            }
+        }
+    }
+
+    fn wanted(
+        &mut self,
+        tree: &Tree,
+        placed: &Placed,
+        edits: Option<&[Edited]>,
+        notes: &mut Vec<String>,
+    ) -> Result<Wanted, String> {
+        let source = &placed.source;
+        let Some(instance) = tree.instance(placed.id) else {
+            return Ok(Vec::new());
+        };
+        let class = instance.class.as_str();
+        let name = instance.name.as_str();
+        let pinned = self.named_by_the_project.contains(&source.path);
+        let node = pinned
+            .then(|| read::rooted_at(&self.project.name, &self.project.tree, &source.path))
+            .flatten()
+            .map(|rooted| rooted.node);
+        let stem = stem_of(source);
+        let mut left_out: Vec<&str> = Vec::new();
+        if let Some(node) = node {
+            left_out.extend(
+                node.properties
+                    .keys()
+                    .map(|property| reflection::canonical_name(class, property)),
+            );
+            if !node.attributes.is_empty() {
+                left_out.push(ATTRIBUTES);
+            }
+        }
+        let name_in_meta = (!pinned && stem != name).then_some(name);
+        let attributes_key: Ustr = ATTRIBUTES.into();
+        let marked_attributes = self
+            .link_of
+            .get(&placed.id)
+            .map(|link| links::marked(instance.properties.get(&attributes_key), link));
+        let kept_in_meta: Vec<(&Ustr, &Variant)> = instance
+            .properties
+            .iter()
+            .filter(|(property, _)| marked_attributes.is_none() || **property != attributes_key)
+            .chain(
+                marked_attributes
+                    .as_ref()
+                    .map(|marked| (&attributes_key, marked)),
+            )
+            .collect();
+        let opened_here =
+            tree.is_open(placed.id) && node.is_none_or(|node| node.ignore_unknown != Some(true));
+
+        match source.form {
+            Form::Project => Ok(Vec::new()),
+            Form::Directory => {
+                let parent_class = tree
+                    .parent(placed.id)
+                    .and_then(|parent| tree.instance(parent))
+                    .map(|parent| parent.class.as_str());
+                let class_is_given = class == FOLDER
+                    || node.is_some_and(|node| {
+                        node.class_name.is_some() || read::inferred(name, parent_class).is_some()
+                    });
+                let meta = meta::written(
+                    &meta::Kept {
+                        class,
+                        name: name_in_meta,
+                        class_name: (!class_is_given).then_some(class),
+                        ignore_unknown: opened_here,
+                        left_out: &left_out,
+                    },
+                    kept_in_meta.iter().copied(),
+                );
+                let keeps_empty = meta.is_none() && instance.children().is_empty();
+                Ok(vec![
+                    (source.meta(), meta),
+                    (source.path.join(KEPT_EMPTY), keeps_empty.then(Vec::new)),
+                ])
+            }
+            Form::Script(kind) => {
+                let file = source.file().ok_or("a script without a file")?;
+                let text = match instance.properties.get(&SOURCE.into()) {
+                    Some(Variant::String(text)) => text.as_str(),
+                    _ => "",
+                };
+                let implied = kind
+                    .run_context(self.project.emit_legacy_scripts)
+                    .and_then(|context| reflection::enum_item(RUN_CONTEXT, context));
+                let actual = match instance.properties.get(&RUN_CONTEXT.into()) {
+                    Some(Variant::Enum(item)) => Some(item.to_u32()),
+                    _ => None,
+                };
+                left_out.push(SOURCE);
+                if implied == actual {
+                    left_out.push(RUN_CONTEXT);
+                }
+                let meta = meta::written(
+                    &meta::Kept {
+                        class,
+                        name: name_in_meta,
+                        class_name: None,
+                        ignore_unknown: opened_here,
+                        left_out: &left_out,
+                    },
+                    kept_in_meta.iter().copied(),
+                );
+                let existing = fs::read(&file).ok();
+                let bytes = script::written(text, existing.as_deref());
+                Ok(vec![(file, Some(bytes)), (source.meta(), meta)])
+            }
+            Form::Model => {
+                let file = source.file().ok_or("a model without a file")?;
+                let held = if source.nested {
+                    vec![placed.id]
+                } else {
+                    tree.subtree(placed.id)
+                };
+                let mut dropped: Vec<String> = held
+                    .iter()
+                    .flat_map(|&id| {
+                        let class = tree.instance(id).map(|instance| instance.class);
+                        tree.unknown(id).iter().map(move |property| {
+                            format!("{}.{property}", class.unwrap_or_default())
+                        })
+                    })
+                    .collect();
+                dropped.sort();
+                dropped.dedup();
+                let meta = source.nested.then(|| {
+                    let meta = meta::written(
+                        &meta::Kept {
+                            class,
+                            name: None,
+                            class_name: None,
+                            ignore_unknown: opened_here,
+                            left_out: &[],
+                        },
+                        std::iter::empty(),
+                    );
+                    (source.meta(), meta)
+                });
+                let within: HashSet<Id> = held.iter().copied().collect();
+                let mut leaving: Vec<Leaving> = Vec::new();
+                for (index, &id) in held.iter().enumerate() {
+                    let properties = tree.instance(id).map(|instance| &instance.properties);
+                    for (property, value) in properties.into_iter().flatten() {
+                        if let Variant::Ref(pointed) = value
+                            && let Some(target) = tree.id_of(*pointed)
+                            && !within.contains(&target)
+                        {
+                            leaving.push(Leaving {
+                                index,
+                                property: *property,
+                                target,
+                            });
+                        }
+                    }
+                }
+                let marks: Vec<(usize, String)> = held
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, id)| Some((index, self.link_of.get(id)?.clone())))
+                    .collect();
+                let is_linked = !leaving.is_empty() || !marks.is_empty();
+
+                if !dropped.is_empty() {
+                    let in_place = match edits {
+                        Some(_) if is_linked => {
+                            Err("it holds references to instances in other files".to_string())
+                        }
+                        Some(edits) => in_place(tree, placed.id, &file, edits),
+                        None => {
+                            Err("its instances were added, removed, moved or renamed".to_string())
+                        }
+                    };
+                    match in_place {
+                        Ok(bytes) => {
+                            return Ok(std::iter::once((file, Some(bytes))).chain(meta).collect());
+                        }
+                        Err(why) => {
+                            notes.push(format!(
+                                "{} was rewritten without {}, which this tether cannot read ({why}). Update tether, then save the model from Studio again.",
+                                file.display(),
+                                dropped.join(", ")
+                            ));
+                            self.lost.retain(|(path, _)| *path != file);
+                        }
+                    }
+                }
+                let referent = tree
+                    .referent(placed.id)
+                    .ok_or("an instance left the tree")?;
+                let bytes = if !is_linked && !source.nested {
+                    model::written(tree.dom(), referent)?
+                } else {
+                    let mut copy = WeakDom::new(InstanceBuilder::new(FOLDER));
+                    let root = if source.nested {
+                        let holder = copy.root_ref();
+                        copy.insert(
+                            holder,
+                            InstanceBuilder::new(instance.class)
+                                .with_name(name)
+                                .with_properties(
+                                    instance
+                                        .properties
+                                        .iter()
+                                        .map(|(property, value)| (*property, value.clone())),
+                                ),
+                        )
+                    } else {
+                        *tree
+                            .dom()
+                            .clone_multiple_into_external(&[referent], &mut copy)
+                            .first()
+                            .ok_or("a model could not be copied")?
+                    };
+                    let copies = in_order(&copy, root);
+                    for leaving in leaving {
+                        let link = self.link_for(tree, leaving.target);
+                        if let Some(copied) = copies
+                            .get(leaving.index)
+                            .and_then(|&node| copy.get_by_ref_mut(node))
+                        {
+                            links::point(copied, leaving.property, &link);
+                        }
+                    }
+                    for (index, link) in marks {
+                        if let Some(copied) = copies
+                            .get(index)
+                            .and_then(|&node| copy.get_by_ref_mut(node))
+                        {
+                            links::mark(copied, &link);
+                        }
+                    }
+                    model::written(&copy, root)?
+                };
+                Ok(std::iter::once((file, Some(bytes))).chain(meta).collect())
+            }
+        }
+    }
+}
+
+struct Leaving {
+    index: usize,
+    property: Ustr,
+    target: Id,
+}
+
+fn in_order(dom: &WeakDom, root: Ref) -> Vec<Ref> {
+    let mut found = Vec::new();
+    let mut waiting = vec![root];
+    while let Some(next) = waiting.pop() {
+        found.push(next);
+        if let Some(instance) = dom.get_by_ref(next) {
+            waiting.extend(instance.children().iter().rev());
+        }
+    }
+    found
+}
+
+impl Queue {
+    fn edits_alone(&self, id: Id, is_in_the_same_file: bool) -> Option<&[Edited]> {
+        (is_in_the_same_file && !self.reshaped.contains(&id))
+            .then(|| self.set.get(&id).map_or(&[][..], Vec::as_slice))
+    }
+}
+
+fn in_place(tree: &Tree, model: Id, file: &Path, edits: &[Edited]) -> Result<Vec<u8>, String> {
+    let original = fs::read(file).map_err(|error| error.to_string())?;
+    let edits: Vec<patch::Edit> = edits
+        .iter()
+        .map(|edited| {
+            let instance = tree
+                .instance(edited.id)
+                .ok_or("an edited instance left the tree")?;
+            let value = if edited.property == NAME {
+                Variant::String(instance.name.clone())
+            } else {
+                instance
+                    .properties
+                    .get(&edited.property)
+                    .or_else(|| reflection::default_of(&instance.class, &edited.property))
+                    .cloned()
+                    .ok_or_else(|| format!("{} was cleared and has no default", edited.property))?
+            };
+            let mut at = Vec::new();
+            let mut node = edited.id;
+            while node != model {
+                let parent = tree
+                    .parent(node)
+                    .ok_or("an edited instance left the model")?;
+                let index = tree
+                    .children(parent)
+                    .iter()
+                    .position(|&child| child == node)
+                    .ok_or("an edited instance left the model")?;
+                at.push(index);
+                node = parent;
+            }
+            at.reverse();
+            Ok(patch::Edit {
+                at,
+                property: edited.property.to_string(),
+                value,
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    patch::patched(&original, &edits)
+}
+
+fn owned(source: &Source) -> Vec<PathBuf> {
+    if source.form == Form::Project {
+        return Vec::new();
+    }
+    let mut paths: Vec<PathBuf> = source.file().into_iter().collect();
+    paths.push(source.meta());
+    paths.extend(source.folder().map(|folder| folder.join(KEPT_EMPTY)));
+    paths
+}
+
+fn claim(source: &Source, wanted: &mut HashSet<PathBuf>, folders: &mut HashSet<PathBuf>) {
+    wanted.extend(owned(source));
+    folders.extend(source.folder().map(PathBuf::from));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::compare::compare;
+    use crate::core::journal::Origin;
+    use crate::core::tree::tests::named;
+    use crate::core::tree::{Added, Fragment, Set, Updated};
+    use crate::files::read::tests::{laid_out, model, project};
+    use crate::files::tests::{PROJECT, SHARED, Synced, started};
+    use crate::project::Project;
+    use tempfile::TempDir;
+
+    fn fixture() -> TempDir {
+        laid_out(&[
+            ("src/Maths.luau", b"return 1\n"),
+            ("src/Things/Deep.luau", b"return 2\n"),
+            (
+                "src/Car.rbxm",
+                &model(
+                    InstanceBuilder::new("Model").with_name("Car").with_child(
+                        InstanceBuilder::new("Part")
+                            .with_name("Wheel")
+                            .with_property("Anchored", true),
+                    ),
+                ),
+            ),
+        ])
+    }
+
+    fn from_studio(synced: &mut Synced, mut patch: Patch, mut fragment: Fragment) -> Written {
+        synced.files.fitted(&synced.core.tree, &mut patch);
+        let revision = synced.core.journal.revision();
+        let accepted = synced
+            .core
+            .accept(Origin::Client(1), revision, patch, &mut fragment);
+        synced
+            .files
+            .reflect(&synced.core.tree, &accepted.applied, Instant::now());
+        synced
+            .files
+            .write(&synced.core.tree, synced.core.journal.revision())
+    }
+
+    fn set(id: Id, property: &str, value: Variant) -> Patch {
+        Patch {
+            updated: vec![Updated {
+                properties: vec![Set {
+                    property: property.into(),
+                    value: Some(value),
+                }],
+                ..Updated::of(id)
+            }],
+            ..Patch::default()
+        }
+    }
+
+    fn added(synced: &mut Synced, parent: &str, root: InstanceBuilder) -> Written {
+        let fragment = Fragment::of(root);
+        let patch = Patch {
+            added: vec![Added {
+                parent: named(&synced.core.tree, parent),
+                root: fragment.roots()[0],
+            }],
+            ..Patch::default()
+        };
+        from_studio(synced, patch, fragment)
+    }
+
+    fn removed(synced: &mut Synced, path: &str) -> Written {
+        let patch = Patch {
+            removed: vec![named(&synced.core.tree, path)],
+            ..Patch::default()
+        };
+        from_studio(synced, patch, Fragment::empty())
+    }
+
+    fn renamed(synced: &mut Synced, path: &str, name: &str) -> Written {
+        let patch = Patch {
+            updated: vec![Updated {
+                name: Some(name.to_string()),
+                ..Updated::of(named(&synced.core.tree, path))
+            }],
+            ..Patch::default()
+        };
+        from_studio(synced, patch, Fragment::empty())
+    }
+
+    fn within(project: &Project, paths: &[PathBuf]) -> Vec<String> {
+        let mut names: Vec<String> = paths
+            .iter()
+            .map(|path| {
+                path.strip_prefix(&project.folder)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn on_disk(folder: &TempDir) -> Vec<String> {
+        fn walk(at: &std::path::Path, root: &std::path::Path, found: &mut Vec<String>) {
+            for entry in fs::read_dir(at).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, root, found);
+                } else {
+                    found.push(
+                        path.strip_prefix(root)
+                            .unwrap()
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(&folder.path().join("src"), folder.path(), &mut found);
+        found.sort();
+        found
+    }
+
+    fn assert_the_files_read_back_as_the_tree(synced: &Synced, project: &Project) {
+        let mut fresh = Files::new(project);
+        let change = fresh.first().unwrap();
+        let tree = &synced.core.tree;
+        let difference = compare(
+            tree,
+            tree.root().unwrap(),
+            &change.fragment,
+            change.fragment.roots()[0],
+        );
+        let differing: Vec<String> = difference
+            .differing
+            .iter()
+            .map(|differing| format!("{} {:?}", tree.path(differing.id), differing.properties))
+            .collect();
+        let missing: Vec<String> = difference.missing.iter().map(|&id| tree.path(id)).collect();
+        assert!(
+            difference.is_empty(),
+            "differing {differing:?}, missing {missing:?}, extra {}",
+            difference.extra.len()
+        );
+    }
+
+    #[test]
+    fn new_source_from_studio_is_written_to_the_script_file_alone() {
+        let folder = fixture();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let maths = named(&synced.core.tree, &format!("{SHARED}.Maths"));
+
+        let written = from_studio(
+            &mut synced,
+            set(maths, "Source", Variant::String("return 5\n".to_string())),
+            Fragment::empty(),
+        );
+
+        assert_eq!(within(&project, &written.written), ["src/Maths.luau"]);
+        assert_eq!(written.deleted, Vec::<PathBuf>::new());
+        assert_eq!(
+            fs::read_to_string(folder.path().join("src/Maths.luau")).unwrap(),
+            "return 5\n"
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+    }
+
+    #[test]
+    fn what_tether_wrote_is_not_read_as_a_change() {
+        let folder = fixture();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let maths = named(&synced.core.tree, &format!("{SHARED}.Maths"));
+        from_studio(
+            &mut synced,
+            set(maths, "Source", Variant::String("return 5\n".to_string())),
+            Fragment::empty(),
+        );
+
+        let applied = synced.touch(&folder, &["src/Maths.luau"]);
+
+        assert!(applied.is_empty());
+    }
+
+    #[test]
+    fn a_new_folder_from_studio_becomes_a_directory_of_files() {
+        let folder = fixture();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        let written = added(
+            &mut synced,
+            SHARED,
+            InstanceBuilder::new("Folder")
+                .with_name("Tools")
+                .with_child(
+                    InstanceBuilder::new("Script")
+                        .with_name("Run")
+                        .with_property("Source", "print(1)\n")
+                        .with_property("Disabled", true),
+                )
+                .with_child(InstanceBuilder::new("Part").with_name("Brick"))
+                .with_child(InstanceBuilder::new("Folder").with_name("Empty")),
+        );
+
+        assert_eq!(
+            within(&project, &written.written),
+            [
+                "src/Tools/Brick.rbxm",
+                "src/Tools/Empty/.gitkeep",
+                "src/Tools/Run.meta.json",
+                "src/Tools/Run.server.luau",
+            ]
+        );
+        assert_eq!(written.notes, Vec::<String>::new());
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+    }
+
+    #[test]
+    fn removing_an_instance_deletes_its_files_and_nothing_else() {
+        let folder = fixture();
+        fs::write(folder.path().join("src/Things/notes.txt"), "mine").unwrap();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        let written = removed(&mut synced, &format!("{SHARED}.Things"));
+
+        assert_eq!(within(&project, &written.deleted), ["src/Things/Deep.luau"]);
+        assert_eq!(
+            on_disk(&folder),
+            ["src/Car.rbxm", "src/Maths.luau", "src/Things/notes.txt"]
+        );
+        removed(&mut synced, &format!("{SHARED}.Car"));
+        assert_eq!(on_disk(&folder), ["src/Maths.luau", "src/Things/notes.txt"]);
+    }
+
+    #[test]
+    fn renaming_an_instance_renames_its_files() {
+        let folder = fixture();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        renamed(&mut synced, &format!("{SHARED}.Things"), "Stuff");
+        renamed(&mut synced, &format!("{SHARED}.Maths"), "Sums?");
+
+        assert_eq!(
+            on_disk(&folder),
+            [
+                "src/Car.rbxm",
+                "src/Stuff/Deep.luau",
+                "src/Sums_.luau",
+                "src/Sums_.meta.json"
+            ]
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+    }
+
+    #[test]
+    fn a_script_with_a_child_becomes_a_directory_and_a_file_again_without_it() {
+        let folder = fixture();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        added(
+            &mut synced,
+            &format!("{SHARED}.Maths"),
+            InstanceBuilder::new("ModuleScript").with_name("Inner"),
+        );
+
+        assert_eq!(
+            on_disk(&folder),
+            [
+                "src/Car.rbxm",
+                "src/Maths/Inner.luau",
+                "src/Maths/init.luau",
+                "src/Things/Deep.luau"
+            ]
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+
+        removed(&mut synced, &format!("{SHARED}.Maths.Inner"));
+
+        assert_eq!(
+            on_disk(&folder),
+            ["src/Car.rbxm", "src/Maths.luau", "src/Things/Deep.luau"]
+        );
+        assert_eq!(
+            fs::read_to_string(folder.path().join("src/Maths.luau")).unwrap(),
+            "return 1\n"
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+    }
+
+    #[test]
+    fn a_model_that_gains_a_script_becomes_a_directory_around_it() {
+        let folder = fixture();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        added(
+            &mut synced,
+            &format!("{SHARED}.Car.Wheel"),
+            InstanceBuilder::new("Script")
+                .with_name("Spin")
+                .with_property("Source", "print(2)\n"),
+        );
+
+        assert_eq!(
+            on_disk(&folder),
+            [
+                "src/Car/Wheel/Spin.server.luau",
+                "src/Car/Wheel/init.rbxm",
+                "src/Car/init.rbxm",
+                "src/Maths.luau",
+                "src/Things/Deep.luau"
+            ]
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+
+        removed(&mut synced, &format!("{SHARED}.Car.Wheel.Spin"));
+
+        assert_eq!(
+            on_disk(&folder),
+            ["src/Car.rbxm", "src/Maths.luau", "src/Things/Deep.luau"]
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+    }
+
+    #[test]
+    fn a_change_inside_a_model_rewrites_its_file() {
+        let folder = fixture();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let wheel = named(&synced.core.tree, &format!("{SHARED}.Car.Wheel"));
+
+        let written = from_studio(
+            &mut synced,
+            set(wheel, "Anchored", Variant::Bool(false)),
+            Fragment::empty(),
+        );
+
+        assert_eq!(within(&project, &written.written), ["src/Car.rbxm"]);
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+        added(
+            &mut synced,
+            &format!("{SHARED}.Car"),
+            InstanceBuilder::new("Part").with_name("Door"),
+        );
+        assert_eq!(
+            on_disk(&folder),
+            ["src/Car.rbxm", "src/Maths.luau", "src/Things/Deep.luau"]
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+    }
+
+    #[test]
+    fn a_model_holding_what_tether_cannot_read_keeps_it_through_a_property_change() {
+        let car = model(
+            InstanceBuilder::new("Model").with_name("Car").with_child(
+                InstanceBuilder::new("Part")
+                    .with_name("Wheel")
+                    .with_property("Anchored", true)
+                    .with_property("Transparency", 0.5f32),
+            ),
+        );
+        let from_the_future = crate::binary::tests::retyped(&car, "Part", "Transparency", 0x7f);
+        let folder = laid_out(&[("src/Car.rbxm", &from_the_future)]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let wheel = named(&synced.core.tree, &format!("{SHARED}.Car.Wheel"));
+        let unreadable = |bytes: &[u8]| {
+            let file = crate::binary::chunks::parse(bytes).unwrap();
+            file.chunks
+                .iter()
+                .filter(|chunk| chunk.name == crate::binary::chunks::PROPERTY)
+                .map(|chunk| crate::binary::chunks::property(chunk).unwrap())
+                .find(|property| property.name == "Transparency")
+                .map(|property| property.values.to_vec())
+        };
+
+        let written = from_studio(
+            &mut synced,
+            set(wheel, "Anchored", Variant::Bool(false)),
+            Fragment::empty(),
+        );
+
+        let kept = fs::read(folder.path().join("src/Car.rbxm")).unwrap();
+        assert_eq!(written.notes, Vec::<String>::new());
+        assert_eq!(unreadable(&kept), unreadable(&from_the_future));
+        assert!(unreadable(&kept).is_some());
+        assert_eq!(
+            synced.property(&format!("{SHARED}.Car.Wheel"), "Anchored"),
+            Some(Variant::Bool(false))
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+
+        let rewritten = added(
+            &mut synced,
+            &format!("{SHARED}.Car"),
+            InstanceBuilder::new("Part").with_name("Door"),
+        );
+
+        assert_eq!(rewritten.notes.len(), 1);
+        assert!(
+            rewritten.notes[0].contains("Part.Transparency"),
+            "{:?}",
+            rewritten.notes
+        );
+        let after = fs::read(folder.path().join("src/Car.rbxm")).unwrap();
+        assert_eq!(unreadable(&after), None);
+    }
+
+    #[test]
+    fn references_between_files_survive_as_link_attributes() {
+        let folder = fixture();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let wheel = InstanceBuilder::new("Part").with_name("Wheel");
+        let body = InstanceBuilder::new("Part").with_name("Body");
+        let run = InstanceBuilder::new("ModuleScript").with_name("Run");
+        let weld = InstanceBuilder::new("WeldConstraint")
+            .with_name("Weld")
+            .with_property("Part0", wheel.referent())
+            .with_property("Part1", body.referent());
+        let pointer = InstanceBuilder::new("ObjectValue")
+            .with_name("Pointer")
+            .with_property("Value", run.referent());
+
+        added(
+            &mut synced,
+            SHARED,
+            InstanceBuilder::new("Model")
+                .with_name("Kart")
+                .with_property("PrimaryPart", body.referent())
+                .with_children([wheel, body, weld, run, pointer]),
+        );
+
+        assert_eq!(
+            on_disk(&folder),
+            [
+                "src/Car.rbxm",
+                "src/Kart/Body.rbxm",
+                "src/Kart/Pointer.rbxm",
+                "src/Kart/Run.luau",
+                "src/Kart/Run.meta.json",
+                "src/Kart/Weld.rbxm",
+                "src/Kart/Wheel.rbxm",
+                "src/Kart/init.rbxm",
+                "src/Maths.luau",
+                "src/Things/Deep.luau"
+            ]
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+        let kart = named(&synced.core.tree, &format!("{SHARED}.Kart"));
+        assert_eq!(
+            synced
+                .core
+                .tree
+                .instance(kart)
+                .unwrap()
+                .properties
+                .get(&"Attributes".into()),
+            None
+        );
+
+        let touched = synced.touch(&folder, &["src/Kart/Weld.rbxm", "src/Kart/init.rbxm"]);
+        assert!(touched.is_empty());
+        renamed(&mut synced, &format!("{SHARED}.Kart.Body"), "Chassis");
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+    }
+
+    #[test]
+    fn a_property_of_a_script_goes_to_its_meta_file_and_leaves_with_its_default() {
+        let folder = fixture();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let maths = named(&synced.core.tree, &format!("{SHARED}.Maths"));
+        let tags = |names: &[&str]| {
+            let mut tags = rbx_dom_weak::types::Tags::new();
+            for name in names {
+                tags.push(name);
+            }
+            Variant::Tags(tags)
+        };
+
+        from_studio(
+            &mut synced,
+            set(maths, "Tags", tags(&["Hot"])),
+            Fragment::empty(),
+        );
+
+        assert_eq!(
+            fs::read_to_string(folder.path().join("src/Maths.meta.json")).unwrap(),
+            "{\n  \"properties\": {\n    \"Tags\": [\n      \"Hot\"\n    ]\n  }\n}\n"
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+
+        let written = from_studio(
+            &mut synced,
+            set(maths, "Tags", tags(&[])),
+            Fragment::empty(),
+        );
+
+        assert_eq!(within(&project, &written.deleted), ["src/Maths.meta.json"]);
+    }
+
+    #[test]
+    fn what_the_project_file_names_cannot_be_renamed_removed_or_added_to_from_studio() {
+        let folder = fixture();
+        let project = project(&folder, PROJECT);
+        let synced = started(&project);
+        let tree = &synced.core.tree;
+        let shared = named(tree, SHARED);
+        let storage = named(tree, "game.ReplicatedStorage");
+        let fragment = Fragment::of(InstanceBuilder::new("Folder").with_name("Loose"));
+        let mut patch = Patch {
+            added: vec![Added {
+                parent: storage,
+                root: fragment.roots()[0],
+            }],
+            removed: vec![shared],
+            updated: vec![
+                Updated {
+                    name: Some("Renamed".to_string()),
+                    ..Updated::of(shared)
+                },
+                set(storage, "Archivable", Variant::Bool(false))
+                    .updated
+                    .remove(0),
+            ],
+            ..Patch::default()
+        };
+
+        let fitted = synced.files.fitted(tree, &mut patch);
+
+        assert!(patch.added.is_empty() && patch.removed.is_empty() && patch.updated.is_empty());
+        assert_eq!(
+            fitted.rejected,
+            [
+                Rejected::Removal { id: shared },
+                Rejected::Rename { id: shared },
+                Rejected::Set {
+                    id: storage,
+                    property: "Archivable".to_string()
+                },
+            ]
+        );
+        assert_eq!(fitted.notes.len(), 3);
+    }
+
+    #[test]
+    fn a_file_tether_does_not_read_is_never_overwritten() {
+        let folder = fixture();
+        fs::write(folder.path().join("src/Notes.luau"), "mine").unwrap();
+        let ignoring = PROJECT.replacen('{', "{ \"globIgnorePaths\": [\"**/Notes.luau\"],", 1);
+        let project = project(&folder, &ignoring);
+        let mut synced = started(&project);
+
+        let written = added(
+            &mut synced,
+            SHARED,
+            InstanceBuilder::new("ModuleScript").with_name("Notes"),
+        );
+
+        assert_eq!(written.written, Vec::<PathBuf>::new());
+        assert_eq!(written.notes.len(), 1);
+        assert_eq!(
+            fs::read_to_string(folder.path().join("src/Notes.luau")).unwrap(),
+            "mine"
+        );
+    }
+
+    #[test]
+    fn writes_wait_for_a_quiet_second_but_never_longer_than_five() {
+        let folder = fixture();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let maths = named(&synced.core.tree, &format!("{SHARED}.Maths"));
+        assert_eq!(synced.files.next_write(), None);
+        let start = Instant::now();
+
+        for tenths in 0..80 {
+            let revision = synced.core.journal.revision();
+            let accepted = synced.core.accept(
+                Origin::Client(1),
+                revision,
+                set(
+                    maths,
+                    "Source",
+                    Variant::String(format!("return {tenths}\n")),
+                ),
+                &mut Fragment::empty(),
+            );
+            let now = start + Duration::from_millis(tenths * 100);
+            synced
+                .files
+                .reflect(&synced.core.tree, &accepted.applied, now);
+            let expected = (now + QUIET_FOR).min(start + LONGEST_WAIT);
+            assert_eq!(synced.files.next_write(), Some(expected));
+        }
+
+        synced
+            .files
+            .write(&synced.core.tree, synced.core.journal.revision());
+        assert_eq!(synced.files.next_write(), None);
+        assert_eq!(
+            fs::read_to_string(folder.path().join("src/Maths.luau")).unwrap(),
+            "return 79\n"
+        );
+    }
+
+    #[test]
+    fn a_deleted_file_the_tree_keeps_is_written_back() {
+        let folder = fixture();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let things = named(&synced.core.tree, &format!("{SHARED}.Things"));
+        fs::remove_dir_all(folder.path().join("src/Things")).unwrap();
+
+        synced.files.restore(
+            &synced.core.tree,
+            &[Rejected::Removal { id: things }],
+            Instant::now(),
+        );
+        synced
+            .files
+            .write(&synced.core.tree, synced.core.journal.revision());
+
+        assert_eq!(
+            on_disk(&folder),
+            ["src/Car.rbxm", "src/Maths.luau", "src/Things/Deep.luau"]
+        );
+    }
+}

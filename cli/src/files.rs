@@ -1,19 +1,21 @@
 pub mod forms;
 pub mod json;
+pub mod layout;
 pub mod links;
 pub mod names;
 pub mod read;
 pub mod watch;
+pub mod write;
 
 use crate::binary::Lost;
 use crate::core::compare::compare;
 use crate::core::journal::Revision;
 use crate::core::tree::{Added, Applied, Fragment, HOLDER, Id, Patch, Tree};
-use crate::project::Project;
+use crate::project::{Node, Project};
 use forms::{Form, Kind, Source};
 use rbx_dom_weak::types::Ref;
 use read::{Described, Reader, file_name, hash};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -24,8 +26,11 @@ pub struct Files<'a> {
     seen: HashMap<PathBuf, u64>,
     in_step_at: HashMap<Id, Revision>,
     root: Option<Id>,
+    named_by_the_project: HashSet<PathBuf>,
+    queue: write::Queue,
     link_of: HashMap<Id, String>,
     linked: HashMap<String, Id>,
+    newly_linked: Vec<Id>,
     pub lost: Vec<(PathBuf, Lost)>,
 }
 
@@ -57,8 +62,11 @@ impl<'a> Files<'a> {
             seen: HashMap::new(),
             in_step_at: HashMap::new(),
             root: None,
+            named_by_the_project: paths_named_by(&project.tree),
+            queue: write::Queue::default(),
             link_of: HashMap::new(),
             linked: HashMap::new(),
+            newly_linked: Vec::new(),
             lost: Vec::new(),
         }
     }
@@ -355,6 +363,14 @@ impl<'a> Files<'a> {
             }
         }
     }
+}
+
+fn paths_named_by(node: &Node) -> HashSet<PathBuf> {
+    let mut paths: HashSet<PathBuf> = node.path.iter().cloned().collect();
+    for child in &node.children {
+        paths.extend(paths_named_by(&child.node));
+    }
+    paths
 }
 
 struct Taken {
