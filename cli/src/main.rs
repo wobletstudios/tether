@@ -1,4 +1,6 @@
+mod arguments;
 mod binary;
+mod commands;
 mod core;
 mod files;
 mod place;
@@ -6,8 +8,29 @@ mod project;
 mod reflection;
 mod sourcemap;
 
+use arguments::Command;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    ExitCode::SUCCESS
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let done = match arguments::parse(&arguments) {
+        Ok(Command::Help) => {
+            print!("{}", arguments::HELP);
+            Ok(())
+        }
+        Ok(Command::Version) => {
+            println!("tether {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        Ok(Command::Build(build)) => commands::build(&build),
+        Ok(Command::Sourcemap(sourcemap)) => commands::sourcemap(&sourcemap),
+        Err(problem) => Err(format!("{problem}\n\n{}", arguments::HELP)),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(problem) => {
+            eprintln!("error: {problem}");
+            ExitCode::FAILURE
+        }
+    }
 }
