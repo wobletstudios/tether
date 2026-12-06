@@ -1,0 +1,274 @@
+--!strict
+local httpService = game:GetService("HttpService")
+local serverStorage = game:GetService("ServerStorage")
+
+local apply = require("./Apply")
+local binding = require("./Binding")
+local bridge = require("./Bridge")
+local capture = require("./Capture")
+local frame = require("./Frame")
+local upload = require("./Upload")
+local widget = require("./Widget")
+
+local PROTOCOL: number = 1
+local LAUNCH_KEY_ATTRIBUTE: string = "TetherLaunch"
+local SECONDS_BETWEEN_SWEEPS: number = 3
+local SECONDS_BETWEEN_COUNTS: number = 0.5
+local MOST_NOTICES: number = 20
+local FILES_ONLY: string = "files"
+
+local session = {}
+
+local view: widget.View = {
+    status = "searching",
+    project = nil,
+    mode = nil,
+    bound = 0,
+    servers = {},
+    notices = {},
+}
+local mounted: widget.Mounted? = nil
+local connection: bridge.Connection? = nil
+local generation: number = 0
+local revision: number = 0
+local walks: upload.Walks = {}
+local anchors: { Instance } = {}
+local reconnectTo: string? = nil
+local launchKey: string = ""
+local launchKeyIsSpent: boolean = false
+
+local function render(): ()
+    if mounted ~= nil then
+        mounted.show(view)
+    end
+end
+
+local function note(level: "info" | "warn" | "error", text: string): ()
+    table.insert(view.notices, { level = level, text = text })
+    while #view.notices > MOST_NOTICES do
+        table.remove(view.notices, 1)
+    end
+    render()
+end
+
+local function send(header: { [string]: any }, payload: buffer?): ()
+    local current: bridge.Connection? = connection
+    if current ~= nil then
+        current.send(frame.encode(httpService:JSONEncode(header), payload))
+    end
+end
+
+local function forget(): ()
+    capture.stop()
+    binding.clear()
+    walks = {}
+    anchors = {}
+    connection = nil
+    view.status = "offline"
+    view.mode = nil
+    view.bound = 0
+    render()
+end
+
+local function leave(): ()
+    local current: bridge.Connection? = connection
+    generation += 1
+    forget()
+    if current ~= nil then
+        current.close()
+    end
+end
+
+local handlers: { [string]: (header: any, payload: buffer?) -> () } = {}
+
+function handlers.welcome(header: any): ()
+    view.project = header.project
+    view.mode = header.mode
+    view.status = "syncing"
+    if header.mode ~= FILES_ONLY then
+        capture.arm({
+            refs = header.refs,
+            send = send,
+            revision = function(): number
+                return revision
+            end,
+        })
+    end
+    render()
+end
+
+function handlers.pull(header: any): ()
+    local pulled = upload.pull(header)
+    walks = pulled.walks
+    anchors = pulled.anchors
+    send(pulled.header, pulled.payload)
+end
+
+function handlers.bind(header: any): ()
+    upload.bind(header, walks)
+    walks = {}
+    revision = header.revision
+    if view.mode ~= FILES_ONLY then
+        capture.go(anchors)
+    end
+    view.status = "live"
+    view.bound = binding.count()
+    render()
+end
+
+function handlers.patch(header: any, payload: buffer?): ()
+    local outcome = apply.patch(header, payload)
+    revision = header.revision
+    send({ type = "applied", revision = header.revision })
+    for _, failed in outcome.failed do
+        note("warn", `Studio would not take {failed}`)
+    end
+    view.bound = binding.count()
+    render()
+end
+
+function handlers.settled(header: any): ()
+    capture.settled(header)
+end
+
+function handlers.notice(header: any): ()
+    if header.level == "error" then
+        reconnectTo = nil
+    end
+    note(header.level, header.text)
+end
+
+local function connect(server: bridge.Server): ()
+    leave()
+    local mine: number = generation
+    local inbox: { string } = {}
+    local working: boolean = false
+    reconnectTo = server.key
+    view.status = "connecting"
+    view.project = server.project
+    render()
+
+    local function handle(message: string): ()
+        local decoded = frame.decode(message)
+        local header: any = httpService:JSONDecode(decoded.header)
+        local handler = handlers[header.type]
+        if handler == nil then
+            return
+        end
+        local handled: boolean, problem: any = pcall(handler, header, decoded.payload)
+        if not handled and mine == generation then
+            reconnectTo = nil
+            note("error", `tether stopped at "{header.type}": {problem}`)
+            leave()
+        end
+    end
+
+    connection = bridge.connect(server.port, {
+        opened = function(): ()
+            if mine == generation then
+                send({ type = "hello", protocol = PROTOCOL, launch = launchKey, place = game.Name })
+            end
+        end,
+        message = function(message: string): ()
+            if mine ~= generation then
+                return
+            end
+            table.insert(inbox, message)
+            if working then
+                return
+            end
+            working = true
+            while #inbox > 0 and mine == generation do
+                handle(table.remove(inbox, 1) :: string)
+            end
+            working = false
+        end,
+        closed = function(why: string?): ()
+            if mine ~= generation then
+                return
+            end
+            generation += 1
+            forget()
+            if why ~= nil then
+                note("warn", `Lost the tether server: {why}`)
+            end
+        end,
+    })
+end
+
+local function look(): ()
+    local found: { bridge.Server } = bridge.sweep()
+    if connection ~= nil then
+        return
+    end
+    local listed: { widget.Server } = {}
+    for _, server in found do
+        table.insert(listed, { port = server.port, project = server.project })
+    end
+    view.servers = listed
+    view.status = if #listed == 0 then "searching" else "offline"
+    render()
+
+    for _, server in found do
+        local wasLaunchedForThis: boolean = launchKey ~= "" and not launchKeyIsSpent and server.launch == launchKey
+        if wasLaunchedForThis or (reconnectTo ~= nil and server.key == reconnectTo) then
+            launchKeyIsSpent = true
+            connect(server)
+            return
+        end
+    end
+end
+
+function session.start(plugin: Plugin): ()
+    local stored: any = serverStorage:GetAttribute(LAUNCH_KEY_ATTRIBUTE)
+    launchKey = if type(stored) == "string" then stored else ""
+
+    mounted = widget.mount(plugin, {
+        connect = function(port: number): ()
+            for _, server in bridge.sweep() do
+                if server.port == port then
+                    connect(server)
+                    return
+                end
+            end
+            note("warn", `No tether server answers on port {port} any more`)
+        end,
+        disconnect = function(): ()
+            reconnectTo = nil
+            leave()
+        end,
+    })
+    render()
+
+    local running: boolean = true
+    plugin.Unloading:Connect(function(): ()
+        running = false
+        reconnectTo = nil
+        leave()
+        if mounted ~= nil then
+            mounted.destroy()
+            mounted = nil
+        end
+    end)
+
+    task.spawn(function(): ()
+        while running do
+            if connection == nil then
+                look()
+            end
+            task.wait(SECONDS_BETWEEN_SWEEPS)
+        end
+    end)
+    task.spawn(function(): ()
+        while running do
+            task.wait(SECONDS_BETWEEN_COUNTS)
+            local bound: number = binding.count()
+            if view.status == "live" and bound ~= view.bound then
+                view.bound = bound
+                render()
+            end
+        end
+    end)
+end
+
+return session
