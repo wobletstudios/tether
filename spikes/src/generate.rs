@@ -1,3 +1,4 @@
+use crate::reflection;
 use rbx_binary::{CompressionType, Serializer};
 use rbx_dom_weak::types::{
     Attributes, CFrame, Color3, ContentId, Enum, Matrix3, Ref, Tags, Vector3,
@@ -138,37 +139,36 @@ fn instance(class: &str, index: usize, extras: Extras) -> InstanceBuilder {
     if extras.mesh && class == "MeshPart" {
         builder = builder.with_property("MeshId", ContentId::from("rbxassetid://1"));
     }
-    match class {
-        "Script" | "LocalScript" | "ModuleScript" => {
-            builder.with_property("Source", format!("return {index}\n"))
-        }
-        "Part" | "MeshPart" => {
-            let anchored = if extras.retyped {
-                builder.with_property("Anchorxd", "yes")
-            } else {
-                builder.with_property("Anchored", true)
-            };
-            let position = Vector3::new(index as f32 * 4.0, 0.5, 0.0);
-            let sized = anchored.with_property("Size", Vector3::new(4.0, 1.0, 2.0));
-            if extras.rich {
-                let (sin, cos) = (index as f32 * 0.37).sin_cos();
-                let turned = Matrix3::new(
-                    Vector3::new(cos, 0.0, sin),
-                    Vector3::new(0.0, 1.0, 0.0),
-                    Vector3::new(-sin, 0.0, cos),
-                );
-                sized
-                    .with_property("CFrame", CFrame::new(position, turned))
-                    .with_property("Color", Color3::new(0.2, 0.4, 0.6))
-                    .with_property("Material", Enum::from_u32(NEON))
-                    .with_property("Transparency", 0.3_f32)
-                    .with_property("Reflectance", 0.1_f32)
-            } else {
-                sized.with_property("CFrame", CFrame::new(position, Matrix3::identity()))
-            }
-        }
-        _ => builder,
+    if reflection::is_a(class, "LuaSourceContainer") {
+        return builder.with_property("Source", format!("return {index}\n"));
     }
+    if !reflection::is_a(class, "BasePart") {
+        return builder;
+    }
+
+    let anchored = if extras.retyped {
+        builder.with_property("Anchorxd", "yes")
+    } else {
+        builder.with_property("Anchored", true)
+    };
+    let position = Vector3::new(index as f32 * 4.0, 0.5, 0.0);
+    let sized = anchored.with_property("Size", Vector3::new(4.0, 1.0, 2.0));
+    if !extras.rich {
+        return sized.with_property("CFrame", CFrame::new(position, Matrix3::identity()));
+    }
+
+    let (sin, cos) = (index as f32 * 0.37).sin_cos();
+    let turned = Matrix3::new(
+        Vector3::new(cos, 0.0, sin),
+        Vector3::new(0.0, 1.0, 0.0),
+        Vector3::new(-sin, 0.0, cos),
+    );
+    sized
+        .with_property("CFrame", CFrame::new(position, turned))
+        .with_property("Color", Color3::new(0.2, 0.4, 0.6))
+        .with_property("Material", Enum::from_u32(NEON))
+        .with_property("Transparency", 0.3_f32)
+        .with_property("Reflectance", 0.1_f32)
 }
 
 fn write(dom: &WeakDom, roots: &[Ref], recipe: &Recipe) -> Result<Vec<u8>, String> {
