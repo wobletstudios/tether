@@ -1,0 +1,62 @@
+--!strict
+local flux = require("../Packages/Flux")
+
+export type Colors = {
+    background: flux.Computed<Color3>,
+    border: flux.Computed<Color3>,
+
+    text: flux.Computed<Color3>,
+    brightText: flux.Computed<Color3>,
+    subText: flux.Computed<Color3>,
+
+    buttonText: flux.Computed<Color3>,
+    buttonHover: flux.Computed<Color3>,
+
+    success: flux.Computed<Color3>,
+    caution: flux.Computed<Color3>,
+    danger: flux.Computed<Color3>,
+}
+
+local WHITE: Color3 = Color3.fromRGB(255, 255, 255)
+local BRAND_TOP: Color3 = Color3.fromHex("#E13835")
+local BRAND_BOTTOM: Color3 = Color3.fromHex("#B3261F")
+local TINT: Color3 = Color3.fromHex("#FFD9D6")
+
+local FONT: string = "rbxasset://fonts/families/Montserrat.json"
+local NO_COLORS: string = "[tether]: no colours here; build this under theme.provide"
+
+local context: flux.Context<Colors?> = flux.context(nil :: Colors?)
+
+local theme = {
+    onBrand = WHITE,
+    brandGradient = ColorSequence.new(BRAND_TOP, BRAND_BOTTOM),
+    onBrandGradient = ColorSequence.new(WHITE, TINT),
+
+    mainFont = Font.new(FONT, Enum.FontWeight.Medium),
+    boldFont = Font.new(FONT, Enum.FontWeight.Bold),
+
+    smallTextSize = 13,
+    bodyTextSize = 14,
+    titleTextSize = 18,
+
+    cornerRadius = UDim.new(0, 5),
+    stroke = 1,
+
+    hoverAlpha = 0.1,
+    hoverSpeed = 31,
+}
+
+function theme.provide(scope: flux.Scope, colors: Colors): ()
+    context:provide(scope, colors)
+end
+
+function theme.colors(scope: flux.Scope): Colors
+    local colors: Colors? = context:consume(scope)
+    if not colors then
+        error(NO_COLORS, 2)
+    end
+
+    return colors
+end
+
+return theme
