@@ -113,6 +113,7 @@ impl<'a> Files<'a> {
         let mut changes = Changes::default();
         let mut entries: Vec<PathBuf> = Vec::new();
         for path in paths {
+            let path = &self.as_spelled_on_disk(path);
             let now = fs::read(path).ok().map(|bytes| hash(&bytes));
             let was = self.seen.get(path).copied();
             if path.is_file() && now == was {
@@ -203,6 +204,18 @@ impl<'a> Files<'a> {
             paths.push(meta);
         }
         paths
+    }
+
+    fn as_spelled_on_disk(&self, reported: &Path) -> PathBuf {
+        let is_known =
+            |path: &Path| self.seen.contains_key(path) || self.by_path.contains_key(path);
+        if is_known(reported) {
+            return reported.to_path_buf();
+        }
+        match fs::canonicalize(reported) {
+            Ok(on_disk) if is_known(&on_disk) => on_disk,
+            _ => reported.to_path_buf(),
+        }
     }
 
     fn forget(&mut self, id: Id) -> Option<Source> {

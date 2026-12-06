@@ -25,7 +25,7 @@ pub enum Form {
 pub struct Source {
     pub form: Form,
     pub path: PathBuf,
-    pub nested: bool,
+    pub init: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -82,9 +82,20 @@ pub fn named(file_name: &str) -> Option<Named> {
     })
 }
 
+impl Form {
+    pub fn init(self) -> Option<String> {
+        let ending = match self {
+            Form::Script(script) => script.ending(),
+            Form::Model => model::ENDING,
+            Form::Project | Form::Directory | Form::Json => return None,
+        };
+        Some(format!("{INIT}{ending}"))
+    }
+}
+
 impl Source {
     pub fn meta(&self) -> PathBuf {
-        if self.nested || self.form == Form::Directory {
+        if self.folder().is_some() {
             return self.path.join(format!("{INIT}{}", meta::ENDING));
         }
         let stem = self
@@ -97,18 +108,15 @@ impl Source {
     }
 
     pub fn file(&self) -> Option<PathBuf> {
-        match (self.form, self.nested) {
+        match (self.form, &self.init) {
             (Form::Project | Form::Directory, _) => None,
-            (Form::Json, _) | (_, false) => Some(self.path.clone()),
-            (Form::Script(script), true) => {
-                Some(self.path.join(format!("{INIT}{}", script.ending())))
-            }
-            (Form::Model, true) => Some(self.path.join(format!("{INIT}{}", model::ENDING))),
+            (_, None) => Some(self.path.clone()),
+            (_, Some(init)) => Some(self.path.join(init)),
         }
     }
 
     pub fn folder(&self) -> Option<&Path> {
-        (self.nested || self.form == Form::Directory).then_some(self.path.as_path())
+        (self.init.is_some() || self.form == Form::Directory).then_some(self.path.as_path())
     }
 }
 
@@ -153,25 +161,23 @@ mod tests {
 
     #[test]
     fn a_source_knows_where_its_files_are() {
-        let script = |nested: bool, path: &str| Source {
+        let script = |init: Option<&str>, path: &str| Source {
             form: Form::Script(Script::Server),
             path: PathBuf::from(path),
-            nested,
+            init: init.map(str::to_string),
         };
+        let alone = script(None, "src/Run.server.luau");
+        let nested = script(Some("init.server.lua"), "src/Run");
 
+        assert_eq!(alone.meta(), Path::new("src/Run.meta.json"));
+        assert_eq!(alone.file(), Some(PathBuf::from("src/Run.server.luau")));
+        assert_eq!(alone.folder(), None);
+        assert_eq!(nested.meta(), Path::new("src/Run/init.meta.json"));
         assert_eq!(
-            script(false, "src/Run.server.luau").meta(),
-            Path::new("src/Run.meta.json")
+            nested.file(),
+            Some(PathBuf::from("src/Run/init.server.lua"))
         );
-        assert_eq!(
-            script(true, "src/Run").meta(),
-            Path::new("src/Run/init.meta.json")
-        );
-        assert_eq!(
-            script(true, "src/Run").file(),
-            Some(PathBuf::from("src/Run/init.server.luau"))
-        );
-        assert_eq!(script(true, "src/Run").folder(), Some(Path::new("src/Run")));
-        assert_eq!(script(false, "src/Run.server.luau").folder(), None);
+        assert_eq!(nested.folder(), Some(Path::new("src/Run")));
+        assert_eq!(nested.form.init(), Some("init.server.luau".to_string()));
     }
 }

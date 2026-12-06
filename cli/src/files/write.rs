@@ -45,6 +45,7 @@ struct Edited {
 pub struct Written {
     pub written: Vec<PathBuf>,
     pub deleted: Vec<PathBuf>,
+    pub respelled: Vec<PathBuf>,
     pub notes: Vec<String>,
 }
 
@@ -265,11 +266,6 @@ impl Files<'_> {
             .collect();
 
         for &anchor in &outermost {
-            let before: Vec<(Id, Source)> = tree
-                .subtree(anchor)
-                .into_iter()
-                .filter_map(|id| Some((id, self.sources.get(&id)?.clone())))
-                .collect();
             let Some(placed) = self.layout(tree, &queue.renamed).standing(anchor) else {
                 written.notes.push(format!(
                     "{} has no folder to be saved in",
@@ -277,6 +273,18 @@ impl Files<'_> {
                 ));
                 continue;
             };
+            for id in self.respelled(&placed, &mut stale, &mut written) {
+                queue.touched.insert(id);
+                queue.set.entry(id).or_default().push(Edited {
+                    id,
+                    property: NAME.into(),
+                });
+            }
+            let before: Vec<(Id, Source)> = tree
+                .subtree(anchor)
+                .into_iter()
+                .filter_map(|id| Some((id, self.sources.get(&id)?.clone())))
+                .collect();
             let in_the_same_file: HashSet<Id> = placed
                 .iter()
                 .filter(|placed| self.sources.get(&placed.id) == Some(&placed.source))
@@ -487,6 +495,69 @@ impl Files<'_> {
         }
     }
 
+    fn respelled(
+        &mut self,
+        placed: &[Placed],
+        stale: &mut [Source],
+        written: &mut Written,
+    ) -> Vec<Id> {
+        let mut renamed = Vec::new();
+        for placed in placed {
+            let Some(recorded) = self.sources.get(&placed.id).cloned() else {
+                continue;
+            };
+            let is_a_file = recorded.folder().is_none() && placed.source.folder().is_none();
+            let beside = is_a_file.then(|| (recorded.meta(), placed.source.meta()));
+            if self.respell(&recorded.path, &placed.source.path, stale, written) {
+                renamed.push(placed.id);
+            }
+            if let Some((old, new)) = beside {
+                self.respell(&old, &new, stale, written);
+            }
+        }
+        renamed
+    }
+
+    fn respell(
+        &mut self,
+        old: &Path,
+        new: &Path,
+        stale: &mut [Source],
+        written: &mut Written,
+    ) -> bool {
+        if old == new || !is_one_entry(old, new) || fs::rename(old, new).is_err() {
+            return false;
+        }
+        let moved = |path: &Path| {
+            let below = path.strip_prefix(old).ok()?;
+            Some(if below.as_os_str().is_empty() {
+                new.to_path_buf()
+            } else {
+                new.join(below)
+            })
+        };
+        self.seen = std::mem::take(&mut self.seen)
+            .into_iter()
+            .map(|(path, hash)| (moved(&path).unwrap_or(path), hash))
+            .collect();
+        self.by_path = std::mem::take(&mut self.by_path)
+            .into_iter()
+            .map(|(path, id)| (moved(&path).unwrap_or(path), id))
+            .collect();
+        for source in self.sources.values_mut().chain(stale.iter_mut()) {
+            if let Some(path) = moved(&source.path) {
+                source.path = path;
+            }
+        }
+        for (path, _) in &mut self.lost {
+            if let Some(moved) = moved(path) {
+                *path = moved;
+            }
+        }
+        written.respelled.push(new.to_path_buf());
+        true
+    }
+
     fn put(
         &mut self,
         tree: &Tree,
@@ -656,7 +727,7 @@ impl Files<'_> {
             }
             Form::Model => {
                 let file = source.file().ok_or("a model without a file")?;
-                let held = if source.nested {
+                let held = if source.init.is_some() {
                     vec![placed.id]
                 } else {
                     tree.subtree(placed.id)
@@ -672,7 +743,7 @@ impl Files<'_> {
                     .collect();
                 dropped.sort();
                 dropped.dedup();
-                let meta = source.nested.then(|| {
+                let meta = source.init.is_some().then(|| {
                     let meta = meta::written(
                         &meta::Kept {
                             class,
@@ -736,11 +807,11 @@ impl Files<'_> {
                 let referent = tree
                     .referent(placed.id)
                     .ok_or("an instance left the tree")?;
-                let bytes = if !is_linked && !source.nested {
+                let bytes = if !is_linked && source.init.is_none() {
                     model::written(tree.dom(), referent)?
                 } else {
                     let mut copy = WeakDom::new(InstanceBuilder::new(FOLDER));
-                    let root = if source.nested {
+                    let root = if source.init.is_some() {
                         let holder = copy.root_ref();
                         copy.insert(
                             holder,
@@ -852,6 +923,13 @@ fn in_place(tree: &Tree, model: Id, file: &Path, edits: &[Edited]) -> Result<Vec
         })
         .collect::<Result<_, String>>()?;
     patch::patched(&original, &edits)
+}
+
+fn is_one_entry(spelled: &Path, respelled: &Path) -> bool {
+    matches!(
+        (fs::canonicalize(spelled), fs::canonicalize(respelled)),
+        (Ok(spelled), Ok(respelled)) if spelled == respelled
+    )
 }
 
 fn owned(source: &Source) -> Vec<PathBuf> {
@@ -1123,6 +1201,97 @@ mod tests {
                 "src/Sums_.luau",
                 "src/Sums_.meta.json"
             ]
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+    }
+
+    #[test]
+    fn a_rename_that_only_changes_case_renames_the_files() {
+        let folder = fixture();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        renamed(&mut synced, &format!("{SHARED}.Maths"), "maths");
+        renamed(&mut synced, &format!("{SHARED}.Things"), "things");
+        renamed(&mut synced, &format!("{SHARED}.Car"), "car");
+
+        assert_eq!(
+            on_disk(&folder),
+            ["src/car.rbxm", "src/maths.luau", "src/things/Deep.luau"]
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+        let read_as_changes = synced.touch(
+            &folder,
+            &[
+                "src/Maths.luau",
+                "src/maths.luau",
+                "src/Things",
+                "src/things",
+                "src/Car.rbxm",
+                "src/car.rbxm",
+            ],
+        );
+        assert!(read_as_changes.is_empty());
+    }
+
+    #[test]
+    fn a_rename_that_only_changes_case_reaches_a_name_the_file_name_cannot_hold() {
+        let folder = fixture();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        renamed(&mut synced, &format!("{SHARED}.Maths"), "Sums?");
+        renamed(&mut synced, &format!("{SHARED}.Car"), "Car?");
+
+        renamed(&mut synced, &format!("{SHARED}.Sums?"), "sums?");
+        renamed(&mut synced, &format!("{SHARED}.Car?"), "car?");
+
+        assert_eq!(
+            on_disk(&folder),
+            [
+                "src/Things/Deep.luau",
+                "src/car_.rbxm",
+                "src/sums_.luau",
+                "src/sums_.meta.json"
+            ]
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+    }
+
+    #[test]
+    fn a_folder_read_from_init_lua_is_written_as_init_luau() {
+        let folder = laid_out(&[
+            ("src/init.lua", b"return 1\n"),
+            ("src/Lib/init.lua", b"return 2\n"),
+            ("src/Lib/Child.luau", b"return 3\n"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let shared = named(&synced.core.tree, SHARED);
+        let lib = named(&synced.core.tree, &format!("{SHARED}.Lib"));
+        assert_eq!(
+            within(&project, &synced.files.paths(shared)),
+            ["src/init.lua"]
+        );
+        assert_eq!(
+            within(&project, &synced.files.paths(lib)),
+            ["src/Lib/init.lua"]
+        );
+
+        for id in [shared, lib] {
+            from_studio(
+                &mut synced,
+                set(id, "Source", Variant::String("return 4\n".to_string())),
+                Fragment::empty(),
+            );
+        }
+
+        assert_eq!(
+            on_disk(&folder),
+            ["src/Lib/Child.luau", "src/Lib/init.luau", "src/init.luau"]
+        );
+        assert_eq!(
+            within(&project, &synced.files.paths(lib)),
+            ["src/Lib/init.luau"]
         );
         assert_the_files_read_back_as_the_tree(&synced, &project);
     }

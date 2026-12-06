@@ -202,7 +202,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
            class = node.class_name ?? inferred(name, parent_class)
                    ?? error "`<name>` needs a `$className` or a `$path`"
            described = Described::of(new instance <class> named <name>,
-                                     Source { form: Project, path: project.file, nested: false })
+                                     Source { form: Project, path: project.file, init: None })
            if node.ignore_unknown != Some(false): described.open += root
        for (property, written) in node.properties:
            property = reflection::canonical_name(described.class, property)
@@ -240,11 +240,11 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
        match named.kind:
            Meta   -> return None                         # read with its instance, by with_meta
            Script -> described = Described::of(script::read(kind, stem, bytes, emit_legacy_scripts),
-                                               Source { Script(kind), path, nested: false })
+                                               Source { Script(kind), path, init: None })
                      described.seen += (path, hash(bytes))
                      return with_meta(described, <stem>.meta.json beside path, may_set_class: false)
            Model  -> model = model::read(bytes, stem)    # error "<path>: <why>"
-                     described = Described::of(model.root, Source { Model, path, nested: false })
+                     described = Described::of(model.root, Source { Model, path, init: None })
                      described.unknown = model.unknown
                      described.lost    = model.lost, each paired with path
                      described.seen   += (path, hash(bytes))
@@ -265,13 +265,13 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
        if 2 or more: error "<path>: holds more than one init file; <second> is the second"
        match the one init:
            Script file -> described = script::read(kind, folder name, bytes, ...)
-                          source = Source { Script(kind), path: folder, nested: true }
+                          source = Source { Script(kind), path: folder, init: the init file's name }
                           seen += (init file, hash)
            Model file  -> described = model::read(bytes, folder name)   # error "<init file>: <why>"
-                          source = Source { Model, path: folder, nested: true }
+                          source = Source { Model, path: folder, init: the init file's name }
                           unknown, lost (paired with the init file), seen += (init file, hash)
            none        -> described = Folder named <folder name>
-                          source = Source { Directory, path: folder, nested: false }
+                          source = Source { Directory, path: folder, init: None }
        described = with_meta(described, path/init.meta.json, may_set_class: no init file)
        children = entries.par_iter().map(entry)          # in parallel, results kept in sorted order
        for child in children:                            # the first Err in sorted order is returned
@@ -601,7 +601,7 @@ Every failure ends the stage with one `Err(String)`; nothing is partly read.
 | `lost` | `(file, Lost)` from model files. |
 | `seen` | `(path, hash)` of every file read. |
 
-`Source` (`cli/src/files/forms.rs`): `form` (`Project`, `Directory`, `Script(kind)`, `Model`), `path` (the file, or the folder when [nested](#nested) or a directory, or the project file), `nested` (the instance is a folder with an init file). `Source::file()` gives the file holding the instance itself (none for `Project` and `Directory`), `Source::folder()` the folder holding its children (when nested or a directory).
+`Source` (`cli/src/files/forms.rs`): `form` (`Project`, `Directory`, `Script(kind)`, `Model`), `path` (the file, or the folder when [nested](#nested) or a directory, or the project file), `init` (the init file's name as read, when the instance is a folder with an init file). `Source::file()` gives the file holding the instance itself (none for `Project` and `Directory`; `path/init` when nested), `Source::folder()` the folder holding its children (when nested or a directory).
 
 `Change` (`cli/src/files.rs`): `base` (the [base](#base) revision the change was read against; 0 here), `patch`, `fragment`, `arriving` (`sources: [(referent, Source)]`, `links: [Link]`).
 
@@ -1049,9 +1049,11 @@ write(tree, revision):
     anchors = [id in queue.whole if tree.holds(id)], sorted by id
     outermost = [a in anchors if no other anchor contains a]
     for anchor in outermost:
-        before = [(id, sources[id]) for id in tree.subtree(anchor) if it has a source]
         placed = layout(tree, queue.renamed).standing(anchor)
                  or note "<path> has no folder to be saved in"; continue
+        for id in respelled(placed, stale):                    # see "A new name that is the old one respelled"
+            queue.touched += id; queue.set[id] += Edited { id, "Name" }
+        before = [(id, sources[id]) for id in tree.subtree(anchor) if it has a source]
         same = { p.id for p in placed if sources[p.id] == p.source }
         for (id, source) in before: forget(id); stale += source
         for p in placed: claim(p.source); record(p.id, p.source, revision)
@@ -1085,6 +1087,36 @@ write(tree, revision):
 - `record(id, source, revision)` stores the source, its `by_path` entry and `in_step_at[id] = revision`.
 - `queue.edits_alone(id, same)` is `Some(queue.set[id] or [])` when the instance keeps its file and is not reshaped, else `None`. `Some` allows the in-place patch.
 - A file that moved (renamed, re-formed, re-parented) is written at its new path, and its old path, now stale and not wanted, is deleted after all writes.
+
+##### A new name that is the old one respelled
+
+On a filesystem that ignores case, `Maths.luau` and `maths.luau` are one file. Writing the new path and deleting the old one would delete it, so `respelled` runs first and renames on disk instead.
+
+<details>
+<summary><code>respelled(placed, stale):                                  # layout order: a folder before what it holds</code></summary>
+
+```text
+respelled(placed, stale):                                  # layout order: a folder before what it holds
+    renamed = []
+    for p in placed with a recorded source r = sources[p.id]:
+        if respell(r.path, p.source.path): renamed += p.id
+        if neither r nor p.source has a folder: respell(r.meta(), p.source.meta())
+    return renamed
+
+respell(old, new):
+    if old == new: return false
+    if fs::canonicalize(old) != fs::canonicalize(new), or either fails: return false   # is_one_entry
+    if fs::rename(old, new) fails: return false
+    in seen, by_path, sources, lost and stale: replace the prefix `old` with `new` in every path at or under it
+    written.respelled += new
+    return true
+```
+
+</details>
+
+- `fs::canonicalize` gives a path as the folders on the way store it, so two spellings are one entry exactly when both resolve to the same result. On a filesystem that tells case apart the new spelling does not exist, the check fails, and the rename goes the ordinary way.
+- Renaming a folder carries everything in it, and the records of everything below follow by prefix. By the time the loop reaches those instances their recorded sources equal their placed ones, so they count as being in the same file and are not written.
+- The renamed instance itself is marked [touched](#touched) with a `Name` edit, so `put` still runs for it. That refreshes a name kept outside the file name: the `name` in a [meta file](#meta-file), or the name stored in a model file, which goes through the [in-place patch](#in-place-patch) when the model holds [unknown properties](#unknown-properties).
 
 ##### `put`
 
@@ -1140,7 +1172,9 @@ A form flips when the rule's input changes, and the flip always comes through a 
 2. A non-folder instance gains its first script anywhere below or loses its last: `Name.rbxm` ↔ `Name/init.rbxm` with the children laid out beside it.
 3. A script's `RunContext` changes: its ending changes (`.server.luau` ↔ `.client.luau` and so on).
 
-The stem is kept through every flip. An instance recorded as `Directory` stays a directory whatever its class, unless the `models` rule names it. A pinned instance keeps its recorded source exactly, whatever its shape: `Layout::kept` never re-forms it.
+The stem is kept through every flip. An instance recorded as `Directory` stays a directory whatever its class, unless the `models` rule names it. A pinned instance keeps its recorded form and path, whatever its shape: `Layout::kept` never re-forms it.
+
+A source read from disk can name a `.lua` file: a script `Name.lua`, or an init file `init.lua`. `own` only gives `.luau` names, and `as_written` does the same for the init file of a pinned source. The placed source then differs from the recorded one, so the script is written at the `.luau` path and the `.lua` file leaves with the stale sweep. A `.lua` file the project file names directly with `$path` is the exception: its path is pinned.
 
 `Layout::is_one_model(id)` joins the names of the instance and its ancestors below the root with `/` (`ServerStorage/Cutscenes/Intro/FX`) and asks `Project::is_one_model`, which matches that path against the globs of `syncbackRules.models`. `*` matches within one name and `**` across any number of them. A match gives a model file that is not [nested](#nested), so the whole subtree is written into it, scripts included, and a script added below it later does not turn it into a folder. The rule exists for subtrees deep enough that a folder per instance makes paths too long for Windows.
 
@@ -1767,7 +1801,7 @@ Each path is made relative to the project folder (`strip_prefix(project.folder)`
 | --- | --- | --- |
 | `Script(kind)`, not [nested](#nested) | the script file | `<stem>.meta.json` beside it |
 | `Model`, not nested | the `.rbxm` file | (never read, so never listed) |
-| `Script(kind)`, nested | `<folder>/init<kind's ending>` | `<folder>/init.meta.json` |
+| `Script(kind)`, nested | `<folder>/<init>`, the init file as it was read (`init.lua` for a folder that has one) | `<folder>/init.meta.json` |
 | `Model`, nested | `<folder>/init.rbxm` | `<folder>/init.meta.json` |
 | `Directory` | none | `<folder>/init.meta.json` |
 
@@ -1803,7 +1837,6 @@ A batch closes after 30 ms without a new path, or once 250 ms have passed since 
 #### `tether sourcemap`: edge cases
 
 - A change that only sets properties (an edited script, a changed meta file) does not make the sourcemap stale, because `forward` looks only at added, removed, moved and renamed instances. A meta file created beside an existing script, or deleted, changes what `Files::paths` lists for that script, but unless it also renames the script the sourcemap is not rewritten until some other change makes it stale.
-- A nested script read from a `.lua` init file (`init.lua`, `init.server.lua`, …) is listed as the `.luau` name, because `Source::file()` builds the name from `Script::ending()`, which only gives `.luau` endings. That file does not exist.
 - A path outside the project folder keeps its root component, and joining the components with `/` doubles the leading separator on Unix (`/work/shared/x.luau` becomes `//work/shared/x.luau`).
 - When `$path` names a single file, only that file is watched, so a meta file beside it is not.
 
@@ -2259,7 +2292,7 @@ write_what_is_due():
     if due is none or due > now: return
     written = files.write(core.tree, core.journal.revision())
     for note in written.notes: say("warn", note)
-    if written.written or written.deleted is not empty: sourcemap.is_stale = true
+    if written.written, written.deleted or written.respelled is not empty: sourcemap.is_stale = true
 ```
 
 What `Files::write` does is [Writing files](#writing-files).
@@ -2881,6 +2914,7 @@ While `tether serve` runs, a file saved under the project is reread, turned into
    changed(paths, tree, revision):
        entries = []
        for path in paths:
+           path = as_spelled_on_disk(path)
            now = hash of the file's bytes, or None when it cannot be read (gone, a directory)
            was = seen[path]
            if path is a file and now == was: skip              # contents unchanged
@@ -2897,6 +2931,8 @@ While `tether serve` runs, a file saved under the project is reread, turned into
    ```
 
    </details>
+
+   `as_spelled_on_disk(path)` exists for filesystems that ignore case. After a file is renamed from `Maths.luau` to `maths.luau`, the watcher reports both spellings, and both still open the file. A reported path that is neither in `seen` nor in `by_path` is passed through `fs::canonicalize`, which gives the name as the folder stores it; when that name is one tether knows, it is used in place of the reported one. Without this the old spelling would read as a new file beside the renamed one.
 
    [Seen](#seen) holds the hash of each file as tether last read or wrote it. Because the writer stores the hash of every file it writes ([Writing files](#writing-files)), tether's own writes arrive here with `now == was` and are dropped, so they do not [echo](#echo) back as file changes.
 
@@ -3558,7 +3594,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
         if next_write() is None or later than now: return
         written = files.write(tree, journal.revision())
         for note in written.notes: say("warn", note)
-        if written.written or written.deleted: sourcemap is stale
+        if written.written or written.deleted or written.respelled: sourcemap is stale
     ```
 
     A write therefore happens once Studio has been quiet for one second, and at most five seconds after the first change since the last write, however long a drag goes on. It writes the tree as it is then, not the intermediate edits. `write` takes the whole queue, so `next_write()` is `None` again afterwards.
@@ -3744,7 +3780,7 @@ One of the things kept in step with the [tree](#tree): the [files view](#files-v
 
 #### source
 
-`forms::Source { form, path, nested }`: where one instance lives on disk. Only an instance with files of its own has one; the instances inside a model file do not, and are reached through the nearest ancestor that has one.
+`forms::Source { form, path, init }`: where one instance lives on disk. Only an instance with files of its own has one; the instances inside a model file do not, and are reached through the nearest ancestor that has one.
 
 #### form
 
@@ -3752,7 +3788,7 @@ How an instance is stored (`forms::Form`): `Project` (declared in the project fi
 
 #### nested
 
-`Source.nested`: the instance is a folder holding an [init file](#init-file), and the source's `path` is the folder, not the file.
+A source whose `init` is set: the instance is a folder holding an [init file](#init-file). The source's `path` is the folder, and `init` is that file's name. A source read from disk names the file found there (`init.lua` stays `init.lua`); a source the [layout](#layout) produces names it `init` plus the form's own ending (`Form::init`), which for a script is always a `.luau` one.
 
 #### kind
 

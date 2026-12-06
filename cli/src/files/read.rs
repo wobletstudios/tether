@@ -80,7 +80,7 @@ impl Reader<'_> {
                 Source {
                     form: Form::Json,
                     path: path.to_path_buf(),
-                    nested: false,
+                    init: None,
                 },
             ),
             Kind::Script(script) => {
@@ -96,7 +96,7 @@ impl Reader<'_> {
                     Source {
                         form: Form::Script(script),
                         path: path.to_path_buf(),
-                        nested: false,
+                        init: None,
                     },
                 )
             }
@@ -108,7 +108,7 @@ impl Reader<'_> {
                     Source {
                         form: Form::Model,
                         path: path.to_path_buf(),
-                        nested: false,
+                        init: None,
                     },
                 );
                 described.unknown = model.unknown;
@@ -174,7 +174,7 @@ impl Reader<'_> {
         let source = |form: Form| Source {
             form,
             path: path.to_path_buf(),
-            nested: form != Form::Directory,
+            init: init.map(|(file, _)| file_name(file)),
         };
         let mut described = match init {
             Some((file, Kind::Script(script))) => {
@@ -298,7 +298,7 @@ impl Reader<'_> {
                     Source {
                         form: Form::Project,
                         path: self.project.file.clone(),
-                        nested: false,
+                        init: None,
                     },
                 );
                 if node.ignore_unknown != Some(false) {
@@ -622,7 +622,7 @@ pub mod tests {
         let nested = described
             .sources
             .iter()
-            .filter(|(_, source)| source.nested)
+            .filter(|(_, source)| source.init.is_some())
             .count();
         assert_eq!(nested, 2);
         assert_eq!(described.open.len(), 4);
@@ -667,7 +667,7 @@ pub mod tests {
             .filter(|source| source.form == Form::Model)
             .collect();
         assert_eq!(models.len(), 1);
-        assert!(!models[0].nested);
+        assert!(models[0].init.is_none());
     }
 
     #[test]

@@ -24,6 +24,13 @@ pub struct Layout<'a> {
     pub project: &'a Project,
 }
 
+fn as_written(recorded: &Source) -> Source {
+    Source {
+        init: recorded.init.as_ref().and(recorded.form.init()),
+        ..recorded.clone()
+    }
+}
+
 pub fn stem_of(source: &Source) -> String {
     let name = file_name(&source.path);
     if source.folder().is_some() {
@@ -52,7 +59,7 @@ impl Layout<'_> {
     pub fn alone(&self, id: Id) -> Option<Source> {
         let recorded = self.recorded.get(&id)?;
         if self.is_pinned(id) || recorded.form == Form::Directory {
-            return Some(recorded.clone());
+            return Some(as_written(recorded));
         }
         let folder = recorded.path.parent()?;
         let own = self.own(id, folder, &stem_of(recorded));
@@ -60,12 +67,12 @@ impl Layout<'_> {
         Some(if children_stay_where_they_are {
             own
         } else {
-            recorded.clone()
+            as_written(recorded)
         })
     }
 
     fn kept(&self, id: Id) -> Vec<Placed> {
-        let Some(source) = self.recorded.get(&id).cloned() else {
+        let Some(source) = self.recorded.get(&id).map(as_written) else {
             return Vec::new();
         };
         let mut placed = Vec::new();
@@ -123,7 +130,7 @@ impl Layout<'_> {
             return Source {
                 form: Form::Directory,
                 path: folder.join(stem),
-                nested: false,
+                init: None,
             };
         };
         let class = instance.class.as_str();
@@ -139,37 +146,37 @@ impl Layout<'_> {
             Some(Script::Module) if recorded == Some(Form::Json) => Source {
                 form: Form::Json,
                 path: folder.join(format!("{stem}{}", json_module::ENDING)),
-                nested: false,
+                init: None,
             },
             _ if self.is_one_model(id) => Source {
                 form: Form::Model,
                 path: folder.join(format!("{stem}{}", model::ENDING)),
-                nested: false,
+                init: None,
             },
             Some(script) if has_children => Source {
                 form: Form::Script(script),
                 path: folder.join(stem),
-                nested: true,
+                init: Form::Script(script).init(),
             },
             Some(script) => Source {
                 form: Form::Script(script),
                 path: folder.join(format!("{stem}{}", script.ending())),
-                nested: false,
+                init: None,
             },
             None if class == FOLDER || stays_a_directory => Source {
                 form: Form::Directory,
                 path: folder.join(stem),
-                nested: false,
+                init: None,
             },
             None if self.holds_a_script(id) => Source {
                 form: Form::Model,
                 path: folder.join(stem),
-                nested: true,
+                init: Form::Model.init(),
             },
             None => Source {
                 form: Form::Model,
                 path: folder.join(format!("{stem}{}", model::ENDING)),
-                nested: false,
+                init: None,
             },
         }
     }
@@ -251,7 +258,7 @@ mod tests {
             Source {
                 form: Form::Directory,
                 path: PathBuf::from("/p/src"),
-                nested: false,
+                init: None,
             },
         )]);
         let layout = Layout {
@@ -275,7 +282,7 @@ mod tests {
                         .to_string_lossy()
                         .into_owned(),
                     placed.source.form,
-                    placed.source.nested,
+                    placed.source.init.is_some(),
                 )
             })
             .collect()

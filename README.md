@@ -105,6 +105,7 @@ Consequences worth knowing:
 - Adding the first script under a model in Studio turns `Name.rbxm` into a `Name/` directory, and removing the last one turns it back. Every script is therefore a text file, except under a model file the project names with `$path` or with `syncbackRules.models`: that stays one file, scripts included.
 - `syncbackRules.models` in the project file lists instances to keep as one model file each, as globs over instance paths from the root: `"models": ["ServerStorage/Cutscenes/*/FX"]`. `*` stays within one instance name and `**` crosses any number. Its use is a deep subtree whose folders would make paths too long for Windows. The cost is that scripts inside the model file cannot be searched, diffed or formatted, so keep the globs narrow. A subtree already on disk changes form the next time tether lays it out, not when the rule is edited.
 - Properties of scripts and folders live in `Name.meta.json` / `init.meta.json` (`properties`, `attributes`, `className`, `name`, `ignoreUnknownInstances`). A value equal to the class default is left out.
+- A script read from a `.lua` file is written back as `.luau`, and the `.lua` file is removed. That includes `init.lua`. A `.lua` file the project file names directly with `$path` keeps its name.
 - A file keeps its name until its instance is renamed. Names a filesystem refuses (`a/b`, `CON`, `init`, a trailing dot) are written with `_` and the real name goes in the meta file's `name`. Siblings that share a name, or whose names differ only by case, get `~2`, `~3`, and are read back in that order.
 - A reference that crosses files (a `PrimaryPart` or a weld's `Part0` pointing into a sibling file) is stored as Rojo's `Rojo_Id` and `Rojo_Target_<Property>` attributes and turned back into a reference on reading. When copies share an id, each reference goes to the instance nearest it that carries the id. The attributes never appear in Studio.
 - Project file settings read: `name`, `tree`, `emitLegacyScripts`, `globIgnorePaths`, `syncbackRules.models`, and in the tree `$className`, `$path`, `$properties`, `$attributes`, `$ignoreUnknownInstances`. Rojo's serve settings and its other syncback rules are accepted with a warning and ignored.
@@ -153,13 +154,7 @@ src/Car.rbxm was rewritten without Part.Transparency, which this tether cannot r
 
 ## Known problems
 
-Found by reading the code closely; the first three were reproduced in tests. None is fixed yet.
-
-- **A rename in Studio that only changes case deletes the file** on a case-insensitive filesystem (macOS and Windows by default): `Maths` to `maths` removes `Maths.luau` and writes nothing in its place.
-- **A folder whose init file ends in `.lua`** gets an `init.luau` written beside it on the first edit from Studio, after which the folder no longer reads. The sourcemap also lists `init.luau` for such folders. Projects that use `.luau` throughout are not affected.
-- **A rename in Studio to a name with the same file name** (`a/b` to `a?b`, both stored as `a_b`) is not written.
-- **A Studio-wins first sync forgets `ignoreUnknownInstances`** on instances below a service. Instances Studio adds under them start being saved, and the setting is dropped from a meta file the next time tether rewrites it.
-- **Attributes of types that do not travel as JSON** (sequences, fonts, enum items) are removed in Studio when that instance's attributes are sent to it.
+`notes/open-problems.md` lists the problems found in the code that are not fixed yet, the ones that can lose data first.
 
 ## How it works
 
