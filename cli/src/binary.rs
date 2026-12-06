@@ -3,7 +3,7 @@ pub mod chunks;
 use crate::reflection;
 use rbx_binary::{CompressionType, Deserializer, Serializer};
 use rbx_dom_weak::WeakDom;
-use rbx_dom_weak::types::Ref;
+use rbx_dom_weak::types::{Ref, Variant};
 use rbx_reflection::{PropertyKind, ReflectionDatabase};
 use std::sync::Mutex;
 
@@ -59,6 +59,8 @@ struct Remembered {
     database: Option<&'static ReflectionDatabase<'static>>,
 }
 
+const ATTRIBUTES: &str = "Attributes";
+
 pub fn read(bytes: &[u8]) -> Result<Read, String> {
     let file = chunks::parse(bytes)?;
     let mut lost = of_unknown_types(&file)?;
@@ -72,7 +74,8 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
             .reflection_database(database)
             .deserialize(current.as_slice());
         let refusal = match attempt {
-            Ok(dom) => {
+            Ok(mut dom) => {
+                read_attribute_text_as_text(&mut dom);
                 return Ok(Read { dom, lost });
             }
             Err(error) => error.to_string(),
@@ -94,6 +97,37 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         }
     }
     Err("the file kept being refused, one property after another".to_string())
+}
+
+fn read_attribute_text_as_text(dom: &mut WeakDom) {
+    let referents: Vec<Ref> = dom
+        .descendants()
+        .map(|instance| instance.referent())
+        .collect();
+    for referent in referents {
+        let Some(Variant::Attributes(attributes)) = dom
+            .get_by_ref_mut(referent)
+            .and_then(|instance| instance.properties.get_mut(&ATTRIBUTES.into()))
+        else {
+            continue;
+        };
+        let holds_bytes = attributes
+            .iter()
+            .any(|(_, value)| matches!(value, Variant::BinaryString(_)));
+        if !holds_bytes {
+            continue;
+        }
+        *attributes = std::mem::take(attributes)
+            .into_iter()
+            .map(|(name, value)| match value {
+                Variant::BinaryString(bytes) => match String::from_utf8(bytes.into()) {
+                    Ok(text) => (name, Variant::String(text)),
+                    Err(not_text) => (name, Variant::BinaryString(not_text.into_bytes().into())),
+                },
+                other => (name, other),
+            })
+            .collect();
+    }
 }
 
 pub fn write(dom: &WeakDom, roots: &[Ref], packing: Packing) -> Result<Vec<u8>, String> {
@@ -321,6 +355,34 @@ pub mod tests {
         assert_eq!(
             first_part(&read).properties.get(&"Anchored".into()),
             Some(&Variant::Bool(true))
+        );
+    }
+
+    #[test]
+    fn text_in_an_attribute_reads_back_as_text() {
+        let dom = WeakDom::new(
+            InstanceBuilder::new("Folder").with_property(
+                ATTRIBUTES,
+                rbx_dom_weak::types::Attributes::new()
+                    .with("Word", Variant::String("yes".to_string()))
+                    .with("Bytes", Variant::BinaryString(vec![0xff, 0xfe].into())),
+            ),
+        );
+
+        let read = read(&written(&dom)).unwrap();
+
+        let folder = read.dom.get_by_ref(read.dom.root().children()[0]).unwrap();
+        let Some(Variant::Attributes(attributes)) = folder.properties.get(&ATTRIBUTES.into())
+        else {
+            panic!("no attributes");
+        };
+        assert_eq!(
+            attributes.get("Word"),
+            Some(&Variant::String("yes".to_string()))
+        );
+        assert_eq!(
+            attributes.get("Bytes"),
+            Some(&Variant::BinaryString(vec![0xff, 0xfe].into()))
         );
     }
 
