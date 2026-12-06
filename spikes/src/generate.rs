@@ -1,10 +1,14 @@
 use rbx_binary::{CompressionType, Serializer};
-use rbx_dom_weak::types::{Attributes, CFrame, ContentId, Matrix3, Ref, Tags, Vector3};
+use rbx_dom_weak::types::{
+    Attributes, CFrame, Color3, ContentId, Enum, Matrix3, Ref, Tags, Vector3,
+};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 use std::fs;
 use std::path::Path;
 
 const NEVER_A_PROPERTY: &str = "TetherGone";
+
+const NEON: u32 = 288;
 
 const ANCHORED: &[u8] = b"\x08\x00\x00\x00Anchored";
 const ANCHORED_STAND_IN: &[u8] = b"\x08\x00\x00\x00Anchorxd";
@@ -21,6 +25,7 @@ pub struct Extras {
     pub stale: bool,
     pub retyped: bool,
     pub mesh: bool,
+    pub rich: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -61,6 +66,7 @@ pub fn parse_recipe(words: &[String]) -> Result<Recipe, String> {
             "stale" => recipe.extras.stale = true,
             "retyped" => recipe.extras.retyped = true,
             "mesh" => recipe.extras.mesh = true,
+            "rich" => recipe.extras.rich = true,
             word => match word.strip_prefix("compression=") {
                 Some(name) => recipe.compression = parse_compression(name)?,
                 None => recipe.mixes.push(parse_mix(word)?),
@@ -109,7 +115,7 @@ pub fn place(recipe: &Recipe) -> Result<Vec<u8>, String> {
     write(&dom, dom.root().children(), recipe)
 }
 
-fn generated(recipe: &Recipe) -> InstanceBuilder {
+pub fn generated(recipe: &Recipe) -> InstanceBuilder {
     let mut folder = InstanceBuilder::new("Folder").with_name("Generated");
     for mix in &recipe.mixes {
         for index in 1..=mix.count {
@@ -142,15 +148,24 @@ fn instance(class: &str, index: usize, extras: Extras) -> InstanceBuilder {
             } else {
                 builder.with_property("Anchored", true)
             };
-            anchored
-                .with_property("Size", Vector3::new(4.0, 1.0, 2.0))
-                .with_property(
-                    "CFrame",
-                    CFrame::new(
-                        Vector3::new(index as f32 * 4.0, 0.5, 0.0),
-                        Matrix3::identity(),
-                    ),
-                )
+            let position = Vector3::new(index as f32 * 4.0, 0.5, 0.0);
+            let sized = anchored.with_property("Size", Vector3::new(4.0, 1.0, 2.0));
+            if extras.rich {
+                let (sin, cos) = (index as f32 * 0.37).sin_cos();
+                let turned = Matrix3::new(
+                    Vector3::new(cos, 0.0, sin),
+                    Vector3::new(0.0, 1.0, 0.0),
+                    Vector3::new(-sin, 0.0, cos),
+                );
+                sized
+                    .with_property("CFrame", CFrame::new(position, turned))
+                    .with_property("Color", Color3::new(0.2, 0.4, 0.6))
+                    .with_property("Material", Enum::from_u32(NEON))
+                    .with_property("Transparency", 0.3_f32)
+                    .with_property("Reflectance", 0.1_f32)
+            } else {
+                sized.with_property("CFrame", CFrame::new(position, Matrix3::identity()))
+            }
         }
         _ => builder,
     }
