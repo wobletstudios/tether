@@ -26,6 +26,8 @@ fn main() -> ExitCode {
             println!("tether {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        Ok(Command::Serve(serve)) => commands::serve::serve(&serve),
+        Ok(Command::KeepSourcemap(watched)) => commands::serve::keep_a_sourcemap(&watched),
         Ok(Command::Plugin(action)) => commands::plugin(&action),
         Ok(Command::Build(build)) => commands::build(&build),
         Ok(Command::Sourcemap(sourcemap)) => commands::sourcemap(&sourcemap),

@@ -1,26 +1,42 @@
+use crate::commands::serve::{Serve, Watched};
 use crate::commands::{Build, Plugin, Sourcemap};
+use crate::core::Authority;
 use crate::project::DEFAULT_FILE;
+use crate::server::client::Mode;
 use std::path::PathBuf;
 
 pub const HELP: &str = "\
 tether keeps a Roblox project's files and a Studio place in step.
 
 Usage:
+  tether serve     [--project FILE] [--mode MODE] [--auth SIDE] [--open]
+                   [--sourcemap FILE] [--yes]
   tether build     [--project FILE] --output FILE [--strict]
-  tether sourcemap [--project FILE] [--output FILE]
+  tether sourcemap [--project FILE] [--output FILE] [--watch]
   tether plugin    install | uninstall
   tether help
 
 Options:
   --project FILE    The project file, or a folder holding default.project.json.
                     Defaults to default.project.json in the current folder.
+  --mode MODE       two-way (default), files (files to Studio only) or
+                    studio (Studio to files only).
+  --auth SIDE       Which side wins when both changed the same thing, and wins
+                    the first sync: studio (default) or files.
+  --open            `serve` builds the place and opens it in Studio.
+  --sourcemap FILE  `serve` keeps a sourcemap at FILE up to date.
+  --yes             `serve` does not ask before a first sync deletes files or
+                    overwrites model files.
   --output FILE     Where to write. `sourcemap` prints when it is left out.
+  --watch           `sourcemap` keeps --output up to date until stopped.
   --strict          `build` fails when a model file was not fully read.
 ";
 
 pub enum Command {
+    Serve(Serve),
     Build(Build),
     Sourcemap(Sourcemap),
+    KeepSourcemap(Watched),
     Plugin(Plugin),
     Help,
     Version,
@@ -30,7 +46,13 @@ pub enum Command {
 struct Given {
     project: Option<PathBuf>,
     output: Option<PathBuf>,
+    sourcemap: Option<PathBuf>,
+    mode: Option<String>,
+    authority: Option<String>,
     strict: bool,
+    open: bool,
+    yes: bool,
+    watch: bool,
 }
 
 pub fn parse(arguments: &[String]) -> Result<Command, String> {
@@ -47,8 +69,16 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
                 _ => Err("`tether plugin` takes `install` or `uninstall`".to_string()),
             };
         }
+        "serve" => &[
+            "--project",
+            "--mode",
+            "--auth",
+            "--open",
+            "--sourcemap",
+            "--yes",
+        ],
         "build" => &["--project", "--output", "--strict"],
-        "sourcemap" => &["--project", "--output"],
+        "sourcemap" => &["--project", "--output", "--watch"],
         other => return Err(format!("`{other}` is not a tether command")),
     };
 
@@ -66,17 +96,54 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
         match option.as_str() {
             "--project" => given.project = Some(value()?.into()),
             "--output" => given.output = Some(value()?.into()),
+            "--sourcemap" => given.sourcemap = Some(value()?.into()),
+            "--mode" => given.mode = Some(value()?),
+            "--auth" => given.authority = Some(value()?),
             "--strict" => given.strict = true,
+            "--open" => given.open = true,
+            "--yes" => given.yes = true,
+            "--watch" => given.watch = true,
             _ => {}
         }
     }
 
     let project = given.project.unwrap_or_else(|| DEFAULT_FILE.into());
     Ok(match command.as_str() {
+        "serve" => Command::Serve(Serve {
+            project,
+            mode: match given.mode.as_deref() {
+                None | Some("two-way") => Mode::TwoWay,
+                Some("files") => Mode::Files,
+                Some("studio") => Mode::Studio,
+                Some(other) => {
+                    return Err(format!(
+                        "`--mode {other}` is not a mode; use two-way, files or studio"
+                    ));
+                }
+            },
+            authority: match given.authority.as_deref() {
+                None | Some("studio") => Authority::Studio,
+                Some("files") => Authority::Files,
+                Some(other) => {
+                    return Err(format!(
+                        "`--auth {other}` is not a side; use studio or files"
+                    ));
+                }
+            },
+            open: given.open,
+            sourcemap: given.sourcemap,
+            yes: given.yes,
+        }),
         "build" => Command::Build(Build {
             project,
             output: given.output.ok_or("`tether build` needs --output FILE")?,
             strict: given.strict,
+        }),
+        _ if given.watch => Command::KeepSourcemap(Watched {
+            project,
+            output: given
+                .output
+                .ok_or("`tether sourcemap --watch` needs --output FILE")?,
         }),
         _ => Command::Sourcemap(Sourcemap {
             project,
@@ -140,6 +207,38 @@ mod tests {
     }
 
     #[test]
+    fn serve_syncs_both_ways_and_lets_studio_win_unless_told_otherwise() {
+        let Ok(Command::Serve(plain)) = parsed(&["serve"]) else {
+            panic!("not a serve");
+        };
+        let Ok(Command::Serve(told)) = parsed(&[
+            "serve",
+            "--mode",
+            "files",
+            "--auth",
+            "files",
+            "--open",
+            "--yes",
+            "--sourcemap",
+            "map.json",
+        ]) else {
+            panic!("not a serve");
+        };
+
+        assert_eq!(plain.mode, Mode::TwoWay);
+        assert_eq!(plain.authority, Authority::Studio);
+        assert!(!plain.open && !plain.yes && plain.sourcemap.is_none());
+        assert_eq!(told.mode, Mode::Files);
+        assert_eq!(told.authority, Authority::Files);
+        assert!(told.open && told.yes);
+        assert_eq!(told.sourcemap, Some(PathBuf::from("map.json")));
+        assert_eq!(
+            parsed(&["serve", "--mode", "both"]).err().unwrap(),
+            "`--mode both` is not a mode; use two-way, files or studio"
+        );
+    }
+
+    #[test]
     fn the_plugin_command_takes_one_action() {
         assert!(matches!(
             parsed(&["plugin", "install"]),
@@ -152,6 +251,18 @@ mod tests {
         assert_eq!(
             parsed(&["plugin"]).err().unwrap(),
             "`tether plugin` takes `install` or `uninstall`"
+        );
+    }
+
+    #[test]
+    fn a_watched_sourcemap_needs_somewhere_to_go() {
+        assert!(matches!(
+            parsed(&["sourcemap", "--watch", "--output", "map.json"]),
+            Ok(Command::KeepSourcemap(_))
+        ));
+        assert_eq!(
+            parsed(&["sourcemap", "--watch"]).err().unwrap(),
+            "`tether sourcemap --watch` needs --output FILE"
         );
     }
 

@@ -1,3 +1,5 @@
+pub mod serve;
+
 use crate::core::journal::Origin;
 use crate::core::{Authority, Core};
 use crate::files::Files;
