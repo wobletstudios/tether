@@ -1,0 +1,224 @@
+--!strict
+local changeHistoryService = game:GetService("ChangeHistoryService")
+local scriptEditorService = game:GetService("ScriptEditorService")
+local serializationService = game:GetService("SerializationService")
+
+local binding = require("./Binding")
+local expect = require("./Expect")
+local runs = require("./Runs")
+local scheduler = require("./Scheduler")
+local values = require("./Values")
+local walk = require("./Walk")
+
+local RECORDING: string = "tether"
+local SOURCE: string = "Source"
+local PARENT: string = "Parent"
+local NAME: string = "Name"
+
+export type Outcome = {
+    failed: { string },
+}
+
+local apply = {}
+
+local function keepsEverything(_instance: Instance): boolean
+    return false
+end
+
+local function set(instance: Instance, property: string, value: any, failed: { string }): ()
+    local wrote: boolean = pcall(function(): ()
+        (instance :: any)[property] = value
+    end)
+    if not wrote then
+        table.insert(failed, `{instance:GetFullName()}.{property}`)
+        return
+    end
+
+    local read: boolean, now: any = pcall(function(): any
+        return (instance :: any)[property]
+    end)
+    expect.wrote(instance, property, if read then now else value)
+end
+
+local function setSource(instance: Instance, source: string, failed: { string }): ()
+    expect.wrote(instance, SOURCE, source)
+    local updated: boolean = pcall(function(): ()
+        scriptEditorService:UpdateSourceAsync(instance :: LuaSourceContainer, function(): string
+            return source
+        end)
+    end)
+    if not updated then
+        set(instance, SOURCE, source, failed)
+    end
+end
+
+local function setTags(instance: Instance, tags: { string }): ()
+    local wanted: { [string]: boolean } = {}
+    for _, tag in tags do
+        wanted[tag] = true
+        if not instance:HasTag(tag) then
+            instance:AddTag(tag)
+        end
+    end
+    for _, tag in instance:GetTags() do
+        if not wanted[tag] then
+            instance:RemoveTag(tag)
+        end
+    end
+end
+
+local function setAttributes(instance: Instance, attributes: { [string]: any }, failed: { string }): ()
+    for name, tagged in attributes do
+        local decoded = values.decode(tagged)
+        local wrote: boolean = decoded.known and pcall(instance.SetAttribute, instance, name, decoded.value)
+        if not wrote then
+            table.insert(failed, `{instance:GetFullName()} attribute {name}`)
+        end
+    end
+    for name in instance:GetAttributes() do
+        if attributes[name] == nil then
+            instance:SetAttribute(name, nil)
+        end
+    end
+end
+
+local function replace(old: Instance, new: Instance, id: number): ()
+    for _, child in old:GetChildren() do
+        expect.wrote(child, PARENT, new)
+        child.Parent = new
+    end
+    binding.bind(id, new)
+    new.Parent = old.Parent
+    binding.settle(new)
+    old:Destroy()
+end
+
+local function unbindBelow(instance: Instance): ()
+    binding.unbind(instance)
+    for _, descendant in instance:GetDescendants() do
+        binding.unbind(descendant)
+    end
+end
+
+function apply.patch(header: any, payload: buffer?): Outcome
+    local failed: { string } = {}
+    local roots: { Instance } = if payload then serializationService:DeserializeInstancesAsync(payload) else {}
+    scheduler.begin()
+    local recording: string? = changeHistoryService:TryBeginRecording(RECORDING, RECORDING)
+
+    local waitingForAParent: { { root: Instance, parent: number, instances: { Instance } } } = {}
+    for index, added in header.added do
+        local root: Instance? = roots[index]
+        if root == nil then
+            table.insert(failed, `an added instance under {added.parent} did not arrive`)
+            continue
+        end
+        local below = walk.of(root, keepsEverything)
+        for at, id in runs.expand(added.ids) do
+            local arrived: Instance? = below.instances[at]
+            if arrived ~= nil then
+                binding.bind(id, arrived)
+            end
+        end
+        table.insert(waitingForAParent, { root = root, parent = added.parent, instances = below.instances })
+    end
+
+    for _, updated in header.updated do
+        local instance: Instance? = binding.instance(updated.id)
+        if instance == nil then
+            continue
+        end
+        local carrier: Instance? = if updated.carrier ~= nil then roots[updated.carrier + 1] else nil
+        if updated.replace and carrier ~= nil then
+            replace(instance, carrier, updated.id)
+            continue
+        end
+
+        if updated.name ~= nil then
+            set(instance, NAME, updated.name, failed)
+        end
+        for property, tagged in updated.values or {} do
+            local decoded = values.decode(tagged)
+            if decoded.known then
+                set(instance, property, decoded.value, failed)
+            else
+                table.insert(failed, `{instance:GetFullName()}.{property}`)
+            end
+        end
+        if carrier ~= nil then
+            for _, property in updated.carried or {} do
+                local read: boolean, value: any = pcall(function(): any
+                    return (carrier :: any)[property]
+                end)
+                if read then
+                    set(instance, property, value, failed)
+                else
+                    table.insert(failed, `{instance:GetFullName()}.{property}`)
+                end
+            end
+        end
+        if updated.source ~= nil then
+            setSource(instance, updated.source, failed)
+        end
+        if updated.tags ~= nil then
+            setTags(instance, updated.tags)
+        end
+        if updated.attributes ~= nil then
+            setAttributes(instance, updated.attributes, failed)
+        end
+        scheduler.breathe()
+    end
+
+    for _, moved in header.moved do
+        local instance: Instance? = binding.instance(moved[1])
+        local parent: Instance? = binding.instance(moved[2])
+        if instance ~= nil and parent ~= nil then
+            set(instance, PARENT, parent, failed)
+            binding.settle(instance)
+        end
+    end
+
+    for _, waiting in waitingForAParent do
+        local parent: Instance? = binding.instance(waiting.parent)
+        if parent == nil then
+            unbindBelow(waiting.root)
+            table.insert(failed, `the parent of {waiting.root.Name} is not in this place`)
+            continue
+        end
+        waiting.root.Parent = parent
+        for _, instance in waiting.instances do
+            binding.settle(instance)
+        end
+        scheduler.breathe()
+    end
+
+    for _, pointed in header.refs do
+        local instance: Instance? = binding.instance(pointed[1])
+        if instance ~= nil then
+            set(instance, pointed[2], if pointed[3] == 0 then nil else binding.instance(pointed[3]), failed)
+        end
+    end
+
+    for _, id in header.removed do
+        local instance: Instance? = binding.instance(id)
+        if instance ~= nil then
+            unbindBelow(instance)
+            pcall(instance.Destroy, instance)
+        end
+        scheduler.breathe()
+    end
+
+    if recording ~= nil then
+        changeHistoryService:FinishRecording(recording, Enum.FinishRecordingOperation.Commit)
+    end
+    for index, root in roots do
+        if root.Parent == nil and binding.id(root) == nil then
+            root:Destroy()
+        end
+        roots[index] = nil
+    end
+
+    return { failed = failed }
+end
+
+return apply
