@@ -8,6 +8,7 @@ mod project;
 mod reflection;
 mod server;
 mod sourcemap;
+mod studio;
 mod wire;
 
 use arguments::Command;
