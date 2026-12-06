@@ -1,0 +1,28 @@
+--!strict
+local workspace = game:GetService("Workspace")
+
+local CLASSES_LEFT_OUT: { [string]: boolean } = {
+    Terrain = true,
+    StarterPlayerScripts = true,
+    StarterCharacterScripts = true,
+}
+
+local neverSynced = {}
+
+function neverSynced.is(instance: Instance): boolean
+    if not instance.Archivable or CLASSES_LEFT_OUT[instance.ClassName] then
+        return true
+    end
+    if instance == workspace.CurrentCamera then
+        return true
+    end
+
+    return false
+end
+
+function neverSynced.isService(instance: Instance): boolean
+    local found: boolean, service: Instance? = pcall(game.FindService, game, instance.ClassName)
+    return found and service == instance
+end
+
+return neverSynced
