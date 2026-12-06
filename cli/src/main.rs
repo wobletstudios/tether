@@ -1,3 +1,4 @@
+mod binary;
 mod reflection;
 
 use std::process::ExitCode;
