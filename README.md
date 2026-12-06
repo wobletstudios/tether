@@ -95,17 +95,19 @@ A place opened by `--open` was built from the files moments earlier, so it uploa
 | `ModuleScript` | `Name.luau`, or `Name.json` for one read from JSON |
 | `Script`, `LocalScript` | `Name.server.luau`, `Name.client.luau`, `Name.local.luau`, `Name.legacy.luau`, `Name.plugin.luau`, by class and `RunContext`, following Rojo's `emitLegacyScripts` rule |
 | Script with children | `Name/init.luau` (or `init.server.luau`, …) and the children beside it |
+| An instance `syncbackRules.models` names | `Name.rbxm` holding the whole subtree, scripts included |
 | `Folder` | `Name/`, with `.gitkeep` when empty |
 | Any other instance with a script somewhere below it | `Name/init.rbxm` holding the instance alone, and the children beside it |
 | Any other instance | `Name.rbxm` holding the whole subtree |
 
 Consequences worth knowing:
 
-- Adding the first script under a model in Studio turns `Name.rbxm` into a `Name/` directory, and removing the last one turns it back. Every script is therefore a text file, except under a model file the project names with `$path`: that stays one file, scripts included.
+- Adding the first script under a model in Studio turns `Name.rbxm` into a `Name/` directory, and removing the last one turns it back. Every script is therefore a text file, except under a model file the project names with `$path` or with `syncbackRules.models`: that stays one file, scripts included.
+- `syncbackRules.models` in the project file lists instances to keep as one model file each, as globs over instance paths from the root: `"models": ["ServerStorage/Cutscenes/*/FX"]`. `*` stays within one instance name and `**` crosses any number. Its use is a deep subtree whose folders would make paths too long for Windows. The cost is that scripts inside the model file cannot be searched, diffed or formatted, so keep the globs narrow. A subtree already on disk changes form the next time tether lays it out, not when the rule is edited.
 - Properties of scripts and folders live in `Name.meta.json` / `init.meta.json` (`properties`, `attributes`, `className`, `name`, `ignoreUnknownInstances`). A value equal to the class default is left out.
 - A file keeps its name until its instance is renamed. Names a filesystem refuses (`a/b`, `CON`, `init`, a trailing dot) are written with `_` and the real name goes in the meta file's `name`. Siblings that share a name, or whose names differ only by case, get `~2`, `~3`, and are read back in that order.
 - A reference that crosses files (a `PrimaryPart` or a weld's `Part0` pointing into a sibling file) is stored as Rojo's `Rojo_Id` and `Rojo_Target_<Property>` attributes and turned back into a reference on reading. When copies share an id, each reference goes to the instance nearest it that carries the id. The attributes never appear in Studio.
-- Project file settings read: `name`, `tree`, `emitLegacyScripts`, `globIgnorePaths`, and in the tree `$className`, `$path`, `$properties`, `$attributes`, `$ignoreUnknownInstances`. Rojo's serve and syncback settings are accepted with a warning and ignored.
+- Project file settings read: `name`, `tree`, `emitLegacyScripts`, `globIgnorePaths`, `syncbackRules.models`, and in the tree `$className`, `$path`, `$properties`, `$attributes`, `$ignoreUnknownInstances`. Rojo's serve settings and its other syncback rules are accepted with a warning and ignored.
 - A nested project is read as Rojo reads it: a `$path` to a `*.project.json`, a `*.project.json` file in a folder, or a folder holding `default.project.json` (as each Wally package does) becomes that project's tree, named by its `name`, with its own `globIgnorePaths` and `emitLegacyScripts`. What it names with `$path` is pinned, as the outer project's paths are. Editing a nested project file while serving asks for a restart.
 - A `.json` file becomes a `ModuleScript` that returns its data, with the same generated source as Rojo's. It is read-only from Studio: an edit to its source or name, or a move, is put back with a notice, and nothing can be added under it. Its other properties go to its meta file, and removing it deletes the file.
 

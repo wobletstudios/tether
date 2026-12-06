@@ -123,8 +123,13 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
            "emitLegacyScripts" + bool   -> project.emit_legacy_scripts      # default true
            "globIgnorePaths"   + array  -> project.ignored = GlobSet of each entry
                                            # a non-string entry: "globIgnorePaths holds text"
+           "syncbackRules"     + object -> for (rule, value) in it:
+               "models" + array         -> project.models = GlobSet of each entry, `*` kept within one name
+                                           # a non-string entry: "syncbackRules.models holds text"
+               "models", other type     -> error "`syncbackRules.models` has the wrong kind of value"
+               any other rule           -> warning "`syncbackRules.<rule>` is a Rojo setting tether does not use"
            key in READ_BUT_UNUSED       -> warning "`<key>` is a Rojo setting tether does not use"
-           one of the four, other type  -> error "`<key>` has the wrong kind of value"
+           one of the five, other type  -> error "`<key>` has the wrong kind of value"
            anything else                -> error "`<key>` is not a project setting"
        no "tree"          -> error "a project file needs a `tree`"
        name missing/empty -> name = file name of folder
@@ -132,7 +137,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
 
    </details>
 
-   `READ_BUT_UNUSED` is `servePort`, `serveAddress`, `placeId`, `gameId`, `servePlaceIds`, `blockedPlaceIds`, `syncRules`, `syncbackRules`.
+   `READ_BUT_UNUSED` is `servePort`, `serveAddress`, `placeId`, `gameId`, `servePlaceIds`, `blockedPlaceIds`, `syncRules`. Both glob sets are built by `glob_set`; `Project::is_ignored(path)` and `Project::is_one_model(instance path)` ask them.
 
    Each object in the tree becomes a [node](#node) (`project::node`):
 
@@ -1111,7 +1116,7 @@ put(placed, edits):
 
 #### The layout
 
-`Layout { tree, recorded: sources, named_by_the_project, renamed, emits_legacy }` (cli/src/files/layout.rs) is the [layout](#layout): it decides each instance's [form](#form), path and [stem](#stem). Its output is a list of [placed](#placed) instances, `Placed { id, source }`.
+`Layout { tree, recorded: sources, named_by_the_project, renamed, project }` (cli/src/files/layout.rs) is the [layout](#layout): it decides each instance's [form](#form), path and [stem](#stem). Its output is a list of [placed](#placed) instances, `Placed { id, source }`.
 
 ##### Forms
 
@@ -1119,6 +1124,8 @@ put(placed, edits):
 
 | Instance | Form | Path | Nested |
 | --- | --- | --- | --- |
+| A `ModuleScript` recorded as `Json` | `Json` | `folder/stem.json` | no |
+| An instance the project's `models` rule names (`Layout::is_one_model`) | `Model` | `folder/stem.rbxm` | no |
 | A script (`Script::of` gives a kind) with children | `Script(kind)` | `folder/stem` (file `init<ending>` inside) | yes |
 | A script without children | `Script(kind)` | `folder/stem<ending>` | no |
 | A `Folder`, or an instance already recorded as `Directory` | `Directory` | `folder/stem` | no |
@@ -1133,7 +1140,11 @@ A form flips when the rule's input changes, and the flip always comes through a 
 2. A non-folder instance gains its first script anywhere below or loses its last: `Name.rbxm` ↔ `Name/init.rbxm` with the children laid out beside it.
 3. A script's `RunContext` changes: its ending changes (`.server.luau` ↔ `.client.luau` and so on).
 
-The stem is kept through every flip. An instance recorded as `Directory` stays a directory whatever its class. A pinned instance keeps its recorded source exactly, whatever its shape: `Layout::kept` never re-forms it.
+The stem is kept through every flip. An instance recorded as `Directory` stays a directory whatever its class, unless the `models` rule names it. A pinned instance keeps its recorded source exactly, whatever its shape: `Layout::kept` never re-forms it.
+
+`Layout::is_one_model(id)` joins the names of the instance and its ancestors below the root with `/` (`ServerStorage/Cutscenes/Intro/FX`) and asks `Project::is_one_model`, which matches that path against the globs of `syncbackRules.models`. `*` matches within one name and `**` across any number of them. A match gives a model file that is not [nested](#nested), so the whole subtree is written into it, scripts included, and a script added below it later does not turn it into a folder. The rule exists for subtrees deep enough that a folder per instance makes paths too long for Windows.
+
+The rule is asked only when an instance is laid out. Editing the rule changes no file by itself: a subtree on disk as folders becomes one file the next time it is laid out whole (something arrives, moves or is renamed below its anchor), and a model file that no longer matches becomes folders the same way. A property edit does not convert either: `Layout::alone` rewrites one instance's own file and leaves its children's files alone, so it keeps the recorded source whenever the newly chosen one would move the children into the file or out of it.
 
 ##### Placing a subtree
 
@@ -3709,7 +3720,7 @@ Every term of art, defined once and grouped by the system it belongs to.
 
 #### project
 
-The parsed project file (`project.rs` `Project`): its `name` (the folder's name when missing or empty), the canonical path of the `file`, its `folder`, the root `tree` of [nodes](#node), `emit_legacy_scripts` (true unless the file says otherwise), the ignore globs, and the warnings collected while parsing.
+The parsed project file (`project.rs` `Project`): its `name` (the folder's name when missing or empty), the canonical path of the `file`, its `folder`, the root `tree` of [nodes](#node), `emit_legacy_scripts` (true unless the file says otherwise), the ignore globs, the `models` globs from `syncbackRules`, and the warnings collected while parsing.
 
 #### node
 

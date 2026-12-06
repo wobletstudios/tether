@@ -3,6 +3,7 @@ use super::forms::{self, Form, Source, json_module, model};
 use super::names;
 use super::read::file_name;
 use crate::core::tree::{Id, Tree};
+use crate::project::Project;
 use crate::reflection;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ pub struct Layout<'a> {
     pub recorded: &'a HashMap<Id, Source>,
     pub named_by_the_project: &'a HashSet<PathBuf>,
     pub renamed: &'a HashSet<Id>,
-    pub emits_legacy: bool,
+    pub project: &'a Project,
 }
 
 pub fn stem_of(source: &Source) -> String {
@@ -54,7 +55,13 @@ impl Layout<'_> {
             return Some(recorded.clone());
         }
         let folder = recorded.path.parent()?;
-        Some(self.own(id, folder, &stem_of(recorded)))
+        let own = self.own(id, folder, &stem_of(recorded));
+        let children_stay_where_they_are = own.folder().is_some() == recorded.folder().is_some();
+        Some(if children_stay_where_they_are {
+            own
+        } else {
+            recorded.clone()
+        })
     }
 
     fn kept(&self, id: Id) -> Vec<Placed> {
@@ -124,7 +131,7 @@ impl Layout<'_> {
         let script = Script::of(
             class,
             instance.properties.get(&RUN_CONTEXT.into()),
-            self.emits_legacy,
+            self.project.emit_legacy_scripts,
         );
         let recorded = self.recorded.get(&id).map(|recorded| recorded.form);
         let stays_a_directory = recorded == Some(Form::Directory);
@@ -132,6 +139,11 @@ impl Layout<'_> {
             Some(Script::Module) if recorded == Some(Form::Json) => Source {
                 form: Form::Json,
                 path: folder.join(format!("{stem}{}", json_module::ENDING)),
+                nested: false,
+            },
+            _ if self.is_one_model(id) => Source {
+                form: Form::Model,
+                path: folder.join(format!("{stem}{}", model::ENDING)),
                 nested: false,
             },
             Some(script) if has_children => Source {
@@ -160,6 +172,16 @@ impl Layout<'_> {
                 nested: false,
             },
         }
+    }
+
+    fn is_one_model(&self, id: Id) -> bool {
+        let mut names: Vec<&str> = std::iter::successors(Some(id), |&at| self.tree.parent(at))
+            .filter(|&at| Some(at) != self.tree.root())
+            .filter_map(|at| self.tree.instance(at))
+            .map(|instance| instance.name.as_str())
+            .collect();
+        names.reverse();
+        self.project.is_one_model(&names.join("/"))
     }
 
     fn holds_a_script(&self, id: Id) -> bool {
@@ -207,9 +229,17 @@ impl Layout<'_> {
 mod tests {
     use super::*;
     use crate::core::tree::tests::{grown, named};
+    use crate::project::tests::parsed;
     use rbx_dom_weak::InstanceBuilder;
 
     fn laid_out(root: InstanceBuilder) -> Vec<(String, Form, bool)> {
+        laid_out_by(
+            &parsed(r#"{ "emitLegacyScripts": false, "tree": {} }"#),
+            root,
+        )
+    }
+
+    fn laid_out_by(project: &Project, root: InstanceBuilder) -> Vec<(String, Form, bool)> {
         let tree = grown(
             InstanceBuilder::new("Folder")
                 .with_name("src")
@@ -229,7 +259,7 @@ mod tests {
             recorded: &recorded,
             named_by_the_project: &HashSet::new(),
             renamed: &HashSet::new(),
-            emits_legacy: false,
+            project,
         };
         layout
             .standing(tree.children(src)[0])
@@ -297,6 +327,38 @@ mod tests {
                     Form::Script(Script::Module),
                     false
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_instance_the_models_rule_names_is_one_model_file_whatever_it_holds() {
+        let project = parsed(
+            r#"{
+                "emitLegacyScripts": false,
+                "syncbackRules": { "models": ["Effects/*"] },
+                "tree": {}
+            }"#,
+        );
+
+        let placed = laid_out_by(
+            &project,
+            InstanceBuilder::new("Folder")
+                .with_name("Effects")
+                .with_child(
+                    InstanceBuilder::new("Folder")
+                        .with_name("Spark")
+                        .with_child(module("Emit")),
+                )
+                .with_child(module("Burst").with_child(module("Inner"))),
+        );
+
+        assert_eq!(
+            placed,
+            [
+                ("Effects".to_string(), Form::Directory, false),
+                ("Effects/Spark.rbxm".to_string(), Form::Model, false),
+                ("Effects/Burst.rbxm".to_string(), Form::Model, false),
             ]
         );
     }

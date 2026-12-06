@@ -378,7 +378,7 @@ impl Files<'_> {
             recorded: &self.sources,
             named_by_the_project: &self.named_by_the_project,
             renamed,
-            emits_legacy: self.project.emit_legacy_scripts,
+            project: self.project,
         }
     }
 
@@ -1195,6 +1195,95 @@ mod tests {
             on_disk(&folder),
             ["src/Car.rbxm", "src/Maths.luau", "src/Things/Deep.luau"]
         );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+    }
+
+    #[test]
+    fn a_model_the_models_rule_names_stays_one_file_when_it_gains_a_script() {
+        let folder = fixture();
+        let project = project(
+            &folder,
+            r#"{
+                "name": "game",
+                "syncbackRules": { "models": ["ReplicatedStorage/Shared/Car"] },
+                "tree": {
+                    "$className": "DataModel",
+                    "ReplicatedStorage": { "Shared": { "$path": "src" } }
+                }
+            }"#,
+        );
+        let mut synced = started(&project);
+
+        added(
+            &mut synced,
+            &format!("{SHARED}.Car.Wheel"),
+            InstanceBuilder::new("Script")
+                .with_name("Spin")
+                .with_property("Source", "print(2)\n"),
+        );
+
+        assert_eq!(
+            on_disk(&folder),
+            ["src/Car.rbxm", "src/Maths.luau", "src/Things/Deep.luau"]
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+        let spin = named(&synced.core.tree, &format!("{SHARED}.Car.Wheel.Spin"));
+
+        from_studio(
+            &mut synced,
+            set(spin, "Source", Variant::String("print(3)\n".to_string())),
+            Fragment::empty(),
+        );
+
+        assert_eq!(
+            on_disk(&folder),
+            ["src/Car.rbxm", "src/Maths.luau", "src/Things/Deep.luau"]
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+    }
+
+    #[test]
+    fn files_laid_out_before_the_models_rule_named_them_become_one_file_at_the_next_layout() {
+        let folder = laid_out(&[
+            (
+                "src/Car/init.rbxm",
+                &model(InstanceBuilder::new("Model").with_name("Car")),
+            ),
+            ("src/Car/Spin.server.luau", b"print(1)\n"),
+        ]);
+        let project = project(
+            &folder,
+            r#"{
+                "name": "game",
+                "syncbackRules": { "models": ["ReplicatedStorage/Shared/Car"] },
+                "tree": {
+                    "$className": "DataModel",
+                    "ReplicatedStorage": { "Shared": { "$path": "src" } }
+                }
+            }"#,
+        );
+        let mut synced = started(&project);
+        let car = named(&synced.core.tree, &format!("{SHARED}.Car"));
+
+        from_studio(
+            &mut synced,
+            set(car, "Archivable", Variant::Bool(false)),
+            Fragment::empty(),
+        );
+
+        assert_eq!(
+            on_disk(&folder),
+            ["src/Car/Spin.server.luau", "src/Car/init.rbxm"]
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+
+        added(
+            &mut synced,
+            &format!("{SHARED}.Car"),
+            InstanceBuilder::new("Part").with_name("Wheel"),
+        );
+
+        assert_eq!(on_disk(&folder), ["src/Car.rbxm"]);
         assert_the_files_read_back_as_the_tree(&synced, &project);
     }
 

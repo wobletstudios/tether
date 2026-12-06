@@ -1,4 +1,4 @@
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::fs;
@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const DEFAULT_FILE: &str = "default.project.json";
 
-const READ_BUT_UNUSED: [&str; 8] = [
+const READ_BUT_UNUSED: [&str; 7] = [
     "servePort",
     "serveAddress",
     "placeId",
@@ -14,7 +14,6 @@ const READ_BUT_UNUSED: [&str; 8] = [
     "servePlaceIds",
     "blockedPlaceIds",
     "syncRules",
-    "syncbackRules",
 ];
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -29,6 +28,7 @@ pub struct Project {
     pub emit_legacy_scripts: bool,
     pub warnings: Vec<String>,
     ignored: GlobSet,
+    models: GlobSet,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -86,6 +86,7 @@ impl Project {
             emit_legacy_scripts: true,
             warnings: Vec::new(),
             ignored: GlobSet::empty(),
+            models: GlobSet::empty(),
             folder,
         };
         let mut has_tree = false;
@@ -98,17 +99,43 @@ impl Project {
                 }
                 ("emitLegacyScripts", Value::Bool(emit)) => project.emit_legacy_scripts = emit,
                 ("globIgnorePaths", Value::Array(globs)) => {
-                    let mut ignored = GlobSetBuilder::new();
-                    for glob in globs {
-                        let glob = glob.as_str().ok_or("globIgnorePaths holds text")?;
-                        ignored.add(Glob::new(glob).map_err(|error| error.to_string())?);
+                    project.ignored = glob_set(
+                        &globs,
+                        &Globs {
+                            setting: "globIgnorePaths",
+                            star_stays_in_one_name: false,
+                        },
+                    )?;
+                }
+                ("syncbackRules", Value::Object(rules)) => {
+                    for (rule, value) in rules {
+                        match (rule.as_str(), value) {
+                            ("models", Value::Array(globs)) => {
+                                project.models = glob_set(
+                                    &globs,
+                                    &Globs {
+                                        setting: "syncbackRules.models",
+                                        star_stays_in_one_name: true,
+                                    },
+                                )?;
+                            }
+                            ("models", _) => {
+                                return Err("`syncbackRules.models` has the wrong kind of value"
+                                    .to_string());
+                            }
+                            (rule, _) => project.warnings.push(format!(
+                                "`syncbackRules.{rule}` is a Rojo setting tether does not use"
+                            )),
+                        }
                     }
-                    project.ignored = ignored.build().map_err(|error| error.to_string())?;
                 }
                 (key, _) if READ_BUT_UNUSED.contains(&key) => project
                     .warnings
                     .push(format!("`{key}` is a Rojo setting tether does not use")),
-                ("name" | "tree" | "emitLegacyScripts" | "globIgnorePaths", _) => {
+                (
+                    "name" | "tree" | "emitLegacyScripts" | "globIgnorePaths" | "syncbackRules",
+                    _,
+                ) => {
                     return Err(format!("`{key}` has the wrong kind of value"));
                 }
                 (key, _) => return Err(format!("`{key}` is not a project setting")),
@@ -141,9 +168,34 @@ impl Project {
         self.ignored.is_match(within)
     }
 
+    pub fn is_one_model(&self, instance_path: &str) -> bool {
+        self.models.is_match(instance_path)
+    }
+
     pub fn is_a_place(&self) -> bool {
         self.tree.class_name.as_deref() == Some("DataModel")
     }
+}
+
+struct Globs<'a> {
+    setting: &'a str,
+    star_stays_in_one_name: bool,
+}
+
+fn glob_set(globs: &[Value], kind: &Globs) -> Result<GlobSet, String> {
+    let mut set = GlobSetBuilder::new();
+    for glob in globs {
+        let glob = glob
+            .as_str()
+            .ok_or_else(|| format!("{} holds text", kind.setting))?;
+        set.add(
+            GlobBuilder::new(glob)
+                .literal_separator(kind.star_stays_in_one_name)
+                .build()
+                .map_err(|error| error.to_string())?,
+        );
+    }
+    set.build().map_err(|error| error.to_string())
 }
 
 fn node(
@@ -386,6 +438,32 @@ pub mod tests {
 
         assert!(project.is_ignored(Path::new("/work/game/src/ui/Button.story.luau")));
         assert!(!project.is_ignored(Path::new("/work/game/src/ui/Button.luau")));
+    }
+
+    #[test]
+    fn the_models_rule_matches_instance_paths_and_other_syncback_rules_are_warned_about() {
+        let project = parsed(
+            r#"{
+                "syncbackRules": {
+                    "ignoreTrees": ["Teams"],
+                    "models": ["ServerStorage/Cutscenes/*/FX", "Workspace/Map/**"]
+                },
+                "tree": {}
+            }"#,
+        );
+
+        assert!(project.is_one_model("ServerStorage/Cutscenes/Intro/FX"));
+        assert!(!project.is_one_model("ServerStorage/Cutscenes/Intro/Deep/FX"));
+        assert!(!project.is_one_model("ServerStorage/Cutscenes/Intro/FX/Spark"));
+        assert!(project.is_one_model("Workspace/Map/Trees/Oak"));
+        assert_eq!(
+            project.warnings,
+            ["`syncbackRules.ignoreTrees` is a Rojo setting tether does not use"]
+        );
+        assert_eq!(
+            refusal(r#"{ "syncbackRules": { "models": "Workspace" }, "tree": {} }"#),
+            "`syncbackRules.models` has the wrong kind of value"
+        );
     }
 
     #[test]
