@@ -3,10 +3,14 @@ pub mod serve;
 use crate::core::journal::Origin;
 use crate::core::{Authority, Core};
 use crate::files::Files;
+use crate::files::write::AtStake;
 use crate::project::Project;
 use crate::{place, plugin, sourcemap, studio};
 use std::fs;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
+
+const MOST_PATHS_LISTED: usize = 12;
 
 pub struct Build {
     pub project: PathBuf,
@@ -123,6 +127,45 @@ fn read(project: &Project, authority: Authority) -> Result<Read<'_>, String> {
         core.journal.revision(),
     );
     Ok(Read { core, files })
+}
+
+fn agrees_to(project: &Project, at_stake: &AtStake, why: &str, otherwise: &str) -> bool {
+    if at_stake.deleted.is_empty() && at_stake.overwritten.is_empty() {
+        return true;
+    }
+    println!("{why}");
+    list(
+        project,
+        "Not in the place, so these files will be deleted:",
+        &at_stake.deleted,
+    );
+    list(
+        project,
+        "Different in the place, so these model files will be overwritten:",
+        &at_stake.overwritten,
+    );
+    if !std::io::stdin().is_terminal() {
+        println!("Not going ahead, because nobody can be asked here. {otherwise}");
+        return false;
+    }
+    print!("Go ahead? [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    let _ = std::io::stdin().read_line(&mut answer);
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+fn list(project: &Project, heading: &str, paths: &[PathBuf]) {
+    if paths.is_empty() {
+        return;
+    }
+    println!("{heading}");
+    for path in paths.iter().take(MOST_PATHS_LISTED) {
+        println!("  {}", shown(project, path));
+    }
+    if paths.len() > MOST_PATHS_LISTED {
+        println!("  and {} more", paths.len() - MOST_PATHS_LISTED);
+    }
 }
 
 fn shown(project: &Project, path: &Path) -> String {

@@ -1,5 +1,5 @@
-use crate::binary::{self, Lost, Packing};
-use crate::core::compare::{self, Difference, Pair};
+use crate::binary::{self, Packing};
+use crate::core::compare::{self, Anchored, Compared, Pair, is_fixed, loose_children};
 use crate::core::journal::{Entry, Journal, Origin, Revision};
 use crate::core::tree::{Added, Applied, Fragment, Id, Moved, Parent, Patch, Tree};
 use crate::core::{Authority, Rejected};
@@ -300,14 +300,11 @@ impl Client {
         let mut fragment = if payload.is_empty() {
             Fragment::empty()
         } else {
-            let read = binary::read(payload)?;
-            let mut fragment = Fragment::holding(read.dom);
-            mark_unknown(&mut fragment, &read.lost);
-            fragment
+            binary::fragment(binary::read(payload)?)
         };
 
         let mut nodes = fragment.roots().into_iter();
-        let mut difference = Difference::default();
+        let mut anchored = Vec::new();
         let mut walked = Walked {
             anchors: Vec::new(),
             paired: HashMap::new(),
@@ -341,31 +338,23 @@ impl Client {
                 );
                 continue;
             }
-            let first: Vec<Ref> = roots.iter().map(|walk| walk[0]).collect();
-            let below = compare::compare_children(
-                tree,
-                uploaded.id,
-                &loose_children(tree, uploaded.id),
-                &fragment,
-                &first,
-            );
-            difference.pairs.extend(below.pairs);
-            difference.missing.extend(below.missing);
-            difference.extra.extend(below.extra);
-            difference.differing.extend(below.differing);
+            anchored.push(Anchored {
+                id: uploaded.id,
+                roots: roots.iter().map(|walk| walk[0]).collect(),
+            });
             walked.anchors.push(WalkedAnchor {
                 id: uploaded.id,
                 roots,
             });
         }
 
-        difference.extra.retain(|extra| {
-            let kept = tree.is_open(extra.parent);
-            if kept {
-                walked.left_alone.extend(fragment.subtree(extra.root));
-            }
-            !kept
-        });
+        let Compared {
+            difference,
+            left_alone,
+        } = compare::compare_anchors(tree, &fragment, &anchored);
+        for root in left_alone {
+            walked.left_alone.extend(fragment.subtree(root));
+        }
         walked.paired = difference
             .pairs
             .iter()
@@ -466,18 +455,6 @@ fn anchors(tree: &Tree) -> Vec<wire::Anchor> {
     anchors
 }
 
-fn is_fixed(tree: &Tree, id: Id) -> bool {
-    tree.instance(id)
-        .is_some_and(|instance| reflection::is_fixed_in_place(&instance.class))
-}
-
-fn loose_children(tree: &Tree, anchor: Id) -> Vec<Id> {
-    tree.children(anchor)
-        .into_iter()
-        .filter(|&child| !is_fixed(tree, child))
-        .collect()
-}
-
 fn of_anchors(tree: &Tree, anchors: &[Id]) -> Vec<SentUpdate> {
     anchors
         .iter()
@@ -567,34 +544,11 @@ fn bound(walked: &Walked, tree: &Tree, unplaced: i64) -> Vec<wire::Bound> {
         .collect()
 }
 
-fn mark_unknown(fragment: &mut Fragment, lost: &[Lost]) {
-    if lost.is_empty() {
-        return;
-    }
-    let mut unreadable: HashMap<Ustr, Vec<Ustr>> = HashMap::new();
-    for lost in lost {
-        unreadable
-            .entry(lost.class.as_str().into())
-            .or_default()
-            .push(lost.property.as_str().into());
-    }
-    for instance in fragment.dom.descendants() {
-        if let Some(properties) = unreadable.get(&instance.class) {
-            fragment
-                .unknown
-                .insert(instance.referent(), properties.clone());
-        }
-    }
-}
-
 fn changed(change: wire::Change, payload: &[u8], tree: &Tree) -> Result<Proposal, String> {
     let mut fragment = if payload.is_empty() {
         Fragment::empty()
     } else {
-        let read = binary::read(payload)?;
-        let mut fragment = Fragment::holding(read.dom);
-        mark_unknown(&mut fragment, &read.lost);
-        fragment
+        binary::fragment(binary::read(payload)?)
     };
     let nodes = fragment.roots();
     if nodes.len() != change.copies.len() {

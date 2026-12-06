@@ -142,10 +142,9 @@ Messages 3 to 10 are each one wire [frame](README.md#frame): a JSON [header](REA
 
     ```text
     uploaded(anchors, payload, tree, journal, setting):
-        fragment = empty, or Fragment::holding(binary::read(payload).dom)
-        mark_unknown(fragment, read.lost)
+        fragment = empty, or binary::fragment(binary::read(payload))
         nodes = fragment.roots()                                  # in upload order
-        difference = {}; walked = Walked { anchors: [], paired: {}, left_alone: {} }
+        anchored = []; walked = Walked { anchors: [], paired: {}, left_alone: {} }
         for uploaded in anchors:
             if uploaded.id not in self.asked or not tree.holds(uploaded.id):
                 fail "the plugin sent a part of the place nobody asked for"
@@ -159,20 +158,17 @@ Messages 3 to 10 are each one wire [frame](README.md#frame): a JSON [header](REA
             if not uploaded.found:
                 notice("warn", "{tree.path(uploaded.id)} is not in this place, so it is not synced")
                 continue
-            difference += compare::compare_children(tree, uploaded.id,
-                              loose_children(tree, uploaded.id), fragment, [walk[0] for walk in roots])
+            anchored.push(Anchored { id: uploaded.id, roots: [walk[0] for walk in roots] })
             walked.anchors.push({ id: uploaded.id, roots })
-        for extra in difference.extra:
-            if tree.is_open(extra.parent):
-                walked.left_alone += fragment.subtree(extra.root)
-                drop extra from difference
+        { difference, left_alone } = compare::compare_anchors(tree, fragment, anchored)
+        walked.left_alone = fragment.subtree(root) for root in left_alone
         walked.paired = { pair.node -> pair.id for pair in difference.pairs }
         if files_win(setting, self.built_at): send bind and patch, state = Live, return none   # step 11
         return Proposal { base: journal.revision(), patch: difference.toward_tree(tree, fragment),
                           fragment, receipt: Receipt::First(walked) }               # step 12
     ```
 
-    - `mark_unknown` takes the `(class, property)` pairs `binary::read` could not decode ([lost](README.md#lost)) and lists those property names as [unknown properties](README.md#unknown-properties) of every fragment instance of that class, so the comparison skips them.
+    - `binary::fragment` takes the `(class, property)` pairs `binary::read` could not decode ([lost](README.md#lost)) and lists those property names as [unknown properties](README.md#unknown-properties) of every fragment instance of that class, so the comparison skips them.
     - The shape check guards the plugin's positional `walks`: `bind` addresses Studio's instances by position in the plugin's walk, and the CLI computes positions in the deserialized fragment, so the two must have the same structure.
     - An anchor Studio lacks is warned about and skipped: it is not compared, not bound, and nothing under it in the tree is removed.
     - [`walked`](README.md#walked) is the [receipt](README.md#receipt) of the walk: per anchor, the fragment nodes of each root in walk order; which fragment node is paired with which id; which nodes to leave alone. The rules of `compare_children` are in [Pairing Studio with the tree](#pairing-studio-with-the-tree).
@@ -193,7 +189,7 @@ Messages 3 to 10 are each one wire [frame](README.md#frame): a JSON [header](REA
 
     ```text
     fitted = files.fitted(tree, proposal.patch)
-    if not agrees_to(proposal.patch): decline                 # see The confirmation in the terminal
+    if not agrees_to_everything and not commands::agrees_to(at_stake(proposal.patch), ...): decline   # see The confirmation in the terminal
     accepted = core.accept(Origin::Client(number), proposal.base, proposal.patch, proposal.fragment)
     client.settled(Receipt::First(walked), tree, accepted.rejected + fitted.rejected, journal.revision())
     for note in fitted.notes: client.notice("warn", note)
@@ -328,18 +324,17 @@ The `updated` entries come out in pair order.
 
 ## The confirmation in the terminal
 
-`Session::agrees_to` (`commands/serve.rs`) runs only for a Studio-wins first sync, on the patch as `fitted` left it. Its purpose is that tether never deletes a file or rewrites a model file to match a place without the user seeing which ones.
+`commands::agrees_to` (`commands.rs`) runs only for a Studio-wins first sync, on the patch as `fitted` left it, and only without `--yes`. Its purpose is that tether never deletes a file or rewrites a model file to match a place without the user seeing which ones.
 
 ```text
-agrees_to(patch):
-    at_stake = files.at_stake(tree, patch)
+agrees_to(project, at_stake = files.at_stake(tree, patch), why, otherwise):
     if at_stake.deleted is empty and at_stake.overwritten is empty: return true
-    if agrees_to_everything (--yes): return true
-    print "Studio's place differs from the files, and Studio wins the first sync."
-    list("Not in Studio, so these files will be deleted:", at_stake.deleted)
-    list("Different in Studio, so these model files will be overwritten:", at_stake.overwritten)
+    print why        # "Studio's place differs from the files, and Studio wins the first sync."
+    list("Not in the place, so these files will be deleted:", at_stake.deleted)
+    list("Different in the place, so these model files will be overwritten:", at_stake.overwritten)
     if stdin is not a terminal:
-        print "Not going ahead, because nobody can be asked here. Pass --yes to allow it, or --auth files to keep the files."
+        print "Not going ahead, because nobody can be asked here. {otherwise}"
+                     # otherwise: "Pass --yes to allow it, or --auth files to keep the files."
         return false
     print "Go ahead? [y/N] " (no newline, flushed)
     answer = one line of stdin, trimmed, lower-cased

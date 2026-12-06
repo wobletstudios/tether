@@ -147,7 +147,7 @@ One edit made in a live Studio [window](README.md#window): the plugin notices it
    ```text
    changed(change, payload, tree):
        fragment = Fragment::empty() if payload is empty
-                  else Fragment::holding(binary::read(payload)?.dom), then mark_unknown(read.lost)
+                  else binary::fragment(binary::read(payload)?)
        nodes = fragment.roots()                                # the copies, in payload order
        if nodes.len() != change.copies.len():
            Err("the plugin listed a different number of copies than it sent")

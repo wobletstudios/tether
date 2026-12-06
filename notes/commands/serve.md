@@ -253,7 +253,8 @@ heard(number, bytes):
         return
     if proposal:
         fitted = files.fitted(core.tree, proposal.patch)
-        if proposal.receipt is First and not agrees_to(proposal.patch):
+        if proposal.receipt is First and not agrees_to_everything
+                and not commands::agrees_to(files.at_stake(tree, proposal.patch), ...):
             clients.remove(number).notice("error",
                 "The first sync was declined in the terminal, so nothing was changed.")
             return

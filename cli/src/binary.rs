@@ -1,11 +1,13 @@
 pub mod chunks;
 pub mod patch;
 
+use crate::core::tree::Fragment;
 use crate::reflection;
 use rbx_binary::{CompressionType, Deserializer, Serializer};
-use rbx_dom_weak::WeakDom;
 use rbx_dom_weak::types::{Ref, Variant};
+use rbx_dom_weak::{Ustr, WeakDom};
 use rbx_reflection::{PropertyKind, ReflectionDatabase};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 pub const TYPES_RBX_BINARY_KNOWS: [u8; 31] = [
@@ -98,6 +100,28 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         }
     }
     Err("the file kept being refused, one property after another".to_string())
+}
+
+pub fn fragment(read: Read) -> Fragment {
+    let mut fragment = Fragment::holding(read.dom);
+    if read.lost.is_empty() {
+        return fragment;
+    }
+    let mut unreadable: HashMap<Ustr, Vec<Ustr>> = HashMap::new();
+    for lost in &read.lost {
+        unreadable
+            .entry(lost.class.as_str().into())
+            .or_default()
+            .push(lost.property.as_str().into());
+    }
+    for instance in fragment.dom.descendants() {
+        if let Some(properties) = unreadable.get(&instance.class) {
+            fragment
+                .unknown
+                .insert(instance.referent(), properties.clone());
+        }
+    }
+    fragment
 }
 
 fn read_attribute_text_as_text(dom: &mut WeakDom) {

@@ -1,6 +1,6 @@
-use super::{Read, loaded, read, warn_of_what_was_lost, written};
+use super::{Read, agrees_to, loaded, read, warn_of_what_was_lost, written};
 use crate::core::journal::Origin;
-use crate::core::tree::{Applied, Patch};
+use crate::core::tree::Applied;
 use crate::core::{Authority, Core, Rejected};
 use crate::files::{Files, watch};
 use crate::project::Project;
@@ -8,13 +8,11 @@ use crate::server::client::{Built, Client, Mode, Receipt, Setting};
 use crate::server::endpoint::{self, Event, Identity};
 use crate::{place, plugin, sourcemap, studio};
 use std::collections::HashMap;
-use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const IDLE: Duration = Duration::from_secs(3600);
-const MOST_PATHS_LISTED: usize = 12;
 const WARN: &str = "warn";
 const ERROR: &str = "error";
 
@@ -267,7 +265,15 @@ impl Session<'_> {
         if let Some(mut proposal) = proposal {
             let fitted = self.files.fitted(&self.core.tree, &mut proposal.patch);
             let is_the_first_sync = matches!(proposal.receipt, Receipt::First(_));
-            if is_the_first_sync && !self.agrees_to(&proposal.patch) {
+            if is_the_first_sync
+                && !self.agrees_to_everything
+                && !agrees_to(
+                    self.project,
+                    &self.files.at_stake(&self.core.tree, &proposal.patch),
+                    "Studio's place differs from the files, and Studio wins the first sync.",
+                    "Pass --yes to allow it, or --auth files to keep the files.",
+                )
+            {
                 if let Some(client) = self.clients.remove(&number) {
                     client.notice(
                         ERROR,
@@ -380,48 +386,6 @@ impl Session<'_> {
         eprintln!("{level}: {text}");
         for client in self.clients.values().filter(|client| client.is_live()) {
             client.notice(level, text.to_string());
-        }
-    }
-
-    fn agrees_to(&self, patch: &Patch) -> bool {
-        let at_stake = self.files.at_stake(&self.core.tree, patch);
-        let nothing_is_lost = at_stake.deleted.is_empty() && at_stake.overwritten.is_empty();
-        if nothing_is_lost || self.agrees_to_everything {
-            return true;
-        }
-        println!("Studio's place differs from the files, and Studio wins the first sync.");
-        self.list(
-            "Not in Studio, so these files will be deleted:",
-            &at_stake.deleted,
-        );
-        self.list(
-            "Different in Studio, so these model files will be overwritten:",
-            &at_stake.overwritten,
-        );
-        if !std::io::stdin().is_terminal() {
-            println!(
-                "Not going ahead, because nobody can be asked here. Pass --yes to allow it, or --auth files to keep the files."
-            );
-            return false;
-        }
-        print!("Go ahead? [y/N] ");
-        let _ = std::io::stdout().flush();
-        let mut answer = String::new();
-        let _ = std::io::stdin().read_line(&mut answer);
-        matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-    }
-
-    fn list(&self, heading: &str, paths: &[PathBuf]) {
-        if paths.is_empty() {
-            return;
-        }
-        println!("{heading}");
-        for path in paths.iter().take(MOST_PATHS_LISTED) {
-            let within = path.strip_prefix(&self.project.folder).unwrap_or(path);
-            println!("  {}", within.display());
-        }
-        if paths.len() > MOST_PATHS_LISTED {
-            println!("  and {} more", paths.len() - MOST_PATHS_LISTED);
         }
     }
 }

@@ -19,6 +19,16 @@ pub struct Pair {
     pub node: Ref,
 }
 
+pub struct Anchored {
+    pub id: Id,
+    pub roots: Vec<Ref>,
+}
+
+pub struct Compared {
+    pub difference: Difference,
+    pub left_alone: Vec<Ref>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Extra {
     pub parent: Id,
@@ -83,6 +93,47 @@ pub fn compare_children(
     pair_below(tree, fragment, waiting, &mut difference);
     compare_properties(tree, fragment, &mut difference);
     difference
+}
+
+pub fn compare_anchors(tree: &Tree, fragment: &Fragment, anchored: &[Anchored]) -> Compared {
+    let mut difference = Difference::default();
+    for anchor in anchored {
+        let below = compare_children(
+            tree,
+            anchor.id,
+            &loose_children(tree, anchor.id),
+            fragment,
+            &anchor.roots,
+        );
+        difference.pairs.extend(below.pairs);
+        difference.missing.extend(below.missing);
+        difference.extra.extend(below.extra);
+        difference.differing.extend(below.differing);
+    }
+    let mut left_alone = Vec::new();
+    difference.extra.retain(|extra| {
+        let kept = tree.is_open(extra.parent);
+        if kept {
+            left_alone.push(extra.root);
+        }
+        !kept
+    });
+    Compared {
+        difference,
+        left_alone,
+    }
+}
+
+pub fn is_fixed(tree: &Tree, id: Id) -> bool {
+    tree.instance(id)
+        .is_some_and(|instance| reflection::is_fixed_in_place(&instance.class))
+}
+
+pub fn loose_children(tree: &Tree, anchor: Id) -> Vec<Id> {
+    tree.children(anchor)
+        .into_iter()
+        .filter(|&child| !is_fixed(tree, child))
+        .collect()
 }
 
 pub fn compare_alone(tree: &Tree, pairs: Vec<Pair>, fragment: &Fragment) -> Difference {
