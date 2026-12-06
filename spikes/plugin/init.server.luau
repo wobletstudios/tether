@@ -16,6 +16,7 @@ local EXPERIMENTS: { [string]: Experiment } = {
     changed = require("@self/Experiments/Changed"),
     copies = require("@self/Experiments/Copies"),
     cost = require("@self/Experiments/Cost"),
+    drive = require("@self/Experiments/Drive"),
     edit = require("@self/Experiments/Edit"),
     editing = require("@self/Experiments/Editing"),
     http = require("@self/Experiments/Http"),
