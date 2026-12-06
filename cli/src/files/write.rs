@@ -1385,6 +1385,38 @@ mod tests {
     }
 
     #[test]
+    fn what_a_nested_project_names_cannot_be_renamed_or_removed_from_studio() {
+        let folder = laid_out(&[
+            (
+                "src/promise/default.project.json",
+                br#"{ "name": "promise", "tree": { "$path": "lib" } }"#,
+            ),
+            ("src/promise/lib/init.luau", b"return 1\n"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let synced = started(&project);
+        let promise = named(&synced.core.tree, &format!("{SHARED}.promise"));
+        let mut patch = Patch {
+            removed: vec![promise],
+            updated: vec![Updated {
+                name: Some("Renamed".to_string()),
+                ..Updated::of(promise)
+            }],
+            ..Patch::default()
+        };
+
+        let fitted = synced.files.fitted(&synced.core.tree, &mut patch);
+
+        assert_eq!(
+            fitted.rejected,
+            [
+                Rejected::Removal { id: promise },
+                Rejected::Rename { id: promise },
+            ]
+        );
+    }
+
+    #[test]
     fn a_file_tether_does_not_read_is_never_overwritten() {
         let folder = fixture();
         fs::write(folder.path().join("src/Notes.luau"), "mine").unwrap();

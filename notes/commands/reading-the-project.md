@@ -275,6 +275,7 @@ The stage `build`, `sourcemap` and `serve` all begin with. It loads the [project
 | `.legacy.luau`, `.legacy.lua` | `Script::Legacy` | `Script` | `Script` |
 | `.luau`, `.lua` | `Script::Module` | `ModuleScript` | `ModuleScript` |
 | `.meta.json` | `Meta` | read with its instance | |
+| `.project.json` | `Project` | the nested project's tree | |
 | `.rbxm` | `Model` | the class stored in the file | |
 | `.gitkeep` | `Meta` | nothing | |
 
@@ -294,9 +295,13 @@ What is skipped, in the order `Reader::entry` checks:
 | `Name/` with `init.<script ending>` | that script, with the folder's entries as children | `Script(kind)`, path = the folder, nested |
 | `Name/` with `init.rbxm` | the model's instance (and its own children), with the folder's entries added as more children | `Model`, path = the folder, nested |
 | `Name/` with no init file | a `Folder`, or the class in `init.meta.json`'s `className` | `Directory`, path = the folder |
+| `Name/` holding `default.project.json` | that project's tree, named by its `name`; nothing else in the folder is read | as each of its nodes reads |
+| `Name.project.json` | that project's tree, named by its `name`, or by the node that points at it | as each of its nodes reads |
 | `Name.meta.json` beside a script | changes to that script | none of its own |
 | `init.meta.json` in a folder | changes to the folder's instance | none of its own |
 | a project node without `$path` | an instance of its `$className` or inferred class | `Project`, path = the project file |
+
+A nested project (`Reader::nested`) is read by a `Reader` for that project, so its own `globIgnorePaths` and `emitLegacyScripts` apply. It leaves a `Nested { root, entry, file, named }` in the description. When it arrives, `Files::settled` adds `named` to the paths named by the project (pinned), adds `file` to the project files whose change asks for a restart, and maps `entry`, the folder or file that holds the project, to the root's id, so that rereading the folder rereads the project rather than adding it again. A change under one of its `$path` targets is reread as the whole nested project (`reread_as`).
 
 `Source::meta()` gives the meta file a source would use: `<folder>/init.meta.json` for a nested source or a `Directory`, otherwise `<stem>.meta.json` beside the file.
 

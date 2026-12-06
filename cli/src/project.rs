@@ -1,5 +1,6 @@
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -44,6 +45,16 @@ pub struct Node {
 pub struct Child {
     pub name: String,
     pub node: Node,
+}
+
+impl Node {
+    pub fn paths_named(&self) -> HashSet<PathBuf> {
+        let mut paths: HashSet<PathBuf> = self.path.iter().cloned().collect();
+        for child in &self.children {
+            paths.extend(child.node.paths_named());
+        }
+        paths
+    }
 }
 
 impl Project {

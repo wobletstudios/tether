@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 pub const INIT: &str = "init";
 pub const KEPT_EMPTY: &str = ".gitkeep";
+pub const PROJECT_ENDING: &str = ".project.json";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Form {
@@ -27,7 +28,14 @@ pub struct Source {
 pub enum Kind {
     Script(Script),
     Model,
+    Project,
     Meta,
+}
+
+impl Kind {
+    pub fn is_init(self) -> bool {
+        matches!(self, Kind::Script(_) | Kind::Model)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,7 +44,7 @@ pub struct Named {
     pub kind: Kind,
 }
 
-const ENDINGS: [(&str, Kind); 15] = [
+const ENDINGS: [(&str, Kind); 16] = [
     (".server.luau", Kind::Script(Script::Server)),
     (".server.lua", Kind::Script(Script::Server)),
     (".client.luau", Kind::Script(Script::Client)),
@@ -50,6 +58,7 @@ const ENDINGS: [(&str, Kind); 15] = [
     (".luau", Kind::Script(Script::Module)),
     (".lua", Kind::Script(Script::Module)),
     (".meta.json", Kind::Meta),
+    (PROJECT_ENDING, Kind::Project),
     (".rbxm", Kind::Model),
     (".gitkeep", Kind::Meta),
 ];
@@ -124,6 +133,10 @@ mod tests {
         assert_eq!(
             named("init.meta.json"),
             Some(("init".to_string(), Kind::Meta))
+        );
+        assert_eq!(
+            named("default.project.json"),
+            Some(("default".to_string(), Kind::Project))
         );
         assert_eq!(named("README.md"), None);
         assert_eq!(named(".gitkeep"), None);

@@ -1,7 +1,7 @@
 use super::forms::{self, Form, Kind, Source, meta, model, script};
 use crate::binary::Lost;
 use crate::files::json;
-use crate::project::{Node, Project};
+use crate::project::{DEFAULT_FILE, Node, Project};
 use crate::reflection;
 use rayon::prelude::*;
 use rbx_dom_weak::types::{Attributes, Ref, Variant};
@@ -23,6 +23,14 @@ pub struct Described {
     pub open: Vec<Ref>,
     pub lost: Vec<(PathBuf, Lost)>,
     pub seen: Vec<(PathBuf, u64)>,
+    pub nested: Vec<Nested>,
+}
+
+pub struct Nested {
+    pub root: Ref,
+    pub entry: PathBuf,
+    pub file: PathBuf,
+    pub named: Vec<PathBuf>,
 }
 
 pub struct Reader<'a> {
@@ -64,6 +72,7 @@ impl Reader<'_> {
         let seen = (path.to_path_buf(), hash(&bytes));
         let mut described = match named.kind {
             Kind::Meta => return Ok(None),
+            Kind::Project => return self.nested(path, path).map(Some),
             Kind::Script(script) => {
                 let builder = script::read(
                     script,
@@ -107,8 +116,25 @@ impl Reader<'_> {
         self.with_meta(described, &meta_path, false).map(Some)
     }
 
+    fn nested(&self, file: &Path, entry: &Path) -> Result<Described, String> {
+        let project = Project::load(file)?;
+        let mut described =
+            Reader { project: &project }.node(&project.name, &project.tree, None)?;
+        described.nested.push(Nested {
+            root: described.root.referent(),
+            entry: entry.to_path_buf(),
+            file: project.file.clone(),
+            named: project.tree.paths_named().into_iter().collect(),
+        });
+        Ok(described)
+    }
+
     fn directory(&self, path: &Path) -> Result<Described, String> {
         let at = |problem: String| format!("{}: {problem}", path.display());
+        let project_file = path.join(DEFAULT_FILE);
+        if project_file.is_file() {
+            return self.nested(&project_file, path);
+        }
         let mut entries: Vec<PathBuf> = fs::read_dir(path)
             .map_err(|error| at(error.to_string()))?
             .filter_map(|entry| Some(entry.ok()?.path()))
@@ -118,7 +144,7 @@ impl Reader<'_> {
         let name = file_name(path);
         let mut inits = entries.iter().filter_map(|entry| {
             let named = forms::named(&file_name(entry))?;
-            (named.stem == forms::INIT && named.kind != Kind::Meta && entry.is_file())
+            (named.stem == forms::INIT && named.kind.is_init() && entry.is_file())
                 .then_some((entry, named.kind))
         });
         let init = inits.next();
@@ -298,6 +324,7 @@ impl Described {
             open: Vec::new(),
             lost: Vec::new(),
             seen: Vec::new(),
+            nested: Vec::new(),
         }
     }
 
@@ -308,6 +335,7 @@ impl Described {
         self.open.extend(child.open);
         self.lost.extend(child.lost);
         self.seen.extend(child.seen);
+        self.nested.extend(child.nested);
     }
 }
 
@@ -408,6 +436,55 @@ pub mod tests {
 
     fn property<'a>(instance: &'a rbx_dom_weak::Instance, name: &str) -> Option<&'a Variant> {
         instance.properties.get(&Ustr::from(name))
+    }
+
+    #[test]
+    fn a_folder_holding_a_project_file_reads_as_that_project() {
+        let (dom, described) = read(&[
+            ("src/Packages/Promise.luau", b"return 1\n"),
+            (
+                "src/Packages/_Index/promise/default.project.json",
+                br#"{ "name": "promise", "tree": { "$path": "lib" } }"#,
+            ),
+            ("src/Packages/_Index/promise/lib/init.luau", b"return 2\n"),
+            ("src/Packages/_Index/promise/modules/Junk.luau", b"ignored"),
+        ]);
+
+        let promise = at(&dom, "ReplicatedStorage/Shared/Packages/_Index/promise");
+        assert_eq!(promise.class, "ModuleScript");
+        assert!(promise.children().is_empty());
+        assert_eq!(described.nested.len(), 1);
+        let nested = &described.nested[0];
+        assert!(nested.entry.ends_with("src/Packages/_Index/promise"));
+        assert!(nested.file.ends_with("promise/default.project.json"));
+        assert_eq!(nested.named.len(), 1);
+        assert!(nested.named[0].ends_with("promise/lib"));
+    }
+
+    #[test]
+    fn a_project_file_a_node_points_at_is_read_under_the_nodes_name() {
+        let folder = laid_out(&[
+            (
+                "inner.project.json",
+                br#"{ "name": "inner", "tree": { "$className": "Folder", "Data": { "$path": "data" } } }"#,
+            ),
+            ("data/A.luau", b"return 1\n"),
+        ]);
+        let project = project(
+            &folder,
+            r#"{ "name": "game", "tree": { "$className": "DataModel",
+                "ReplicatedStorage": { "Inner": { "$path": "inner.project.json" } } } }"#,
+        );
+
+        let described = Reader { project: &project }.whole().unwrap();
+        let dom = WeakDom::new(described.root);
+
+        let inner = at(&dom, "ReplicatedStorage/Inner");
+        assert_eq!(inner.class, "Folder");
+        assert_eq!(
+            at(&dom, "ReplicatedStorage/Inner/Data/A").class,
+            "ModuleScript"
+        );
     }
 
     #[test]

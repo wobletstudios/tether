@@ -11,10 +11,10 @@ use crate::binary::Lost;
 use crate::core::compare::compare;
 use crate::core::journal::Revision;
 use crate::core::tree::{Added, Applied, Fragment, HOLDER, Id, Patch, Tree};
-use crate::project::{Node, Project};
+use crate::project::Project;
 use forms::{Form, Kind, Source};
 use rbx_dom_weak::types::Ref;
-use read::{Described, Reader, file_name, hash};
+use read::{Described, Nested, Reader, file_name, hash};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,6 +27,9 @@ pub struct Files<'a> {
     in_step_at: HashMap<Id, Revision>,
     root: Option<Id>,
     named_by_the_project: HashSet<PathBuf>,
+    project_files: HashSet<PathBuf>,
+    nested_at: HashMap<Id, PathBuf>,
+    reread_as: HashMap<PathBuf, PathBuf>,
     queue: write::Queue,
     link_of: HashMap<Id, String>,
     linked: HashMap<String, Id>,
@@ -45,6 +48,7 @@ pub struct Change {
 pub struct Arriving {
     sources: Vec<(Ref, Source)>,
     links: Vec<links::Link>,
+    nested: Vec<Nested>,
 }
 
 #[derive(Default)]
@@ -62,7 +66,10 @@ impl<'a> Files<'a> {
             seen: HashMap::new(),
             in_step_at: HashMap::new(),
             root: None,
-            named_by_the_project: paths_named_by(&project.tree),
+            named_by_the_project: project.tree.paths_named(),
+            project_files: HashSet::from([project.file.clone()]),
+            nested_at: HashMap::new(),
+            reread_as: HashMap::new(),
             queue: write::Queue::default(),
             link_of: HashMap::new(),
             linked: HashMap::new(),
@@ -92,7 +99,7 @@ impl<'a> Files<'a> {
     }
 
     pub fn watched(&self) -> Vec<PathBuf> {
-        let mut roots = vec![self.project.file.clone()];
+        let mut roots: Vec<PathBuf> = self.project_files.iter().cloned().collect();
         roots.extend(
             self.sources
                 .values()
@@ -117,13 +124,17 @@ impl<'a> Files<'a> {
             if now.is_none() {
                 self.seen.remove(path);
             }
-            if *path == self.project.file {
-                changes
-                    .notes
-                    .push("the project file changed; restart tether to use it".to_string());
+            if self.project_files.contains(path) {
+                changes.notes.push(format!(
+                    "{} changed; restart tether to use it",
+                    file_name(path)
+                ));
                 continue;
             }
-            entries.extend(self.entry_of(path));
+            entries.extend(
+                self.entry_of(path)
+                    .map(|entry| self.reread_as.get(&entry).cloned().unwrap_or(entry)),
+            );
         }
 
         for entry in watch::covering(entries.into_iter()) {
@@ -160,6 +171,18 @@ impl<'a> Files<'a> {
                 self.link(id, link.id);
             }
         }
+        for nested in arriving.nested {
+            let Some(id) = tree.id_of(nested.root) else {
+                continue;
+            };
+            for named in &nested.named {
+                self.reread_as.insert(named.clone(), nested.entry.clone());
+            }
+            self.named_by_the_project.extend(nested.named);
+            self.project_files.insert(nested.file);
+            self.by_path.insert(nested.entry.clone(), id);
+            self.nested_at.insert(id, nested.entry);
+        }
         self.root = tree.root();
     }
 
@@ -183,6 +206,11 @@ impl<'a> Files<'a> {
     }
 
     fn forget(&mut self, id: Id) -> Option<Source> {
+        if let Some(entry) = self.nested_at.remove(&id)
+            && self.by_path.get(&entry) == Some(&id)
+        {
+            self.by_path.remove(&entry);
+        }
         let source = self.sources.remove(&id)?;
         if self.by_path.get(&source.path) == Some(&id) {
             self.by_path.remove(&source.path);
@@ -227,6 +255,7 @@ impl<'a> Files<'a> {
             arriving: Arriving {
                 sources: described.sources,
                 links,
+                nested: described.nested,
             },
         }
     }
@@ -365,14 +394,6 @@ impl<'a> Files<'a> {
     }
 }
 
-fn paths_named_by(node: &Node) -> HashSet<PathBuf> {
-    let mut paths: HashSet<PathBuf> = node.path.iter().cloned().collect();
-    for child in &node.children {
-        paths.extend(paths_named_by(&child.node));
-    }
-    paths
-}
-
 struct Taken {
     fragment: Fragment,
     root: Ref,
@@ -463,6 +484,43 @@ pub mod tests {
         let path = folder.path().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn a_nested_project_rereads_as_one_instance_and_its_file_asks_for_a_restart() {
+        let folder = laid_out(&[
+            (
+                "src/_Index/promise/default.project.json",
+                br#"{ "name": "promise", "tree": { "$path": "lib" } }"#,
+            ),
+            ("src/_Index/promise/lib/init.luau", b"return 1\n"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let promise = format!("{SHARED}._Index.promise");
+
+        write(&folder, "src/_Index/promise/lib/init.luau", b"return 2\n");
+        synced.touch(
+            &folder,
+            &["src/_Index/promise/lib/init.luau", "src/_Index/promise"],
+        );
+
+        assert_eq!(
+            synced.property(&promise, "Source"),
+            Some(Variant::String("return 2\n".to_string()))
+        );
+        let index = named(&synced.core.tree, &format!("{SHARED}._Index"));
+        assert_eq!(synced.core.tree.children(index).len(), 1);
+        let root = folder.path().canonicalize().unwrap();
+        let changes = synced.files.changed(
+            &[root.join("src/_Index/promise/default.project.json")],
+            &synced.core.tree,
+            synced.core.journal.revision(),
+        );
+        assert_eq!(
+            changes.notes,
+            ["default.project.json changed; restart tether to use it"]
+        );
     }
 
     #[test]
