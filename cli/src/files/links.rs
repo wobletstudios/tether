@@ -13,6 +13,12 @@ pub struct Link {
     pub id: String,
 }
 
+struct Named {
+    node: Ref,
+    property: String,
+    id: String,
+}
+
 struct Pointing {
     node: Ref,
     property: String,
@@ -21,7 +27,7 @@ struct Pointing {
 
 pub fn resolved(dom: &mut WeakDom, elsewhere: &dyn Fn(&str) -> Option<Ref>) -> Vec<Link> {
     let mut links: Vec<Link> = Vec::new();
-    let mut named: Vec<(Ref, String, String)> = Vec::new();
+    let mut named: Vec<Named> = Vec::new();
     for instance in dom.descendants() {
         let Some(Variant::Attributes(attributes)) = instance.properties.get(&ATTRIBUTES.into())
         else {
@@ -37,21 +43,35 @@ pub fn resolved(dom: &mut WeakDom, elsewhere: &dyn Fn(&str) -> Option<Ref>) -> V
             if let Some(property) = name.strip_prefix(TARGET)
                 && let Some(id) = text(value)
             {
-                named.push((instance.referent(), property.to_string(), id));
+                named.push(Named {
+                    node: instance.referent(),
+                    property: property.to_string(),
+                    id,
+                });
             }
         }
     }
 
-    let here: HashMap<&str, Ref> = links
-        .iter()
-        .map(|link| (link.id.as_str(), link.node))
-        .collect();
+    let mut holding: HashMap<&str, Vec<Ref>> = HashMap::new();
+    for link in &links {
+        holding.entry(link.id.as_str()).or_default().push(link.node);
+    }
     let pointing: Vec<Pointing> = named
         .into_iter()
-        .map(|(node, property, id)| Pointing {
-            node,
-            target: here.get(id.as_str()).copied().or_else(|| elsewhere(&id)),
-            property,
+        .map(|named| {
+            let nearest = holding
+                .get(named.id.as_str())
+                .map(|holders| nearest(dom, named.node, holders))
+                .unwrap_or_default();
+            Pointing {
+                node: named.node,
+                property: named.property,
+                target: match nearest.as_slice() {
+                    [] => elsewhere(&named.id),
+                    [only] => Some(*only),
+                    _ => None,
+                },
+            }
         })
         .collect();
 
@@ -71,6 +91,29 @@ pub fn resolved(dom: &mut WeakDom, elsewhere: &dyn Fn(&str) -> Option<Ref>) -> V
         }
     }
     links
+}
+
+fn nearest(dom: &WeakDom, from: Ref, holders: &[Ref]) -> Vec<Ref> {
+    if holders.len() < 2 {
+        return holders.to_vec();
+    }
+    let upward = |from: Ref| {
+        std::iter::successors(Some(from), |&at| {
+            dom.get_by_ref(at)
+                .map(Instance::parent)
+                .filter(Ref::is_some)
+        })
+    };
+    upward(from)
+        .map(|ancestor| -> Vec<Ref> {
+            holders
+                .iter()
+                .copied()
+                .filter(|&holder| upward(holder).any(|at| at == ancestor))
+                .collect()
+        })
+        .find(|within| !within.is_empty())
+        .unwrap_or_default()
 }
 
 pub fn mark(instance: &mut Instance, id: &str) {
@@ -210,6 +253,65 @@ mod tests {
             Some(&Variant::Attributes(attributes(&[(
                 "Rojo_Target_Value",
                 "gone"
+            )])))
+        );
+    }
+
+    fn car(wheels: &[Ref]) -> InstanceBuilder {
+        wheels.iter().fold(
+            InstanceBuilder::new("Model")
+                .with_name("Car")
+                .with_property(
+                    "Attributes",
+                    attributes(&[("Rojo_Target_PrimaryPart", "w1")]),
+                ),
+            |car, &wheel| {
+                car.with_child(
+                    InstanceBuilder::new("Part")
+                        .with_name("Wheel")
+                        .with_referent(wheel)
+                        .with_property("Attributes", attributes(&[("Rojo_Id", "w1")])),
+                )
+            },
+        )
+    }
+
+    #[test]
+    fn an_id_two_copies_share_leads_each_pointer_to_the_holder_nearest_it() {
+        let (first, second) = (Ref::new(), Ref::new());
+        let (original, copy) = (car(&[first]), car(&[second]));
+        let (original_car, copied_car) = (original.referent(), copy.referent());
+        let mut dom = WeakDom::new(
+            InstanceBuilder::new("Folder")
+                .with_child(original)
+                .with_child(copy),
+        );
+
+        resolved(&mut dom, &|_| None);
+
+        let primary_part = |car: Ref| {
+            dom.get_by_ref(car)
+                .unwrap()
+                .properties
+                .get(&"PrimaryPart".into())
+                .cloned()
+        };
+        assert_eq!(primary_part(original_car), Some(Variant::Ref(first)));
+        assert_eq!(primary_part(copied_car), Some(Variant::Ref(second)));
+    }
+
+    #[test]
+    fn an_id_two_equally_near_instances_share_is_left_unresolved() {
+        let mut dom = WeakDom::new(car(&[Ref::new(), Ref::new()]));
+
+        resolved(&mut dom, &|_| Some(Ref::new()));
+
+        assert_eq!(dom.root().properties.get(&"PrimaryPart".into()), None);
+        assert_eq!(
+            dom.root().properties.get(&"Attributes".into()),
+            Some(&Variant::Attributes(attributes(&[(
+                "Rojo_Target_PrimaryPart",
+                "w1"
             )])))
         );
     }

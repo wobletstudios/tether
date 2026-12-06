@@ -388,16 +388,25 @@ links::resolved(dom, elsewhere):
     for each instance with Attributes:
         if Attributes.Rojo_Id is text: links += Link { node: instance, id }
         for each attribute "Rojo_Target_<Property>" with text: pointing += (instance, Property, id)
-    here = id -> node, from links (a repeated id keeps the last)
+    holding = id -> [node], from links
     for (instance, Property, id) in pointing:
-        target = here[id] ?? elsewhere(id)
+        nearest = nearest(instance, holding[id])
+        target = one node in nearest ? it : none in nearest ? elsewhere(id) : none
         if target: instance.Property = Ref(target); remove that attribute
     for link in links: remove Rojo_Id from link.node
     an Attributes left empty is removed
     return links
+
+nearest(from, holders):
+    one holder or none: holders
+    otherwise: for ancestor in from, its parent, ... up to the root:
+        within = the holders that are ancestor or below it
+        if within is not empty: return within
 ```
 
 Text is a `String`, or a `BinaryString` that is valid UTF-8. A target that is found nowhere leaves its `Rojo_Target_` attribute in place. Because the whole project is one fragment, a reference between any two files of the project resolves on the first read. The returned links travel in `arriving` and `Files::settled` records them, so a later reread of one file can resolve `elsewhere` through `linked` and the tree.
+An id that several instances carry comes from copying: a model copied in Studio under a tool that leaves the attributes there, or a folder copied on disk. `nearest` gives each pointer the holder in the smallest subtree around it, so a copy's references stay inside the copy, as a duplicate made in Studio keeps them. When that subtree holds more than one holder, nothing says which was meant: the reference is left unresolved and `elsewhere` is not asked.
+
 
 ## Failures
 

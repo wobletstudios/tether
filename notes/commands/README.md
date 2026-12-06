@@ -129,7 +129,7 @@ The sorted, de-duplicated list of paths the watcher thread reports at once. A ba
 
 #### link
 
-A reference between instances that live in different files, stored as attributes: `Rojo_Id` on the target, `Rojo_Target_<Property>` on the instance that points. Reading turns the pair back into a reference and removes the attributes (`links::resolved`); writing adds them (`links::mark`, `links::point`). The id tether gives a new link is the target's tree [referent](#referent) as text.
+A reference between instances that live in different files, stored as attributes: `Rojo_Id` on the target, `Rojo_Target_<Property>` on the instance that points. Reading turns the pair back into a reference and removes the attributes (`links::resolved`), taking the nearest holder when several instances carry the id; writing adds them (`links::mark`, `links::point`). The id tether gives a new link is the target's tree [referent](#referent) as text.
 
 ### Model files
 
