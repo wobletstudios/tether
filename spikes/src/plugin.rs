@@ -143,6 +143,7 @@ mod tests {
             children,
             [
                 ("Folder", "Experiments"),
+                ("ModuleScript", "Grafts"),
                 ("ModuleScript", "Measure"),
                 ("ModuleScript", "Server")
             ]

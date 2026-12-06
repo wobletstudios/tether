@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 
-const FILE_START: &[u8] = b"<roblox!\x89\xff\x0d\x0a\x1a\x0a";
+pub const FILE_START: &[u8] = b"<roblox!\x89\xff\x0d\x0a\x1a\x0a";
 const HEADER_LENGTH: usize = 32;
 const ZSTD_START: &[u8] = &[0x28, 0xb5, 0x2f, 0xfd];
 
@@ -13,6 +13,13 @@ pub struct Chunk {
     pub stored: usize,
     pub length: usize,
     pub detail: Detail,
+}
+
+pub struct Unpacked {
+    pub name: String,
+    pub compression: Compression,
+    pub stored: usize,
+    pub data: Vec<u8>,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -48,13 +55,26 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
 }
 
 pub fn list(bytes: &[u8]) -> Result<Vec<Chunk>, String> {
+    let mut classes = HashMap::new();
+    unpacked(bytes)?
+        .into_iter()
+        .map(|chunk| {
+            Ok(Chunk {
+                detail: detail(&chunk.name, &chunk.data, &mut classes)?,
+                length: chunk.data.len(),
+                name: chunk.name,
+                compression: chunk.compression,
+                stored: chunk.stored,
+            })
+        })
+        .collect()
+}
+
+pub fn unpacked(bytes: &[u8]) -> Result<Vec<Unpacked>, String> {
     if !bytes.starts_with(FILE_START) || bytes.len() < HEADER_LENGTH {
         return Err("not a Roblox binary file".to_string());
     }
-    let mut reader = Reader {
-        bytes: &bytes[HEADER_LENGTH..],
-    };
-    let mut classes = HashMap::new();
+    let mut reader = Reader::new(&bytes[HEADER_LENGTH..]);
     let mut chunks = Vec::new();
     loop {
         let name = String::from_utf8_lossy(reader.take(4)?)
@@ -79,14 +99,12 @@ pub fn list(bytes: &[u8]) -> Result<Vec<Chunk>, String> {
             }
         };
 
-        let detail = detail(&name, &data, &mut classes)?;
         let last = name == "END";
-        chunks.push(Chunk {
+        chunks.push(Unpacked {
             name,
             compression,
             stored,
-            length,
-            detail,
+            data,
         });
         if last {
             return Ok(chunks);
@@ -95,7 +113,7 @@ pub fn list(bytes: &[u8]) -> Result<Vec<Chunk>, String> {
 }
 
 fn detail(name: &str, data: &[u8], classes: &mut HashMap<u32, String>) -> Result<Detail, String> {
-    let mut reader = Reader { bytes: data };
+    let mut reader = Reader::new(data);
     match name {
         "INST" => {
             let index = reader.u32()?;
@@ -120,12 +138,20 @@ fn detail(name: &str, data: &[u8], classes: &mut HashMap<u32, String>) -> Result
     }
 }
 
-struct Reader<'a> {
+pub struct Reader<'a> {
     bytes: &'a [u8],
 }
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, count: usize) -> Result<&'a [u8], String> {
+    pub fn new(bytes: &'a [u8]) -> Reader<'a> {
+        Reader { bytes }
+    }
+
+    pub fn rest(self) -> &'a [u8] {
+        self.bytes
+    }
+
+    pub fn take(&mut self, count: usize) -> Result<&'a [u8], String> {
         if self.bytes.len() < count {
             return Err("the file ends inside a chunk".to_string());
         }
@@ -134,12 +160,12 @@ impl<'a> Reader<'a> {
         Ok(taken)
     }
 
-    fn u32(&mut self) -> Result<u32, String> {
+    pub fn u32(&mut self) -> Result<u32, String> {
         let bytes = self.take(4)?;
         Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
-    fn string(&mut self) -> Result<String, String> {
+    pub fn string(&mut self) -> Result<String, String> {
         let length = self.u32()? as usize;
         Ok(String::from_utf8_lossy(self.take(length)?).into_owned())
     }

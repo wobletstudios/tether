@@ -1,7 +1,9 @@
 use crate::generate::{self, Extras, Mix, Recipe};
+use crate::grafts;
 use crate::run::{self, Launch, Offer, Session};
+use crate::splice::{self, Graft};
 use rbx_binary::CompressionType;
-use rbx_dom_weak::types::{Attributes, Ref};
+use rbx_dom_weak::types::{Attributes, Ref, SharedString};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -35,11 +37,30 @@ const GENERATED: [(&str, &[(&str, usize)]); 2] = [
 
 const SECONDS_TO_WATCH_A_SECOND_LAUNCH: u64 = 40;
 
+const GRAFTED_UNDER: [&[&str]; 2] = [&["Workspace"], &["ReplicatedStorage", "Grafts", "Inner"]];
+
+const REBUILT_BY_RBX_BINARY: &str = "ThroughRbxBinary";
+
+const ONLY_UNDER_WORKSPACE: [&str; 3] = ["Terrain", "pointerAcross", "targetAcross"];
+
+enum Place {
+    Generated,
+    FromUploads,
+    Spliced,
+}
+
+struct Opened {
+    file: &'static str,
+    bytes: Vec<u8>,
+    offer: Offer,
+}
+
 pub fn run(arguments: &[String]) -> Result<(), String> {
-    let again = match arguments {
-        [] => false,
-        [word] if word == "again" => true,
-        _ => return Err("launch takes nothing, or again".to_string()),
+    let place = match arguments {
+        [] => Place::Generated,
+        [word] if word == "again" => Place::FromUploads,
+        [word] if word == "spliced" => Place::Spliced,
+        _ => return Err("launch takes nothing, again or spliced".to_string()),
     };
     if !Path::new(STUDIO).exists() {
         return Err(format!("Studio is not at {STUDIO}"));
@@ -57,25 +78,31 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         .join(FOLDER);
     fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
 
-    let bytes = if again {
-        rebuild(&key, &folder)?
-    } else {
-        build(&key)?
+    let built_offer = || Offer {
+        experiment: "built".to_string(),
+        arguments: Vec::new(),
     };
-    let place = folder.join(if again {
-        "TetherHarnessAgain.rbxl"
-    } else {
-        "TetherHarness.rbxl"
-    });
-    fs::write(&place, &bytes).map_err(|error| format!("{}: {error}", place.display()))?;
+    let opened = match place {
+        Place::Generated => Opened {
+            file: "TetherHarness.rbxl",
+            bytes: build(&key)?,
+            offer: built_offer(),
+        },
+        Place::FromUploads => Opened {
+            file: "TetherHarnessAgain.rbxl",
+            bytes: rebuild(&key, &folder)?,
+            offer: built_offer(),
+        },
+        Place::Spliced => spliced(&key)?,
+    };
+    let bytes = opened.bytes;
+    let place_file = folder.join(opened.file);
+    fs::write(&place_file, &bytes).map_err(|error| format!("{}: {error}", place_file.display()))?;
     let built = rbx_binary::from_reader(bytes.as_slice()).map_err(|error| error.to_string())?;
 
     let server = Server::http(("127.0.0.1", run::PORT))
         .map_err(|error| format!("port {}: {error}", run::PORT))?;
-    let mut session = Session::new(Offer {
-        experiment: "built".to_string(),
-        arguments: Vec::new(),
-    });
+    let mut session = Session::new(opened.offer);
     session.launch = Some(Launch {
         key,
         built,
@@ -86,10 +113,10 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     });
 
     let launched = Instant::now();
-    let mut studio = open(&place)?;
+    let mut studio = open(&place_file)?;
     eprintln!(
         "launched Studio on {}; waiting for its plugin",
-        place.display()
+        place_file.display()
     );
 
     let outcome = loop {
@@ -119,7 +146,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     println!("the process that was started: {}", state(&mut studio));
     println!("beside the place while it is open: {}", beside(&folder));
 
-    if again {
+    if !matches!(place, Place::Generated) {
         return finish(outcome.ok);
     }
     for (service, upload) in &launch.uploads {
@@ -128,7 +155,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     }
 
     let before = clients(&session);
-    let mut second = open(&place)?;
+    let mut second = open(&place_file)?;
     let deadline = Instant::now() + Duration::from_secs(SECONDS_TO_WATCH_A_SECOND_LAUNCH);
     while Instant::now() < deadline {
         if let Some(request) = server
@@ -157,11 +184,74 @@ fn finish(ok: bool) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err("built failed".to_string())
+        Err("the experiment in the launched window failed".to_string())
     }
 }
 
 fn build(key: &str) -> Result<Vec<u8>, String> {
+    written(&generated(key)?)
+}
+
+fn spliced(key: &str) -> Result<Opened, String> {
+    let mut dom = generated(key)?;
+    let storage = service_in(&dom, "ReplicatedStorage")?;
+    let holder = dom.insert(storage, InstanceBuilder::new("Folder").with_name("Grafts"));
+    dom.insert(holder, InstanceBuilder::new("Folder").with_name("Inner"));
+    let rebuilt = dom.insert(
+        holder,
+        InstanceBuilder::new("Folder").with_name(REBUILT_BY_RBX_BINARY),
+    );
+    let stored = grafts::names()?;
+    for name in &stored {
+        if ONLY_UNDER_WORKSPACE.contains(&name.as_str()) {
+            continue;
+        }
+        let mut read = rbx_binary::from_reader(grafts::get(name)?.as_slice())
+            .map_err(|error| format!("{name}: {error}"))?;
+        let root = read.root().children()[0];
+        if let Some(root) = read.get_by_ref_mut(root) {
+            root.name = name.clone();
+        }
+        read.transfer(root, &mut dom, rebuilt);
+    }
+    let workspace = service_in(&dom, "Workspace")?;
+    dom.insert(
+        workspace,
+        InstanceBuilder::new("MeshPart")
+            .with_name("EmptySharedStringFromRbxBinary")
+            .with_property("PhysicalConfigData", SharedString::new(Vec::new())),
+    );
+    let base = written(&dom)?;
+
+    let mut grafts = Vec::new();
+    let mut paths = Vec::new();
+    for name in stored {
+        let bytes = grafts::get(&name)?;
+        let parents = if ONLY_UNDER_WORKSPACE.contains(&name.as_str()) {
+            &GRAFTED_UNDER[..1]
+        } else {
+            &GRAFTED_UNDER[..]
+        };
+        for under in parents {
+            paths.push(format!("{}/{name}", under.join("/")));
+            grafts.push(Graft {
+                under: under.iter().map(|name| name.to_string()).collect(),
+                name: name.clone(),
+                bytes: bytes.clone(),
+            });
+        }
+    }
+    Ok(Opened {
+        file: "TetherSpliced.rbxl",
+        bytes: splice::splice(&base, &grafts)?,
+        offer: Offer {
+            experiment: "spliced".to_string(),
+            arguments: paths,
+        },
+    })
+}
+
+fn generated(key: &str) -> Result<WeakDom, String> {
     let mut dom = services(key);
     for (service, mixes) in GENERATED {
         let recipe = Recipe {
@@ -182,7 +272,7 @@ fn build(key: &str) -> Result<Vec<u8>, String> {
         let parent = service_in(&dom, service)?;
         dom.insert(parent, generate::generated(&recipe));
     }
-    written(&dom)
+    Ok(dom)
 }
 
 fn rebuild(key: &str, folder: &Path) -> Result<Vec<u8>, String> {

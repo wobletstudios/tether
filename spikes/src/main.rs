@@ -2,12 +2,14 @@ mod chunks;
 mod compare;
 mod forms;
 mod generate;
+mod grafts;
 mod launch;
 mod plugin;
 mod reflection;
 mod report;
 mod run;
 mod socket;
+mod splice;
 mod store;
 
 use std::env;
@@ -36,9 +38,11 @@ Commands:
                                      rbx_binary reads, as JSON
   run <experiment> [argument]...     Hand an experiment to the harness plugin in an open Studio window,
                                      serve what it asks for, and print what it found
-  launch [again]                     Build a place holding a launch key, open it in Studio, and have the
+  launch [again|spliced]             Build a place holding a launch key, open it in Studio, and have the
                                      plugin there compare what the engine made of it with what was built;
-                                     with again, build the place from what the engine sent back last time
+                                     with again, build the place from what the engine sent back last time;
+                                     with spliced, splice the model files `run splice` stored into the
+                                     place and have the plugin compare each with its file
   plugin install                     Pack the Luau in plugin/ into a model in Studio's plugins folder,
                                      replacing any copy installed before
   plugin uninstall                   Remove that model

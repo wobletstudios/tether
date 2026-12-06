@@ -1,6 +1,7 @@
 use crate::compare;
 use crate::forms;
 use crate::generate;
+use crate::grafts;
 use crate::reflection;
 use crate::report;
 use crate::socket;
@@ -182,6 +183,21 @@ impl Session {
             ("GET", "/stored") => match store::get(Path::new(STORE), query) {
                 Ok(body) => Reply { status: 200, body },
                 Err(refusal) => Reply::refusal(404, &refusal),
+            },
+            ("POST", "/graft") => match grafts::put(query, body) {
+                Ok(said) => Reply {
+                    status: 200,
+                    body: said.into_bytes(),
+                },
+                Err(refusal) => Reply::refusal(400, &refusal),
+            },
+            ("GET", "/graft") => match grafts::get(query) {
+                Ok(body) => Reply { status: 200, body },
+                Err(refusal) => Reply::refusal(404, &refusal),
+            },
+            ("GET", "/spliced.rbxm") => match grafts::model(query) {
+                Ok(body) => Reply { status: 200, body },
+                Err(refusal) => Reply::refusal(400, &refusal),
             },
             ("POST", "/dump") => Reply::json(&report::dump(body)),
             ("POST", "/echo") => Reply {
