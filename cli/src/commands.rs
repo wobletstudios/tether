@@ -2,7 +2,7 @@ use crate::core::journal::Origin;
 use crate::core::{Authority, Core};
 use crate::files::Files;
 use crate::project::Project;
-use crate::{place, sourcemap};
+use crate::{place, plugin, sourcemap, studio};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +15,11 @@ pub struct Build {
 pub struct Sourcemap {
     pub project: PathBuf,
     pub output: Option<PathBuf>,
+}
+
+pub enum Plugin {
+    Install,
+    Uninstall,
 }
 
 pub fn build(arguments: &Build) -> Result<(), String> {
@@ -53,6 +58,24 @@ pub fn sourcemap(arguments: &Sourcemap) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+pub fn plugin(action: &Plugin) -> Result<(), String> {
+    let folder = studio::plugins_folder()?;
+    match action {
+        Plugin::Install => {
+            let installed = plugin::install(&folder)?;
+            println!(
+                "Installed the Studio plugin at {}. Restart Studio to load it.",
+                installed.display()
+            );
+        }
+        Plugin::Uninstall => match plugin::uninstall(&folder)? {
+            Some(removed) => println!("Removed {}.", removed.display()),
+            None => println!("The Studio plugin was not installed."),
+        },
+    }
+    Ok(())
 }
 
 struct Read<'a> {

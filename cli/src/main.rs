@@ -4,6 +4,7 @@ mod commands;
 mod core;
 mod files;
 mod place;
+mod plugin;
 mod project;
 mod reflection;
 mod server;
@@ -25,6 +26,7 @@ fn main() -> ExitCode {
             println!("tether {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        Ok(Command::Plugin(action)) => commands::plugin(&action),
         Ok(Command::Build(build)) => commands::build(&build),
         Ok(Command::Sourcemap(sourcemap)) => commands::sourcemap(&sourcemap),
         Err(problem) => Err(format!("{problem}\n\n{}", arguments::HELP)),

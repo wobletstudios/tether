@@ -1,4 +1,4 @@
-use crate::commands::{Build, Sourcemap};
+use crate::commands::{Build, Plugin, Sourcemap};
 use crate::project::DEFAULT_FILE;
 use std::path::PathBuf;
 
@@ -8,6 +8,7 @@ tether keeps a Roblox project's files and a Studio place in step.
 Usage:
   tether build     [--project FILE] --output FILE [--strict]
   tether sourcemap [--project FILE] [--output FILE]
+  tether plugin    install | uninstall
   tether help
 
 Options:
@@ -20,6 +21,7 @@ Options:
 pub enum Command {
     Build(Build),
     Sourcemap(Sourcemap),
+    Plugin(Plugin),
     Help,
     Version,
 }
@@ -38,6 +40,13 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
     let allowed: &[&str] = match command.as_str() {
         "help" | "--help" | "-h" => return Ok(Command::Help),
         "version" | "--version" | "-V" => return Ok(Command::Version),
+        "plugin" => {
+            return match rest {
+                [action] if action == "install" => Ok(Command::Plugin(Plugin::Install)),
+                [action] if action == "uninstall" => Ok(Command::Plugin(Plugin::Uninstall)),
+                _ => Err("`tether plugin` takes `install` or `uninstall`".to_string()),
+            };
+        }
         "build" => &["--project", "--output", "--strict"],
         "sourcemap" => &["--project", "--output"],
         other => return Err(format!("`{other}` is not a tether command")),
@@ -127,6 +136,22 @@ mod tests {
         assert_eq!(
             refusal(&["sourcemap", "--strict"]),
             "`--strict` is not an option of `tether sourcemap`"
+        );
+    }
+
+    #[test]
+    fn the_plugin_command_takes_one_action() {
+        assert!(matches!(
+            parsed(&["plugin", "install"]),
+            Ok(Command::Plugin(Plugin::Install))
+        ));
+        assert!(matches!(
+            parsed(&["plugin", "uninstall"]),
+            Ok(Command::Plugin(Plugin::Uninstall))
+        ));
+        assert_eq!(
+            parsed(&["plugin"]).err().unwrap(),
+            "`tether plugin` takes `install` or `uninstall`"
         );
     }
 

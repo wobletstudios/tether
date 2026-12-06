@@ -25,3 +25,7 @@ zstd = "0.13"
 
 [dev-dependencies]
 tempfile = "3"
+
+[build-dependencies]
+rbx_binary = "3"
+rbx_dom_weak = "4"
