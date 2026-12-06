@@ -8,6 +8,7 @@ repository = "https://github.com/wobletstudios/tether"
 publish = false
 
 [dependencies]
+base64 = "0.22"
 globset = "0.4"
 lz4_flex = "0.13"
 notify = "8"
@@ -19,6 +20,7 @@ rbx_reflection_database = "3"
 rbx_types = { version = "3", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+sha1 = "0.10"
 zstd = "0.13"
 
 [dev-dependencies]

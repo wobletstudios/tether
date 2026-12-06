@@ -6,6 +6,7 @@ mod files;
 mod place;
 mod project;
 mod reflection;
+mod server;
 mod sourcemap;
 mod wire;
 
