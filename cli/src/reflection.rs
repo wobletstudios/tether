@@ -3,6 +3,7 @@ use rbx_reflection::{
     ClassDescriptor, ClassTag, PropertyDescriptor, PropertyKind, PropertySerialization,
     ReflectionDatabase, Scriptability,
 };
+use std::collections::BTreeMap;
 
 const NEVER_COMPARED: [&str; 5] = [
     "ScriptGuid",
@@ -13,6 +14,12 @@ const NEVER_COMPARED: [&str; 5] = [
 ];
 
 const PARENT: &str = "Parent";
+
+const FIXED_IN_PLACE: [&str; 3] = [
+    "DataModel",
+    "StarterPlayerScripts",
+    "StarterCharacterScripts",
+];
 
 const FILLED_BY_THE_ENGINE: [Filled; 1] = [Filled {
     class: "Model",
@@ -38,6 +45,19 @@ pub fn is_a(class_name: &str, ancestor: &str) -> bool {
 
 pub fn is_service(class_name: &str) -> bool {
     class(class_name).is_some_and(|descriptor| descriptor.tags.contains(&ClassTag::Service))
+}
+
+pub fn is_fixed_in_place(class_name: &str) -> bool {
+    is_service(class_name) || FIXED_IN_PLACE.contains(&class_name)
+}
+
+pub fn classes_with_references() -> BTreeMap<&'static str, Vec<&'static str>> {
+    database()
+        .classes
+        .keys()
+        .map(|&class| (class, reference_properties(class)))
+        .filter(|(_, properties)| !properties.is_empty())
+        .collect()
 }
 
 pub fn is_script(class_name: &str) -> bool {
@@ -212,6 +232,16 @@ mod tests {
         assert!(reference_properties("Model").contains(&"PrimaryPart"));
         assert!(reference_properties("WeldConstraint").contains(&"Part0"));
         assert!(reference_properties("Folder").is_empty());
+    }
+
+    #[test]
+    fn services_and_the_place_itself_are_fixed_in_place() {
+        assert!(is_fixed_in_place("DataModel"));
+        assert!(is_fixed_in_place("ReplicatedStorage"));
+        assert!(is_fixed_in_place("StarterPlayerScripts"));
+        assert!(!is_fixed_in_place("Folder"));
+        assert!(classes_with_references().contains_key("ObjectValue"));
+        assert!(!classes_with_references().contains_key("Folder"));
     }
 
     #[test]
