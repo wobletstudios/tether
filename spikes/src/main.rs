@@ -32,6 +32,8 @@ Commands:
                                                        way an older Studio saved them
   chunks <file>                      List the chunks of a .rbxm or .rbxl: size stored, size unpacked,
                                      compression, and the class or property each one holds
+  dump <file>                        Print every instance of a .rbxm or .rbxl with the properties
+                                     rbx_binary reads, as JSON
   run <experiment> [argument]...     Hand an experiment to the harness plugin in an open Studio window,
                                      serve what it asks for, and print what it found
   launch [again]                     Build a place holding a launch key, open it in Studio, and have the
@@ -64,6 +66,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
     match command.as_str() {
         "generate" => generate::run(rest),
         "chunks" => chunks::run(rest),
+        "dump" => report::run(rest),
         "run" => run::run(rest),
         "launch" => launch::run(rest),
         "plugin" => plugin::run(rest),

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::fs;
 
 const LONGEST_VALUE_SHOWN: usize = 160;
 
@@ -18,6 +19,16 @@ struct Listener;
 struct Read {
     dom: Result<WeakDom, rbx_binary::DecodeError>,
     heard: Vec<String>,
+}
+
+pub fn run(arguments: &[String]) -> Result<(), String> {
+    let [file] = arguments else {
+        return Err("dump needs one file".to_string());
+    };
+    let bytes = fs::read(file).map_err(|error| format!("{file}: {error}"))?;
+    let dumped = serde_json::to_string_pretty(&dump(&bytes)).map_err(|error| error.to_string())?;
+    println!("{dumped}");
+    Ok(())
 }
 
 pub fn describe(bytes: &[u8]) -> Vec<String> {
