@@ -7,6 +7,7 @@ mod place;
 mod project;
 mod reflection;
 mod sourcemap;
+mod wire;
 
 use arguments::Command;
 use std::process::ExitCode;
