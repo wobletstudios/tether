@@ -1,11 +1,15 @@
+use crate::compare;
 use crate::generate;
 use crate::reflection;
 use crate::report;
 use crate::socket;
+use rbx_dom_weak::WeakDom;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 use tiny_http::{Header, Request, Response, Server};
 
-const PORT: u16 = 34890;
+pub const PORT: u16 = 34890;
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Offer {
@@ -27,7 +31,17 @@ pub struct Reply {
 
 pub struct Session {
     offer: Option<Offer>,
-    outcome: Option<Outcome>,
+    pub outcome: Option<Outcome>,
+    pub launch: Option<Launch>,
+}
+
+pub struct Launch {
+    pub key: String,
+    pub built: WeakDom,
+    pub first_seen: Option<Instant>,
+    pub read_on_first_line: bool,
+    pub clients: BTreeSet<String>,
+    pub uploads: BTreeMap<String, Vec<u8>>,
 }
 
 pub fn run(arguments: &[String]) -> Result<(), String> {
@@ -43,26 +57,8 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     eprintln!("waiting for the harness plugin in an open Studio window");
 
     loop {
-        let mut request = server.recv().map_err(|error| error.to_string())?;
-        if let Some(key) = socket_key(&request) {
-            let accept = Header::from_bytes("Sec-WebSocket-Accept", socket::accept_key(&key))
-                .map_err(|()| "the accept key is not a header value".to_string())?;
-            let mut stream = request.upgrade("websocket", Response::empty(101).with_header(accept));
-            if let Err(error) = socket::echo(&mut stream) {
-                eprintln!("the socket ended: {error}");
-            }
-            continue;
-        }
-        let mut body = Vec::new();
-        request
-            .as_reader()
-            .read_to_end(&mut body)
-            .map_err(|error| error.to_string())?;
-
-        let reply = session.answer(request.method().as_str(), request.url(), &body);
-        request
-            .respond(Response::from_data(reply.body).with_status_code(reply.status))
-            .map_err(|error| error.to_string())?;
+        let request = server.recv().map_err(|error| error.to_string())?;
+        serve(&mut session, request)?;
 
         if let Some(outcome) = session.outcome.take() {
             for line in &outcome.lines {
@@ -77,20 +73,77 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     }
 }
 
+pub fn serve(session: &mut Session, mut request: Request) -> Result<(), String> {
+    if let Some(key) = socket_key(&request) {
+        let accept = Header::from_bytes("Sec-WebSocket-Accept", socket::accept_key(&key))
+            .map_err(|()| "the accept key is not a header value".to_string())?;
+        let mut stream = request.upgrade("websocket", Response::empty(101).with_header(accept));
+        if let Err(error) = socket::echo(&mut stream) {
+            eprintln!("the socket ended: {error}");
+        }
+        return Ok(());
+    }
+
+    let mut body = Vec::new();
+    request
+        .as_reader()
+        .read_to_end(&mut body)
+        .map_err(|error| error.to_string())?;
+
+    let reply = session.answer(request.method().as_str(), request.url(), &body);
+    request
+        .respond(Response::from_data(reply.body).with_status_code(reply.status))
+        .map_err(|error| error.to_string())
+}
+
 impl Session {
     pub fn new(offer: Offer) -> Session {
         Session {
             offer: Some(offer),
             outcome: None,
+            launch: None,
+        }
+    }
+
+    fn next(&mut self, query: &str) -> Reply {
+        if let Some(launch) = &mut self.launch {
+            let value = |name: &str| {
+                query
+                    .split('&')
+                    .filter_map(|pair| pair.split_once('='))
+                    .find(|&(key, _)| key == name)
+                    .map_or("", |(_, value)| value)
+            };
+            if value("now") != launch.key {
+                return Reply::empty(204);
+            }
+            launch.clients.insert(value("client").to_string());
+            if launch.first_seen.is_none() {
+                launch.first_seen = Some(Instant::now());
+                launch.read_on_first_line = value("launch") == launch.key;
+            }
+        }
+        match self.offer.take() {
+            Some(offer) => Reply::json(&offer),
+            None => Reply::empty(204),
         }
     }
 
     pub fn answer(&mut self, method: &str, url: &str, body: &[u8]) -> Reply {
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
         match (method, path) {
-            ("GET", "/next") => match self.offer.take() {
-                Some(offer) => Reply::json(&offer),
-                None => Reply::empty(204),
+            ("GET", "/next") => self.next(query),
+            ("POST", "/compare") => match &mut self.launch {
+                Some(launch) => {
+                    launch.uploads.insert(query.to_string(), body.to_vec());
+                    Reply {
+                        status: 200,
+                        body: compare::against(&launch.built, query, body)
+                            .join("\n")
+                            .into_bytes(),
+                    }
+                }
+                None => Reply::refusal(404, "nothing was built to compare with"),
             },
             ("GET", "/generate.rbxm") => match generated(query) {
                 Ok(body) => Reply { status: 200, body },
@@ -208,6 +261,28 @@ mod tests {
             r#"{"experiment":"load","arguments":["Part=3"]}"#
         );
         assert_eq!(second, Reply::empty(204));
+    }
+
+    #[test]
+    fn a_launch_hands_the_experiment_only_to_the_window_holding_its_key() {
+        let mut session = session();
+        session.launch = Some(Launch {
+            key: "abc".to_string(),
+            built: WeakDom::new(rbx_dom_weak::InstanceBuilder::new("DataModel")),
+            first_seen: None,
+            read_on_first_line: false,
+            clients: BTreeSet::new(),
+            uploads: BTreeMap::new(),
+        });
+
+        let other = session.answer("GET", "/next?launch=&now=&client=one", b"");
+        let launched = session.answer("GET", "/next?launch=abc&now=abc&client=two", b"");
+
+        assert_eq!(other, Reply::empty(204));
+        assert_eq!(launched.status, 200);
+        let launch = session.launch.unwrap();
+        assert!(launch.read_on_first_line);
+        assert_eq!(launch.clients.into_iter().collect::<Vec<String>>(), ["two"]);
     }
 
     #[test]

@@ -5,6 +5,12 @@ export type Offer = {
     arguments: { string },
 }
 
+export type Window = {
+    client: string,
+    launchKeyOnFirstLine: string,
+    launchKey: string,
+}
+
 export type Outcome = {
     ok: boolean,
     lines: { string },
@@ -30,9 +36,10 @@ end
 
 local server = {}
 
-function server.next(): Offer?
+function server.next(window: Window): Offer?
+    local url: string = `{ROOT}/next?launch={window.launchKeyOnFirstLine}&now={window.launchKey}&client={window.client}`
     local answered: boolean, response: any = pcall(function(): any
-        return httpService:RequestAsync({ Url = ROOT .. "/next", Method = "GET" })
+        return httpService:RequestAsync({ Url = url, Method = "GET" })
     end)
     if not answered or response.StatusCode ~= 200 then
         return nil

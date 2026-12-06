@@ -1,4 +1,9 @@
+local LAUNCH_KEY_ATTRIBUTE: string = "TetherLaunch"
+local launchKeyOnFirstLine: string = game:GetService("ServerStorage"):GetAttribute(LAUNCH_KEY_ATTRIBUTE) or ""
+
+local httpService = game:GetService("HttpService")
 local runService = game:GetService("RunService")
+local serverStorage = game:GetService("ServerStorage")
 
 local server = require("@self/Server")
 
@@ -6,6 +11,7 @@ type Experiment = (arguments: { string }, note: (line: string) -> ()) -> ()
 
 local EXPERIMENTS: { [string]: Experiment } = {
     archivable = require("@self/Experiments/Archivable"),
+    built = require("@self/Experiments/Built"),
     calls = require("@self/Experiments/Calls"),
     changed = require("@self/Experiments/Changed"),
     copies = require("@self/Experiments/Copies"),
@@ -64,13 +70,18 @@ if not runService:IsEdit() then
 end
 
 local looking: boolean = true
+local client: string = httpService:GenerateGUID(false)
 
 plugin.Unloading:Connect(function(): ()
     looking = false
 end)
 
 while looking do
-    local offer: server.Offer? = server.next()
+    local offer: server.Offer? = server.next({
+        client = client,
+        launchKeyOnFirstLine = launchKeyOnFirstLine,
+        launchKey = serverStorage:GetAttribute(LAUNCH_KEY_ATTRIBUTE) or "",
+    })
     if offer then
         pcall(server.result, run(offer))
     end

@@ -1,5 +1,7 @@
 mod chunks;
+mod compare;
 mod generate;
+mod launch;
 mod plugin;
 mod reflection;
 mod report;
@@ -22,10 +24,14 @@ Commands:
                                        stale           each carries a property the engine never had
                                        retyped         Anchored is written as a string
                                        mesh            each MeshPart carries a mesh id
+                                       rich            each part is turned, coloured and given a material
   chunks <file>                      List the chunks of a .rbxm or .rbxl: size stored, size unpacked,
                                      compression, and the class or property each one holds
   run <experiment> [argument]...     Hand an experiment to the harness plugin in an open Studio window,
                                      serve what it asks for, and print what it found
+  launch [again]                     Build a place holding a launch key, open it in Studio, and have the
+                                     plugin there compare what the engine made of it with what was built;
+                                     with again, build the place from what the engine sent back last time
   plugin install                     Pack the Luau in plugin/ into a model in Studio's plugins folder,
                                      replacing any copy installed before
   plugin uninstall                   Remove that model
@@ -54,6 +60,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
         "generate" => generate::run(rest),
         "chunks" => chunks::run(rest),
         "run" => run::run(rest),
+        "launch" => launch::run(rest),
         "plugin" => plugin::run(rest),
         "-h" | "--help" => {
             print!("{HELP}");
