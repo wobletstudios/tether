@@ -496,7 +496,7 @@ alone(id):                                     # an alone owner
 | Form | Writes |
 | --- | --- |
 | `Project` | Nothing. |
-| `Directory` | Its meta file `folder/init.meta.json`, with `className` unless the class is `Folder` or the project node gives a `$className` or an inferred one; and `folder/.gitkeep` (empty) only when there is no meta file and the instance has no children, else `None` for it. |
+| `Directory` | Its meta file `folder/init.meta.json`, with `className` unless the class is `Folder` or the project node gives a `$className` (a service the project only gives a `$path` has its class written, although reading could infer it from the name); and `folder/.gitkeep` (empty) only when there is no meta file and the instance has no children, else `None` for it. |
 | `Script(kind)` | The file, from `Source` (empty when absent), through `script::written`: if the file on disk has any `\r\n`, every line ending is written as `\r\n`, else the text as it is. And the meta file, leaving out `Source`, and `RunContext` when it equals what the ending implies. |
 | `Model` | The model file, and for a nested model a meta file. See [Model files](#model-files). |
 

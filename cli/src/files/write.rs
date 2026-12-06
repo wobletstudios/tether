@@ -591,14 +591,8 @@ impl Files<'_> {
         match source.form {
             Form::Project => Ok(Vec::new()),
             Form::Directory => {
-                let parent_class = tree
-                    .parent(placed.id)
-                    .and_then(|parent| tree.instance(parent))
-                    .map(|parent| parent.class.as_str());
-                let class_is_given = class == FOLDER
-                    || node.is_some_and(|node| {
-                        node.class_name.is_some() || read::inferred(name, parent_class).is_some()
-                    });
+                let class_is_given =
+                    class == FOLDER || node.is_some_and(|node| node.class_name.is_some());
                 let meta = meta::written(
                     &meta::Kept {
                         class,

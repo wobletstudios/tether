@@ -193,6 +193,38 @@ mod tests {
     }
 
     #[test]
+    fn a_service_a_path_names_keeps_its_class_in_its_meta_file() {
+        let folder = laid_out(&[(
+            "lighting/init.meta.json",
+            br#"{ "className": "Lighting", "properties": { "Brightness": 3 } }"#,
+        )]);
+        let project = project(
+            &folder,
+            r#"{
+                "name": "game",
+                "tree": { "$className": "DataModel", "Lighting": { "$path": "lighting" } }
+            }"#,
+        );
+        let arguments = Unpack {
+            project: project.file.clone(),
+            input: saved(
+                InstanceBuilder::new("DataModel").with_child(
+                    InstanceBuilder::new("Lighting")
+                        .with_child(InstanceBuilder::new("Folder").with_name("Presets")),
+                ),
+                &folder,
+            ),
+            yes: true,
+        };
+
+        unpack(&arguments).unwrap();
+
+        let meta = fs::read_to_string(folder.path().join("lighting/init.meta.json")).unwrap();
+        assert!(meta.contains(r#""className": "Lighting""#), "{meta}");
+        assert_eq!(unpack(&arguments), Ok(()));
+    }
+
+    #[test]
     fn a_service_the_place_lacks_keeps_its_files() {
         let folder = laid_out(&[("src/Maths.luau", b"return 1\n")]);
 

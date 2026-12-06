@@ -353,7 +353,7 @@ pub struct Rooted<'a> {
     pub node: &'a Node,
 }
 
-pub fn inferred<'a>(name: &'a str, parent: Option<&str>) -> Option<&'a str> {
+fn inferred<'a>(name: &'a str, parent: Option<&str>) -> Option<&'a str> {
     let is_named_for_its_class = match parent {
         Some(PLACE) => reflection::is_service(name),
         Some(STARTER_PLAYER) => STARTER_PLAYER_CHILDREN.contains(&name),
