@@ -1,4 +1,5 @@
 # Build files
+/cli/target
 /spikes/target
 
 # What the harness writes

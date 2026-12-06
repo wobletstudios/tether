@@ -1,0 +1,17 @@
+[package]
+name = "tether"
+version = "0.1.0"
+edition = "2024"
+description = "Keeps a Roblox project's files and a Studio place in step"
+license = "MIT"
+repository = "https://github.com/wobletstudios/tether"
+publish = false
+
+[dependencies]
+log = "0.4"
+lz4_flex = "0.13"
+rbx_binary = "3"
+rbx_dom_weak = "4"
+rbx_reflection = "7"
+rbx_reflection_database = "3"
+zstd = "0.13"

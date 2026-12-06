@@ -1,0 +1,230 @@
+use rbx_dom_weak::types::{Variant, VariantType};
+use rbx_reflection::{
+    ClassDescriptor, ClassTag, PropertyDescriptor, PropertyKind, PropertySerialization,
+    ReflectionDatabase, Scriptability,
+};
+
+const NEVER_COMPARED: [&str; 5] = [
+    "ScriptGuid",
+    "SerializedOverrides",
+    "ExplorerIconContent",
+    "UniqueId",
+    "HistoryId",
+];
+
+const PARENT: &str = "Parent";
+
+const FILLED_BY_THE_ENGINE: [Filled; 1] = [Filled {
+    class: "Model",
+    property: "WorldPivotData",
+}];
+
+struct Filled {
+    class: &'static str,
+    property: &'static str,
+}
+
+pub fn database() -> &'static ReflectionDatabase<'static> {
+    rbx_reflection_database::get().unwrap_or_else(|_| rbx_reflection_database::get_bundled())
+}
+
+pub fn class(name: &str) -> Option<&'static ClassDescriptor<'static>> {
+    database().classes.get(name)
+}
+
+pub fn is_a(class_name: &str, ancestor: &str) -> bool {
+    lineage(class_name).any(|descriptor| descriptor.name == ancestor)
+}
+
+pub fn is_service(class_name: &str) -> bool {
+    class(class_name).is_some_and(|descriptor| descriptor.tags.contains(&ClassTag::Service))
+}
+
+pub fn is_script(class_name: &str) -> bool {
+    is_a(class_name, "LuaSourceContainer")
+}
+
+pub fn property(class_name: &str, name: &str) -> Option<&'static PropertyDescriptor<'static>> {
+    let found = as_saved(class_name, name)?;
+    match &found.kind {
+        PropertyKind::Alias { alias_for } => as_saved(class_name, alias_for),
+        _ => Some(found),
+    }
+}
+
+pub fn canonical_name<'a>(class_name: &str, name: &'a str) -> &'a str {
+    match as_saved(class_name, name).map(|found| &found.kind) {
+        Some(PropertyKind::Alias { alias_for }) => alias_for,
+        _ => name,
+    }
+}
+
+pub fn stored_type(class_name: &str, name: &str) -> Option<VariantType> {
+    let found = property(class_name, name)?;
+    if let PropertyKind::Canonical {
+        serialization: PropertySerialization::SerializesAs(saved),
+    } = &found.kind
+        && let Some(saved) = as_saved(class_name, saved)
+    {
+        return Some(saved.data_type.ty());
+    }
+    Some(found.data_type.ty())
+}
+
+pub fn enum_of(class_name: &str, name: &str) -> Option<&'static str> {
+    match &property(class_name, name)?.data_type {
+        rbx_reflection::DataType::Enum(enumeration) => Some(enumeration),
+        _ => None,
+    }
+}
+
+pub fn enum_item(enumeration: &str, item: &str) -> Option<u32> {
+    database().enums.get(enumeration)?.items.get(item).copied()
+}
+
+pub fn enum_item_name(enumeration: &str, value: u32) -> Option<&'static str> {
+    database()
+        .enums
+        .get(enumeration)?
+        .items
+        .iter()
+        .find(|&(_, &number)| number == value)
+        .map(|(&name, _)| name)
+}
+
+pub fn is_saved(class_name: &str, name: &str) -> bool {
+    !matches!(
+        property(class_name, name).map(|found| &found.kind),
+        Some(PropertyKind::Canonical {
+            serialization: PropertySerialization::DoesNotSerialize
+        })
+    )
+}
+
+pub fn default_of(class_name: &str, name: &str) -> Option<&'static Variant> {
+    lineage(class_name).find_map(|descriptor| descriptor.default_properties.get(name))
+}
+
+pub fn scripts_can_write(class_name: &str, name: &str) -> bool {
+    property(class_name, name)
+        .is_some_and(|found| matches!(found.scriptability, Scriptability::ReadWrite))
+}
+
+pub fn reference_properties(class_name: &str) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = lineage(class_name)
+        .flat_map(|descriptor| descriptor.properties.values())
+        .filter(|found| matches!(found.kind, PropertyKind::Canonical { .. }))
+        .filter(|found| found.data_type.ty() == VariantType::Ref && found.name != PARENT)
+        .filter(|found| {
+            matches!(
+                found.scriptability,
+                Scriptability::ReadWrite | Scriptability::Read
+            )
+        })
+        .map(|found| found.name)
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+pub fn is_compared(name: &str) -> bool {
+    !NEVER_COMPARED.contains(&name)
+}
+
+pub fn is_filled_by_the_engine(class_name: &str, name: &str) -> bool {
+    FILLED_BY_THE_ENGINE
+        .iter()
+        .any(|filled| filled.property == name && is_a(class_name, filled.class))
+}
+
+fn as_saved(class_name: &str, name: &str) -> Option<&'static PropertyDescriptor<'static>> {
+    lineage(class_name).find_map(|descriptor| descriptor.properties.get(name))
+}
+
+fn lineage(class_name: &str) -> impl Iterator<Item = &'static ClassDescriptor<'static>> {
+    let database = database();
+    std::iter::successors(database.classes.get(class_name), move |descriptor| {
+        descriptor
+            .superclass
+            .and_then(|name| database.classes.get(name))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_class_is_itself_and_each_class_above_it() {
+        assert!(is_a("WedgePart", "WedgePart"));
+        assert!(is_a("WedgePart", "BasePart"));
+        assert!(!is_a("Folder", "BasePart"));
+        assert!(!is_a("NoSuchClass", "Instance"));
+    }
+
+    #[test]
+    fn services_and_scripts_are_told_apart_from_the_rest() {
+        assert!(is_service("Workspace"));
+        assert!(!is_service("Folder"));
+        assert!(is_script("ModuleScript"));
+        assert!(!is_script("Part"));
+    }
+
+    #[test]
+    fn a_property_is_found_on_the_class_that_declares_it() {
+        assert_eq!(property("Part", "Anchored").unwrap().name, "Anchored");
+        assert!(property("Part", "NoSuchProperty").is_none());
+    }
+
+    #[test]
+    fn a_saved_name_leads_to_the_name_scripts_use() {
+        assert_eq!(canonical_name("Part", "Color3uint8"), "Color");
+        assert_eq!(canonical_name("Part", "Color"), "Color");
+        assert_eq!(canonical_name("Part", "Made up"), "Made up");
+    }
+
+    #[test]
+    fn the_stored_type_is_the_one_files_hold() {
+        assert_eq!(stored_type("Part", "Color"), Some(VariantType::Color3uint8));
+        assert_eq!(stored_type("Part", "Anchored"), Some(VariantType::Bool));
+        assert_eq!(stored_type("Part", "NoSuchProperty"), None);
+    }
+
+    #[test]
+    fn a_default_comes_from_the_nearest_class_that_gives_one() {
+        assert_eq!(default_of("Part", "Anchored"), Some(&Variant::Bool(false)));
+        assert_eq!(default_of("Part", "NoSuchProperty"), None);
+    }
+
+    #[test]
+    fn an_enum_item_is_found_by_name_and_by_value() {
+        let enumeration = enum_of("Part", "Material").unwrap();
+
+        assert_eq!(enumeration, "Material");
+        let plastic = enum_item(enumeration, "Plastic").unwrap();
+        assert_eq!(enum_item_name(enumeration, plastic), Some("Plastic"));
+        assert_eq!(enum_item(enumeration, "NoSuchItem"), None);
+    }
+
+    #[test]
+    fn reference_properties_include_inherited_ones_scripts_can_read() {
+        assert!(reference_properties("Model").contains(&"PrimaryPart"));
+        assert!(reference_properties("WeldConstraint").contains(&"Part0"));
+        assert!(reference_properties("Folder").is_empty());
+    }
+
+    #[test]
+    fn scripts_cannot_write_what_the_engine_keeps_to_itself() {
+        assert!(scripts_can_write("Part", "Anchored"));
+        assert!(!scripts_can_write("MeshPart", "MeshId"));
+    }
+
+    #[test]
+    fn engine_owned_properties_stay_out_of_comparisons() {
+        assert!(!is_compared("ScriptGuid"));
+        assert!(is_compared("Anchored"));
+        assert!(is_filled_by_the_engine("Model", "WorldPivotData"));
+        assert!(!is_filled_by_the_engine("Model", "PrimaryPart"));
+    }
+}
