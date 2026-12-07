@@ -79,16 +79,14 @@ local function header(scope: flux.Scope, props: Props): Frame
                 end),
             },
 
-            scope:hydrate(label(scope, {
+            label(scope, {
                 layoutOrder = 2,
 
                 text = WORDMARK,
                 font = theme.boldFont,
                 size = theme.titleTextSize,
-                color = theme.onBrand,
-            })) {
-                scope:element "UIGradient" { Color = theme.brandGradient },
-            },
+                color = colors.brightText,
+            }),
         },
 
         scope:element "Frame" {

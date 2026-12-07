@@ -27,7 +27,7 @@ local function textButton(scope: flux.Scope, props: Props): TextButton
     local colors: theme.Colors = theme.colors(scope)
     local solid: boolean = props.style == "solid"
 
-    local fillColor: flux.UsedAs<Color3> = if solid then theme.onBrand else colors.buttonHover
+    local fillColor: flux.UsedAs<Color3> = if solid then theme.white else colors.buttonHover
     local fillAlpha: number = FILL_ALPHA[props.style]
 
     local hovering: flux.Value<boolean> = scope:value(false)
@@ -97,8 +97,6 @@ local function textButton(scope: flux.Scope, props: Props): TextButton
                 PaddingLeft = UDim.new(0, SIDE_PADDING),
                 PaddingRight = UDim.new(0, SIDE_PADDING),
             },
-
-            if solid then scope:element "UIGradient" { Color = theme.onBrandGradient } else nil,
         },
 
         scope:hydrate(press.layer) { ZIndex = 4 },

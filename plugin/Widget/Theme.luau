@@ -20,10 +20,10 @@ export type Colors = {
     danger: flux.Computed<Color3>,
 }
 
+-- The logos in images/ are drawn in this red; change them together.
 local WHITE: Color3 = Color3.fromRGB(255, 255, 255)
-local BRAND_TOP: Color3 = Color3.fromHex("#E13835")
-local BRAND_BOTTOM: Color3 = Color3.fromHex("#B3261F")
-local TINT: Color3 = Color3.fromHex("#FFD9D6")
+local BRAND_TOP: Color3 = Color3.fromHex("#D83740")
+local BRAND_BOTTOM: Color3 = Color3.fromHex("#B50007")
 
 local FONTS: string = "rbxasset://fonts/families"
 local NO_COLORS: string = "[Tether]: no colours here; build this under theme.provide"
@@ -31,9 +31,10 @@ local NO_COLORS: string = "[Tether]: no colours here; build this under theme.pro
 local context: flux.Context<Colors?> = flux.context(nil :: Colors?)
 
 local theme = {
-    onBrand = WHITE,
+    white = WHITE,
+
     brandGradient = ColorSequence.new(BRAND_TOP, BRAND_BOTTOM),
-    onBrandGradient = ColorSequence.new(WHITE, TINT),
+    onBrand = WHITE,
 
     mainFont = Font.new(`{FONTS}/Montserrat.json`, Enum.FontWeight.Medium),
     boldFont = Font.new(`{FONTS}/Montserrat.json`, Enum.FontWeight.Bold),

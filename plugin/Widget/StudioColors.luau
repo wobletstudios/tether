@@ -4,12 +4,12 @@ local theme = require("./Theme")
 
 local DARK: string = "Dark"
 
-local SUCCESS_ON_DARK: string = "#56D364"
-local SUCCESS_ON_LIGHT: string = "#1A7F37"
-local CAUTION_ON_DARK: string = "#FFB042"
-local CAUTION_ON_LIGHT: string = "#B35900"
-local DANGER_ON_DARK: string = "#FF6B6B"
-local DANGER_ON_LIGHT: string = "#CF222E"
+local SUCCESS_ON_DARK: string = "#66DA85"
+local SUCCESS_ON_LIGHT: string = "#007F38"
+local CAUTION_ON_DARK: string = "#FCAA2B"
+local CAUTION_ON_LIGHT: string = "#905C00"
+local DANGER_ON_DARK: string = "#FF9DAF"
+local DANGER_ON_LIGHT: string = "#B03557"
 
 local function studioColors(scope: flux.Scope, studioTheme: flux.UsedAs<StudioTheme>): theme.Colors
     local isDark: flux.Computed<boolean> = scope:computed(function(use: flux.Use): boolean
