@@ -29,6 +29,8 @@ local function studioColors(scope: flux.Scope, studioTheme: flux.UsedAs<StudioTh
     end
 
     return {
+        isDark = isDark,
+
         background = color(Enum.StudioStyleGuideColor.MainBackground),
         cardBackground = color(Enum.StudioStyleGuideColor.InputFieldBackground),
         border = color(Enum.StudioStyleGuideColor.CheckedFieldBorder, Enum.StudioStyleGuideModifier.Disabled),

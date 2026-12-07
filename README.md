@@ -191,4 +191,6 @@ lune run plugin/tests/Run.luau       # the plugin's pure modules
 
 The plugin is packed into the binary at build time from `plugin/`, so `tether plugin install` always installs the plugin that matches the CLI.
 
+The plugin's images are in `images/`. After adding or changing one, run `ferry sync`: it uploads the new images to the group in `ferry.toml` and writes their asset ids to `plugin/ImageIds.luau`, and `ferry.lock.toml` remembers what was uploaded. Commit all three. Ferry is installed globally (`rokit add --global wobletstudios/ferry`) and reads its Open Cloud key from `FERRY_API_KEY`, or from a `.env` file in the repo root, which git ignores.
+
 `default.project.json` and `.vscode/settings.json` are for the Luau language server only. The project file marks the repo as Roblox code. The settings turn on the new type solver, which Flux in `plugin/Packages` is written for, and stop the server from calling `rojo`, which this repo does not pin. The build reads neither.

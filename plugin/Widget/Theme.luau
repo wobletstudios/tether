@@ -2,6 +2,8 @@
 local flux = require("../Packages/Flux")
 
 export type Colors = {
+    isDark: flux.Computed<boolean>,
+
     background: flux.Computed<Color3>,
     cardBackground: flux.Computed<Color3>,
     border: flux.Computed<Color3>,

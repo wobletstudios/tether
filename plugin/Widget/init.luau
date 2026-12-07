@@ -1,6 +1,7 @@
 --!strict
 local flux = require("./Packages/Flux")
 local header = require("@self/Header")
+local imageIds = require("./ImageIds")
 local noticeList = require("@self/NoticeList")
 local panel = require("@self/Panel")
 local serverList = require("@self/ServerList")
@@ -37,7 +38,6 @@ export type Mounted = {
 local TOOLBAR: string = "Tether"
 local BUTTON: string = "Tether"
 local BUTTON_TIP: string = "Show or hide the Tether window"
-local BUTTON_ICON: string = ""
 
 local WINDOW_ID: string = "Tether"
 local WINDOW_TITLE: string = "Tether"
@@ -97,11 +97,15 @@ local function copiedNotices(given: { Notice }): { Notice }
     return copied
 end
 
+local function icon(studioTheme: StudioTheme): string
+    return if studioTheme.Name == "Dark" then imageIds.logoOnDark else imageIds.logoOnLight
+end
+
 function widget.mount(plugin: Plugin, actions: Actions): Mounted
     local scope: flux.Scope = flux.scope()
 
     local toolbar: PluginToolbar = scope:insert(plugin:CreateToolbar(TOOLBAR))
-    local button: PluginToolbarButton = scope:insert(toolbar:CreateButton(BUTTON, BUTTON_TIP, BUTTON_ICON))
+    local button: PluginToolbarButton = scope:insert(toolbar:CreateButton(BUTTON, BUTTON_TIP, icon(studio.Theme)))
     button.ClickableWhenViewportHidden = true
 
     local window: DockWidgetPluginGui = scope:insert(plugin:CreateDockWidgetPluginGuiAsync(
@@ -124,6 +128,7 @@ function widget.mount(plugin: Plugin, actions: Actions): Mounted
     theme.provide(scope, studioColors(scope, studioTheme))
     scope:insert(studio.ThemeChanged:Connect(function(): ()
         studioTheme:set(studio.Theme)
+        button.Icon = icon(studio.Theme)
     end))
 
     local status: flux.Value<Status> = scope:value("offline" :: Status) :: any

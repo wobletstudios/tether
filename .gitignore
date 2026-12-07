@@ -4,3 +4,6 @@
 
 # What the harness writes
 /spikes/out
+
+# Ferry files
+.env

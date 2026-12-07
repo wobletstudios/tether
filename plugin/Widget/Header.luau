@@ -1,5 +1,6 @@
 --!strict
 local flux = require("../Packages/Flux")
+local imageIds = require("../ImageIds")
 local label = require("./Components/Label")
 local theme = require("./Theme")
 
@@ -15,6 +16,8 @@ local HEIGHT: number = 32
 local PILL_HEIGHT: number = 24
 local PILL_PADDING: number = 10
 local DOT_SIZE: number = 8
+local LOGO_SIZE: number = 28
+local LOGO_GAP: number = 8
 
 local WORDMARK: string = "Tether"
 
@@ -52,15 +55,40 @@ local function header(scope: flux.Scope, props: Props): Frame
             HorizontalFlex = Enum.UIFlexAlignment.SpaceBetween,
         },
 
-        scope:hydrate(label(scope, {
-            layoutOrder = 1,
+        scope:element "Frame" {
+            Name = "Brand",
+            LayoutOrder = 1,
 
-            text = WORDMARK,
-            font = theme.boldFont,
-            size = theme.titleTextSize,
-            color = theme.onBrand,
-        })) {
-            scope:element "UIGradient" { Color = theme.brandGradient },
+            AutomaticSize = Enum.AutomaticSize.XY,
+            Size = UDim2.new(),
+
+            scope:element "UIListLayout" {
+                FillDirection = Enum.FillDirection.Horizontal,
+                VerticalAlignment = Enum.VerticalAlignment.Center,
+                Padding = UDim.new(0, LOGO_GAP),
+            },
+
+            scope:element "ImageLabel" {
+                Name = "Logo",
+                LayoutOrder = 1,
+
+                Size = UDim2.fromOffset(LOGO_SIZE, LOGO_SIZE),
+
+                Image = scope:computed(function(use: flux.Use): string
+                    return if use(colors.isDark) then imageIds.logoOnDark else imageIds.logoOnLight
+                end),
+            },
+
+            scope:hydrate(label(scope, {
+                layoutOrder = 2,
+
+                text = WORDMARK,
+                font = theme.boldFont,
+                size = theme.titleTextSize,
+                color = theme.onBrand,
+            })) {
+                scope:element "UIGradient" { Color = theme.brandGradient },
+            },
         },
 
         scope:element "Frame" {
