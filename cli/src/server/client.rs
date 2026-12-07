@@ -816,6 +816,15 @@ fn outgoing(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
                 Variant::Tags(tags) if property == TAGS => {
                     out.tags = Some(tags.iter().map(str::to_string).collect());
                 }
+                Variant::Attributes(attributes)
+                    if property == ATTRIBUTES
+                        && !reflection::is_fixed_in_place(class)
+                        && !attributes
+                            .iter()
+                            .all(|(_, value)| wire::is_tagged_plainly(value)) =>
+                {
+                    out.carried.push(property.to_string());
+                }
                 Variant::Attributes(attributes) if property == ATTRIBUTES => {
                     out.attributes = Some(
                         attributes
@@ -1593,6 +1602,63 @@ mod tests {
             copy.properties.get(&"SmoothGrid".into()),
             Some(&Variant::BinaryString(vec![1, 5, 255].into()))
         );
+    }
+
+    #[test]
+    fn attributes_json_cannot_hold_travel_on_the_carrier() {
+        use rbx_dom_weak::types::{Attributes, NumberSequence, NumberSequenceKeypoint};
+        let fade = NumberSequence {
+            keypoints: vec![
+                NumberSequenceKeypoint::new(0.0, 1.0, 0.0),
+                NumberSequenceKeypoint::new(1.0, 0.0, 0.0),
+            ],
+        };
+        let with = |attributes: Attributes| {
+            grown(
+                InstanceBuilder::new("DataModel")
+                    .with_name("game")
+                    .with_child(
+                        InstanceBuilder::new("Workspace").with_child(
+                            InstanceBuilder::new("Part")
+                                .with_name("Glow")
+                                .with_property("Attributes", attributes),
+                        ),
+                    ),
+            )
+        };
+        let sent_for = |tree: &Tree| -> wire::Frame<Value> {
+            let sent = Sent {
+                updated: vec![SentUpdate {
+                    id: named(tree, "game.Workspace.Glow"),
+                    renamed: false,
+                    properties: vec!["Attributes".into()],
+                }],
+                ..Sent::default()
+            };
+            wire::decoded(&outgoing(&sent, 1, tree).unwrap()).unwrap()
+        };
+        let plain = with(Attributes::new().with("Speed", 2.0f64));
+        let mixed = with(
+            Attributes::new()
+                .with("Speed", 2.0f64)
+                .with("Fade", fade.clone()),
+        );
+
+        let plainly = sent_for(&plain);
+        let carried = sent_for(&mixed);
+
+        assert!(plainly.header["updated"][0]["attributes"]["Speed"].is_object());
+        assert!(plainly.payload.is_empty());
+        let updated = &carried.header["updated"][0];
+        assert_eq!(updated["carried"], json!(["Attributes"]));
+        assert!(updated.get("attributes").is_none_or(Value::is_null));
+        let carrier = binary::read(&carried.payload).unwrap().dom;
+        let copy = carrier.get_by_ref(carrier.root().children()[0]).unwrap();
+        let Some(Variant::Attributes(attributes)) = copy.properties.get(&"Attributes".into())
+        else {
+            panic!("the carrier holds no attributes");
+        };
+        assert_eq!(attributes.get("Fade"), Some(&Variant::NumberSequence(fade)));
     }
 
     #[test]

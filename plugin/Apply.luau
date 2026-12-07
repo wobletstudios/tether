@@ -15,6 +15,7 @@ local RECORDING: string = "tether"
 local SOURCE: string = "Source"
 local PARENT: string = "Parent"
 local NAME: string = "Name"
+local ATTRIBUTES: string = "Attributes"
 
 export type Outcome = {
     failed: { string },
@@ -68,19 +69,31 @@ local function setTags(instance: Instance, tags: { string }): ()
     end
 end
 
-local function setAttributes(instance: Instance, attributes: { [string]: any }, failed: { string }): ()
-    for name, tagged in attributes do
-        local decoded = values.decode(tagged)
-        local wrote: boolean = decoded.known and pcall(instance.SetAttribute, instance, name, decoded.value)
-        if not wrote then
+local function replaceAttributes(instance: Instance, wanted: { [string]: any }, failed: { string }): ()
+    for name, value in wanted do
+        if not pcall(instance.SetAttribute, instance, name, value) then
             table.insert(failed, `{instance:GetFullName()} attribute {name}`)
         end
     end
     for name in instance:GetAttributes() do
-        if attributes[name] == nil then
+        if wanted[name] == nil then
             instance:SetAttribute(name, nil)
         end
     end
+end
+
+local function setAttributes(instance: Instance, attributes: { [string]: any }, failed: { string }): ()
+    local wanted: { [string]: any } = {}
+    for name, tagged in attributes do
+        local decoded = values.decode(tagged)
+        if decoded.known then
+            wanted[name] = decoded.value
+        else
+            wanted[name] = instance:GetAttribute(name)
+            table.insert(failed, `{instance:GetFullName()} attribute {name}`)
+        end
+    end
+    replaceAttributes(instance, wanted, failed)
 end
 
 local function replace(old: Instance, new: Instance, id: number): ()
@@ -154,6 +167,10 @@ function apply.patch(header: any, payload: buffer?): Outcome
         end
         if carrier ~= nil then
             for _, property in updated.carried or {} do
+                if property == ATTRIBUTES then
+                    replaceAttributes(instance, carrier:GetAttributes(), failed)
+                    continue
+                end
                 local read: boolean, value: any = pcall(function(): any
                     return (carrier :: any)[property]
                 end)

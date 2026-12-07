@@ -3260,7 +3260,8 @@ While `tether serve` runs, a file saved under the project is reread, turned into
                 else: failed += `<full name>.<property>`
             if carrier:
                 for property in updated.carried:
-                    read carrier[property]; set(instance, property, it), or failed += `<full name>.<property>`
+                    if property == "Attributes": replaceAttributes(instance, carrier:GetAttributes())
+                    else: read carrier[property]; set(instance, property, it), or failed += `<full name>.<property>`
             if updated.source:      setSource(instance, updated.source)
             if updated.tags:        setTags(instance, updated.tags)
             if updated.attributes:  setAttributes(instance, updated.attributes)
@@ -3305,7 +3306,8 @@ While `tether serve` runs, a file saved under the project is reread, turned into
     | `set(instance, property, value, failed)` | Writes inside `pcall`; on failure adds `<full name>.<property>` to `failed`. On success reads the property back and records an [expectation](#expectation) of the value read (or the value written when it cannot be read). |
     | `setSource(instance, source, failed)` | Records the expectation first, then calls `ScriptEditorService:UpdateSourceAsync` with a function returning `source`; when that fails, falls back to `set(instance, "Source", source)`. |
     | `setTags(instance, tags)` | Adds each listed tag the instance lacks, then removes every tag the list does not hold. |
-    | `setAttributes(instance, attributes, failed)` | Decodes and sets each listed attribute (`SetAttribute` in `pcall`; an unknown tag or a refusal adds `<full name> attribute <name>`), then sets to `nil` every attribute the instance has that the map does not list. |
+    | `setAttributes(instance, attributes, failed)` | Decodes each listed attribute (an unknown tag adds `<full name> attribute <name>` and keeps the instance's current value), then calls `replaceAttributes`. |
+    | `replaceAttributes(instance, wanted, failed)` | Sets each wanted attribute (`SetAttribute` in `pcall`; a refusal adds `<full name> attribute <name>`), then sets to `nil` every attribute the instance has that `wanted` does not list. |
     | `replace(old, new, id)` | For each child of `old`: records an expectation that its `Parent` becomes `new`, then reparents it. Binds `id` to `new` (which unbinds `old`), parents `new` where `old` was, settles it, and destroys `old`. |
 
     `Binding.settle(instance)` records the id of the instance's current parent; Capture compares it with the live parent to detect moves. `Binding.bind(id, instance)` unbinds whatever held that id or that instance before.
@@ -3370,7 +3372,7 @@ For each property of an update, `outgoing` takes the tree's value, or the class 
 | --- | --- | --- |
 | 1 | `Source`, a `String`, on a script class | `source` |
 | 2 | `Tags`, a `Tags` value | `tags` |
-| 3 | `Attributes`, an `Attributes` value | `attributes`, keeping only values `is_tagged_plainly` accepts |
+| 3 | `Attributes`, an `Attributes` value | `carried`, when one of them is a value `is_tagged_plainly` refuses (a `NumberSequence`, `ColorSequence`, `Font` or enum item) and the class is not fixed in place, so the window takes them all from the carrier; otherwise `attributes`, keeping only values `is_tagged_plainly` accepts |
 | 4 | any `Ref` | a `refs` entry; a target outside the tree becomes `0` |
 | 5 | a property the reflection database knows, that scripts cannot write (`scripts_can_write` false), on a class that is not [fixed in place](#fixed-in-place) (`reflection::is_fixed_in_place`: services, `DataModel`, `StarterPlayerScripts`, `StarterCharacterScripts`) | `replace = true` |
 | 6 | a value `is_tagged_plainly` accepts | `values[property]` |

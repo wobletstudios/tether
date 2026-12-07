@@ -25,13 +25,6 @@ Fix: `Files::renamed` marks the instance touched. `Files::respelled` already doe
 1. A window's patch never carries the open mark, since Studio has no way to express it (recommended: it makes the mistake impossible).
 2. `Client` copies the tree's open marks onto the paired fragment nodes before comparing.
 
-### 3. Attributes of some types are deleted in Studio
-
-**Read.** When an instance's attributes are sent to a window, attributes holding a `NumberSequence`, `ColorSequence`, `Font` or enum item disappear from that instance in Studio. `server::client::outgoing` sends only the values `wire::is_tagged_plainly` accepts, and `Apply.setAttributes` clears every attribute that was not sent.
-
-1. Send the other attributes in the binary payload, on the carrier instance, the way non-JSON properties already travel (recommended; needs designing).
-2. The plugin clears only attributes the CLI lists as removed. Nothing is deleted, but those types still do not sync.
-
 ### 5. A rename onto the name of a file tether does not know leaves the instance without a file
 
 **Read.** `Files::put` refuses to overwrite an existing file that is not in `seen`, and prints that it left the file alone. The stale sweep in `Files::write` then deletes the instance's old file anyway. The instance stays in the tree with no file. A file tether does not know is one excluded by `globIgnorePaths`, or created while `--mode studio` runs without a watcher.
