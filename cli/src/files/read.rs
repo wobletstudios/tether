@@ -45,7 +45,7 @@ impl Reader<'_> {
 
     pub fn at(&self, path: &Path) -> Result<Option<Described>, String> {
         match rooted_at(&self.project.name, &self.project.tree, path) {
-            Some(rooted) if path.exists() => self.node(rooted.name, rooted.node, None),
+            Some(rooted) if path.exists() => self.node(rooted.name, rooted.node, rooted.parent),
             Some(_) => Ok(None),
             None => self.entry(path),
         }
@@ -394,6 +394,7 @@ impl Described {
 pub struct Rooted<'a> {
     pub name: &'a str,
     pub node: &'a Node,
+    pub parent: Option<&'a str>,
 }
 
 fn inferred<'a>(name: &'a str, parent: Option<&str>) -> Option<&'a str> {
@@ -405,13 +406,29 @@ fn inferred<'a>(name: &'a str, parent: Option<&str>) -> Option<&'a str> {
     is_named_for_its_class.then_some(name)
 }
 
+/// Finds the project node whose `$path` is the given path, with the class of its parent node,
+/// so that it is read again with the class it was inferred to have the first time.
 pub fn rooted_at<'a>(name: &'a str, node: &'a Node, path: &Path) -> Option<Rooted<'a>> {
+    rooted_under(name, node, path, None)
+}
+
+/// Finds the project node at a path among a node and its descendants, given its parent's class.
+fn rooted_under<'a>(
+    name: &'a str,
+    node: &'a Node,
+    path: &Path,
+    parent: Option<&'a str>,
+) -> Option<Rooted<'a>> {
     if node.path.as_deref() == Some(path) {
-        return Some(Rooted { name, node });
+        return Some(Rooted { name, node, parent });
     }
+    let class = node
+        .class_name
+        .as_deref()
+        .or_else(|| inferred(name, parent));
     node.children
         .iter()
-        .find_map(|child| rooted_at(&child.name, &child.node, path))
+        .find_map(|child| rooted_under(&child.name, &child.node, path, class))
 }
 
 pub fn hash(bytes: &[u8]) -> u64 {
@@ -466,6 +483,20 @@ pub mod tests {
             "Lighting": { "$properties": { "Brightness": 3 }, "$attributes": { "Night": true } }
         }
     }"#;
+
+    #[test]
+    fn a_service_folder_read_again_keeps_the_class_its_name_gives_it() {
+        let folder = laid_out(&[("lighting/.gitkeep", b"")]);
+        let project = project(
+            &folder,
+            r#"{ "name": "game", "tree": { "$className": "DataModel",
+                "Lighting": { "$path": "lighting" } } }"#,
+        );
+        let reader = Reader { project: &project };
+        let lighting = folder.path().canonicalize().unwrap().join("lighting");
+        let again = reader.at(&lighting).unwrap().unwrap();
+        assert_eq!(again.class.as_str(), "Lighting");
+    }
 
     fn read(files: &[(&str, &[u8])]) -> (WeakDom, Described) {
         let folder = laid_out(files);
