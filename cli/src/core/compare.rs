@@ -305,7 +305,7 @@ fn target(tree: &Tree, fragment: &Fragment, paired: &HashMap<Ref, Id>, pointed: 
 }
 
 impl Difference {
-    #[cfg(test)]
+    /// Tells whether nothing is missing, extra or differing.
     pub fn is_empty(&self) -> bool {
         self.missing.is_empty() && self.extra.is_empty() && self.differing.is_empty()
     }

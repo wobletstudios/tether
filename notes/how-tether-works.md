@@ -215,15 +215,17 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
            root.Attributes = json::attributes(node.attributes)     # error "`<name>`: <why>"
        for child in node.children:
            described.take(node(child.name, child.node, described.class))
+       if the root's form is Directory: described.provide()
    ```
 
    </details>
 
    - A plain directory is a root whose [form](#form) is `Directory` and whose class is still `Folder` (no `init` file, no `className` in its `init.meta.json`). Only that can take an [inferred class](#inferred-class); `$className` can re-class any `Directory`, but a script or model file keeps the class its file gives.
-   - `inferred(name, parent)` gives `name` as the class when the parent is `DataModel` and `name` is a class the reflection database tags `Service`, or when the parent is `StarterPlayer` and `name` is `StarterPlayerScripts` or `StarterCharacterScripts`. Otherwise none.
+   - `inferred(name, parent)` gives `name` as the class when the parent is `DataModel` and `name` is a class the reflection database tags `Service`, or when `name` is a class [provided](#provided) under the parent's class. Otherwise none.
+   - `Described::provide` adds, under a node read from a folder, each child [provided](#provided) under its class that neither the folder nor the project gave it, as an instance of that class named for it with no source. It is [unrecorded](#unrecorded) until something is written to it. Only services have provided children, and a service is always a project node, so `entry` does not need to provide.
    - A node without `$path` is an [open node](#open-node) unless it says `"$ignoreUnknownInstances": false`; a node with `$path` is one only when it says `true` (or its meta file does, step 7).
    - `$properties` and `$attributes` are applied after the `$path` was read, so they override what the files gave. `Attributes` is replaced whole, not merged: `$attributes` replaces attributes from an `init.meta.json` or from `$properties.Attributes`.
-   - `Described::take` adds the child's root under this root and appends the child's `sources`, `unknown`, `open`, `lost` and `seen` to this one's.
+   - `Described::take` adds the child's root under this root, records its class among this root's `children`, and appends the child's `sources`, `unknown`, `open`, `lost` and `seen` to this one's.
 
 5. **Read one path.** `Reader::entry` turns one file or folder into a described subtree, or `None` when nothing tether reads is there.
 
@@ -1672,13 +1674,7 @@ Type ids are printed with `{:#04x}`, as in `0x01`.
 
 ### Syncing the terrain
 
-The terrain is synced only when the project names a `Terrain` under an anchor, normally `Workspace`, with `$path` to a model file:
-
-```json
-"Workspace": { "$className": "Workspace", "Terrain": { "$path": "Workspace/Terrain.rbxm" } }
-```
-
-Without such a node the terrain stays [never synced](#never-synced): it is not walked, written or touched in Studio. The wire anchor's `terrain` flag carries the choice to the plugin's walk and to `tether unpack`'s. The terrain is otherwise an ordinary [loose child](#loose-child) of its anchor: it gets an id, is compared property by property, and conflicts per property like any instance. Voxels are not merged.
+The terrain is synced whenever the tree holds a `Terrain` under an anchor. A `Workspace` read from a folder always holds one: the folder's `Terrain.rbxm` when there is one, else a [provided](#provided) one that is [unrecorded](#unrecorded) until Studio's is first written. A project may also name it, as `"Terrain": { "$path": "Workspace/Terrain.rbxm" }`. A `Workspace` declared without `$path` holds none, so its terrain stays [never synced](#never-synced): it is not walked, written or touched in Studio. The wire anchor's `terrain` flag carries the choice to the plugin's walk and to `tether unpack`'s. The terrain is otherwise an ordinary [loose child](#loose-child) of its anchor: it gets an id, is compared property by property, and conflicts per property like any instance. Voxels are not merged.
 
 | Part | Where | What it does |
 | --- | --- | --- |
@@ -2579,7 +2575,7 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
 
    </details>
 
-   A class is fixed in place when the reflection database tags it a service, or it is `DataModel`, `StarterPlayerScripts` or `StarterCharacterScripts`. The root `DataModel` is the anchor with the empty path; each service in the tree is an anchor whose path is one step. `names` lists the anchor's [loose children](#loose-child). `open` is whether the anchor is an [open node](#open-node). `terrain` is whether one of them is a `Terrain`, which is the only way a terrain is walked ([Syncing the terrain](#syncing-the-terrain)).
+   A class is fixed in place when the reflection database tags it a service, or it is `DataModel`, `StarterPlayerScripts` or `StarterCharacterScripts`. The root `DataModel` is the anchor with the empty path; each service in the tree is an anchor whose path is one step. `names` lists the anchor's [loose children](#loose-child). `open` is whether the anchor is an [open node](#open-node). `terrain` is whether one of them is a `Terrain`, which is the only way a terrain is walked ([Syncing the terrain](#syncing-the-terrain)); a `Workspace` read from a folder always has one.
 
 8. **Plugin, `handlers.pull`, `Upload.pull`** (`plugin/Upload.luau`, `Walk.luau`, `NeverSynced.luau`).
 
@@ -2666,6 +2662,8 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
                  updated: of_anchors(tree, asked) + [{ id, renamed: name, properties } for differing] },
           journal.revision(), tree)
     ```
+
+    First `unrecorded_part` takes out of the difference what lies at or below an [unrecorded](#unrecorded) instance (`Setting::unrecorded`, from `Files::is_unrecorded`): the missing instances inside one, the extras whose parent is inside one, and the differing pairs inside one. Studio holds the only copy of those, so the files never win them. With `--mode files`, which never writes files, the extras are [left alone](#leave-alone) and the rest is dropped. Otherwise, when the part is not empty, the files' side is kept in `walked.then_the_files` and the part goes to step 12 as a Studio-wins proposal; `settled` then binds with `unplaced = DESTROY` and sends `then_the_files` after the anchors' properties.
 
     Every Studio node that is neither paired nor left alone is told to be destroyed; every tree instance Studio lacks is sent as an addition with its whole subtree and its own ids; every pair that differs is sent the tree's values. The walk never uploads an anchor's own properties; `of_anchors` sends Studio all of the tree's, for every asked anchor that has any. How `patch` turns this into a message is [Files to Studio](#tether-serve-a-saved-file-reaches-studio). `Session::heard` gets `None` back and only prints `Studio connected.`.
 
@@ -4207,6 +4205,14 @@ The CLI asking a window to walk its place: the [wire anchors](#wire-anchor) to w
 
 A class that is a service, or `DataModel`, `StarterPlayerScripts` or `StarterCharacterScripts` (`reflection::is_fixed_in_place`). Such an instance exists once, where the engine puts it, so it is matched by path and never created, replaced or destroyed.
 
+#### provided
+
+A child Studio always makes under an instance of a class, named for its class, which nothing can create or remove: `StarterPlayerScripts` and `StarterCharacterScripts` under `StarterPlayer`, and `Terrain` under `Workspace` (`reflection::provided_under`). A node read from a folder holds its provided children even when the files lack them ([Reading the project](#reading-the-project), step 4).
+
+#### unrecorded
+
+A tree instance with no source whose parent is stored as a directory (`Files::is_unrecorded`): a [provided](#provided) child nothing has been written to yet. A property edit to it lays it out whole, as an arrival does, so it gets files of its own. A first sync never lets the files win what lies at or below one ([First sync](#tether-serve-the-first-sync), step 11).
+
 #### loose child
 
 A child of a [wire anchor](#wire-anchor) that is not itself [fixed in place](#fixed-in-place). Loose children and everything below them are what a first sync walks, uploads and pairs.
@@ -4267,7 +4273,7 @@ Where `--open` writes the place: `<cache>/<project key as 16 hex digits>/<projec
 
 #### never synced
 
-What `NeverSynced.is` excludes on the Studio side: an instance with `Archivable` off, `Terrain`, `StarterPlayerScripts`, `StarterCharacterScripts`, `TouchTransmitter`, and `Workspace.CurrentCamera`. A `TouchTransmitter` is the `TouchInterest` Studio creates under the handle of a tool or an accessory; `GetChildren` lists it and `SerializeInstancesAsync` leaves it out, so walking it would make the [shape](#shape) of the walk differ from the bytes. A never-synced instance is not walked, uploaded or captured. The one exception is a terrain the project names under an anchor ([Syncing the terrain](#syncing-the-terrain)).
+What `NeverSynced.is` excludes on the Studio side: an instance with `Archivable` off, `Terrain`, `StarterPlayerScripts`, `StarterCharacterScripts`, `TouchTransmitter`, and `Workspace.CurrentCamera`. A `TouchTransmitter` is the `TouchInterest` Studio creates under the handle of a tool or an accessory; `GetChildren` lists it and `SerializeInstancesAsync` leaves it out, so walking it would make the [shape](#shape) of the walk differ from the bytes. A never-synced instance is not walked, uploaded or captured. The one exception is a terrain the tree holds under an anchor ([Syncing the terrain](#syncing-the-terrain)). `StarterPlayerScripts` and `StarterCharacterScripts` are left out only as children: they are [fixed in place](#fixed-in-place), so when the tree holds them, as it does under a `StarterPlayer` read from a folder, they are anchors of their own.
 
 #### capture
 

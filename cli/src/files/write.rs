@@ -377,6 +377,16 @@ impl Files<'_> {
         written
     }
 
+    /// Tells whether an instance belongs in a folder but has no file of its own yet, as a child
+    /// Studio provides has until something is written to it.
+    pub fn is_unrecorded(&self, tree: &Tree, id: Id) -> bool {
+        !self.sources.contains_key(&id)
+            && tree
+                .parent(id)
+                .and_then(|parent| self.sources.get(&parent))
+                .is_some_and(|source| source.form == Form::Directory)
+    }
+
     pub(super) fn is_pinned(&self, id: Id) -> bool {
         self.sources.get(&id).is_some_and(|source| {
             source.form == Form::Project || self.named_by_the_project.contains(&source.path)
@@ -438,6 +448,10 @@ impl Files<'_> {
     }
 
     fn rewrite(&mut self, tree: &Tree, id: Id, properties: &[Ustr]) {
+        if self.is_unrecorded(tree, id) {
+            self.arrived(tree, id);
+            return;
+        }
         if let Some(owner) = self.owner(tree, id) {
             self.queue.touched.insert(owner);
             self.queue.alone.insert(owner);

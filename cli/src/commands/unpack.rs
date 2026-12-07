@@ -497,6 +497,85 @@ mod tests {
     }
 
     #[test]
+    fn what_studio_provides_under_a_named_folder_is_written_though_the_files_lack_it() {
+        let folder = laid_out(&[
+            (
+                "player/init.meta.json",
+                br#"{ "className": "StarterPlayer" }"#,
+            ),
+            ("world/init.meta.json", br#"{ "className": "Workspace" }"#),
+        ]);
+        let project = project(
+            &folder,
+            r#"{
+                "name": "game",
+                "tree": {
+                    "$className": "DataModel",
+                    "StarterPlayer": { "$path": "player" },
+                    "Workspace": { "$path": "world" }
+                }
+            }"#,
+        );
+        let arguments = Unpack {
+            project: project.file.clone(),
+            input: saved(
+                InstanceBuilder::new("DataModel")
+                    .with_child(
+                        InstanceBuilder::new("StarterPlayer")
+                            .with_child(
+                                InstanceBuilder::new("StarterPlayerScripts").with_child(
+                                    InstanceBuilder::new("LocalScript")
+                                        .with_name("Gate")
+                                        .with_property("Source", "print('gate')\n"),
+                                ),
+                            )
+                            .with_child(InstanceBuilder::new("StarterCharacterScripts")),
+                    )
+                    .with_child(
+                        InstanceBuilder::new("Workspace").with_child(
+                            InstanceBuilder::new("Terrain")
+                                .with_property("WaterWaveSize", 0.5f32)
+                                .with_child(InstanceBuilder::new("Clouds")),
+                        ),
+                    ),
+                &folder,
+            ),
+            yes: true,
+            services_only: false,
+        };
+
+        unpack(&arguments).unwrap();
+
+        let at = |path: &str| folder.path().join(path);
+        assert!(at("player/StarterPlayerScripts/init.rbxm").is_file());
+        assert!(at("player/StarterPlayerScripts/Gate.client.luau").is_file());
+        assert!(!at("player/StarterCharacterScripts").exists());
+        assert!(at("world/Terrain.rbxm").is_file());
+
+        let Read { core, .. } = read(&project, Authority::Studio).unwrap();
+        let dom = core.tree.dom();
+        let of_class = |class: &str| {
+            dom.descendants()
+                .filter(|instance| instance.class == class)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of_class("StarterPlayerScripts").len(), 1);
+        assert_eq!(of_class("StarterCharacterScripts").len(), 1);
+        assert_eq!(of_class("LocalScript").len(), 1);
+        let terrain = of_class("Terrain")[0];
+        assert_eq!(
+            terrain.properties.get(&"WaterWaveSize".into()),
+            Some(&Variant::Float32(0.5))
+        );
+        assert_eq!(terrain.children().len(), 1);
+        assert_eq!(
+            unpack(&arguments),
+            Ok(()),
+            "a second unpack finds the files as they are"
+        );
+    }
+
+    #[test]
     fn a_model_project_is_refused() {
         let folder = laid_out(&[("src/Maths.luau", b"return 1\n")]);
         let project = project(&folder, r#"{ "name": "lib", "tree": { "$path": "src" } }"#);

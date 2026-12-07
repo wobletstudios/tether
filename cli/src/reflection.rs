@@ -23,6 +23,21 @@ const FIXED_IN_PLACE: [&str; 3] = [
     "StarterCharacterScripts",
 ];
 
+const PROVIDED: [Provided; 3] = [
+    Provided {
+        parent: "StarterPlayer",
+        child: "StarterPlayerScripts",
+    },
+    Provided {
+        parent: "StarterPlayer",
+        child: "StarterCharacterScripts",
+    },
+    Provided {
+        parent: "Workspace",
+        child: TERRAIN,
+    },
+];
+
 const FILLED_BY_THE_ENGINE: [Filled; 1] = [Filled {
     class: "Model",
     property: "WorldPivotData",
@@ -31,6 +46,11 @@ const FILLED_BY_THE_ENGINE: [Filled; 1] = [Filled {
 struct Filled {
     class: &'static str,
     property: &'static str,
+}
+
+struct Provided {
+    parent: &'static str,
+    child: &'static str,
 }
 
 pub fn database() -> &'static ReflectionDatabase<'static> {
@@ -51,6 +71,15 @@ pub fn is_service(class_name: &str) -> bool {
 
 pub fn is_fixed_in_place(class_name: &str) -> bool {
     is_service(class_name) || FIXED_IN_PLACE.contains(&class_name)
+}
+
+/// Returns the classes of the children Studio always makes under an instance of a class, each
+/// named for its class, which nothing can create or remove.
+pub fn provided_under(class_name: &str) -> impl Iterator<Item = &'static str> {
+    PROVIDED
+        .iter()
+        .filter(move |provided| provided.parent == class_name)
+        .map(|provided| provided.child)
 }
 
 pub fn classes_with_references() -> BTreeMap<&'static str, Vec<&'static str>> {

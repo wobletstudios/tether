@@ -53,7 +53,7 @@ A Rojo project tether can read serves as it is. A project it cannot read, such a
 2. Delete the files under each `$path` folder the project names, and keep the folders.
 3. Run `tether unpack --input game.rbxl`.
 
-`unpack` treats the place file as Studio in a first sync that Studio wins. It walks the same services, leaves out what the plugin leaves out (terrain the project does not name, the current camera, instances with `Archivable` off), and writes everything in tether's layout, so any subtree without scripts becomes one `.rbxm`. It also writes each service's own properties and attributes into the service's `init.meta.json`, which a live sync never does. Rojo's `Rojo_Id` and `Rojo_Target_` attributes in the place become references and are removed; one that points at nothing is removed with a warning. A service the project names but the place lacks keeps its files, with a warning. Before deleting a file or overwriting a model file it lists them and asks, as `serve` does; `--yes` skips the question.
+`unpack` treats the place file as Studio in a first sync that Studio wins. It walks the same services, leaves out what the plugin leaves out (the current camera, instances with `Archivable` off), and writes everything in tether's layout, so any subtree without scripts becomes one `.rbxm`. It also writes each service's own properties and attributes into the service's `init.meta.json`, which a live sync never does. Rojo's `Rojo_Id` and `Rojo_Target_` attributes in the place become references and are removed; one that points at nothing is removed with a warning. A service the project names but the place lacks keeps its files, with a warning. Before deleting a file or overwriting a model file it lists them and asks, as `serve` does; `--yes` skips the question.
 
 Without step 2, `unpack` works on a project tether can read and changes only what differs. Directories it read stay directories, so the files keep their old layout where they already match.
 
@@ -65,6 +65,8 @@ When Studio connects, its place and the files usually differ. One side wins. `--
 
 1. **Studio wins (default).** The files are changed to match Studio. Before deleting a file or overwriting a model file, tether lists the paths in the terminal and asks `Go ahead? [y/N]`. Declining leaves both sides untouched and drops the connection. When the terminal is not interactive, tether refuses unless `--yes` was given. Nothing in Studio is ever destroyed by a Studio-wins first sync.
 2. **Files win.** Studio is changed to match the files. Instances in Studio that the files do not have are destroyed, except under a node marked `$ignoreUnknownInstances`, where they are left alone.
+
+Studio makes some instances itself under the services: `StarterPlayerScripts` and `StarterCharacterScripts` under `StarterPlayer`, and the `Terrain` under `Workspace`. When the project gives that service a folder, they sync like anything else in it; the terrain is stored as `Terrain.rbxm`, voxels included. Until the files hold one of them, Studio's is the only copy, so the first sync takes it into the files whichever side wins (`--mode files`, which never writes files, leaves it alone in Studio).
 
 A place opened by `--open` was built from the files moments earlier, so it uploads nothing: its instances are matched to the tree by position. If the place no longer has the shape it was built with, it goes through an ordinary first sync, which the files win in two-way mode.
 
@@ -147,7 +149,6 @@ src/Car.rbxm was rewritten without Part.Transparency, which this tether cannot r
 
 ## What does not sync
 
-- Terrain, unless the project names a `Terrain` under `Workspace` with `$path` to a model file (`"Terrain": { "$path": "Workspace/Terrain.rbxm" }`).
 - `Workspace.CurrentCamera`, instances with `Archivable` off, and the `TouchInterest` Studio puts under a tool's or accessory's handle, which it never saves.
 - Properties of services and of nodes declared in the project file go files → Studio only. To bring service properties edited in Studio into the files, save the place to a file (File > Save to File) and run `tether unpack --input game.rbxl --services-only`.
 - Attributes and tags changed in Studio are picked up when another property of that instance changes, or while it is selected; Studio does not announce them the way it announces properties.

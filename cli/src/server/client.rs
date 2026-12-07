@@ -1,5 +1,5 @@
 use crate::binary::{self, Packing};
-use crate::core::compare::{self, Anchored, Compared, Pair, is_fixed, loose_children};
+use crate::core::compare::{self, Anchored, Compared, Difference, Pair, is_fixed, loose_children};
 use crate::core::journal::{Entry, Journal, Origin, Revision};
 use crate::core::tree::{Added, Applied, Fragment, Id, Moved, Parent, Patch, Tree};
 use crate::core::{Authority, Rejected};
@@ -34,6 +34,7 @@ pub struct Setting<'a> {
     pub authority: Authority,
     pub built: Option<&'a mut Built>,
     pub another_is_live: bool,
+    pub unrecorded: &'a dyn Fn(Id) -> bool,
 }
 
 pub struct Client {
@@ -68,6 +69,7 @@ pub struct Walked {
     anchors: Vec<WalkedAnchor>,
     paired: HashMap<Ref, Id>,
     left_alone: HashSet<Ref>,
+    then_the_files: Option<Box<Sent>>,
 }
 
 struct WalkedAnchor {
@@ -243,15 +245,23 @@ impl Client {
         }
         match receipt {
             Receipt::First(walked) => {
+                let unplaced = match walked.then_the_files {
+                    Some(_) => wire::DESTROY,
+                    None => wire::LEAVE_ALONE,
+                };
                 self.send(
                     &ToPlugin::Bind {
                         revision: now,
-                        anchors: bound(&walked, tree, wire::LEAVE_ALONE),
+                        anchors: bound(&walked, tree, unplaced),
                     },
                     &[],
                 );
                 self.state = State::Live;
                 restored.updated.extend(of_anchors(tree, &self.asked));
+                if let Some(files) = walked.then_the_files {
+                    restored.added.extend(files.added);
+                    restored.updated.extend(files.updated);
+                }
                 self.patch(&restored, now, tree);
             }
             Receipt::Live(proposed) => {
@@ -339,6 +349,7 @@ impl Client {
             anchors: Vec::new(),
             paired: HashMap::new(),
             left_alone: HashSet::new(),
+            then_the_files: None,
         };
         for uploaded in anchors {
             if !self.asked.contains(&uploaded.id) || !tree.holds(uploaded.id) {
@@ -373,7 +384,7 @@ impl Client {
         }
 
         let Compared {
-            difference,
+            mut difference,
             left_alone,
         } = compare::compare_anchors(tree, &fragment, &anchored);
         for root in left_alone {
@@ -395,17 +406,9 @@ impl Client {
             }
         };
         if files_win {
-            self.send(
-                &ToPlugin::Bind {
-                    revision: journal.revision(),
-                    anchors: bound(&walked, tree, wire::DESTROY),
-                },
-                &[],
-            );
-            self.state = State::Live;
+            let unrecorded = unrecorded_part(&mut difference, tree, setting.unrecorded);
             let mut sent = Sent {
                 added: difference.missing.clone(),
-                updated: of_anchors(tree, &self.asked),
                 ..Sent::default()
             };
             sent.updated
@@ -414,6 +417,30 @@ impl Client {
                     renamed: differing.name,
                     properties: differing.properties.clone(),
                 }));
+            if setting.mode == Mode::Files {
+                for extra in &unrecorded.extra {
+                    walked.left_alone.extend(fragment.subtree(extra.root));
+                }
+            } else if !unrecorded.is_empty() {
+                walked.then_the_files = Some(Box::new(sent));
+                return Ok(Some(Proposal {
+                    base: journal.revision(),
+                    patch: unrecorded.toward_tree(tree, &mut fragment),
+                    fragment,
+                    receipt: Receipt::First(walked),
+                }));
+            }
+            self.send(
+                &ToPlugin::Bind {
+                    revision: journal.revision(),
+                    anchors: bound(&walked, tree, wire::DESTROY),
+                },
+                &[],
+            );
+            self.state = State::Live;
+            let mut updated = of_anchors(tree, &self.asked);
+            updated.append(&mut sent.updated);
+            sent.updated = updated;
             self.patch(&sent, journal.revision(), tree);
             return Ok(None);
         }
@@ -610,6 +637,37 @@ fn bound_by_shape(
         bound.push(wire::Bound { id: anchor, roots });
     }
     Some(bound)
+}
+
+/// Takes out of a difference what concerns an instance the files hold no record of yet, such as
+/// a terrain or a `StarterPlayerScripts` Studio provides: Studio's is the only copy of it, so the
+/// files never win it.
+fn unrecorded_part(
+    difference: &mut Difference,
+    tree: &Tree,
+    is_unrecorded: &dyn Fn(Id) -> bool,
+) -> Difference {
+    let inside = |id: Id| std::iter::successors(Some(id), |&at| tree.parent(at)).any(is_unrecorded);
+    let mut part = Difference {
+        pairs: difference.pairs.clone(),
+        ..Difference::default()
+    };
+    let (taken, kept) = std::mem::take(&mut difference.missing)
+        .into_iter()
+        .partition(|&id| inside(id));
+    part.missing = taken;
+    difference.missing = kept;
+    let (taken, kept) = std::mem::take(&mut difference.extra)
+        .into_iter()
+        .partition(|extra| inside(extra.parent));
+    part.extra = taken;
+    difference.extra = kept;
+    let (taken, kept) = std::mem::take(&mut difference.differing)
+        .into_iter()
+        .partition(|differing| inside(differing.id));
+    part.differing = taken;
+    difference.differing = kept;
+    part
 }
 
 fn bound(walked: &Walked, tree: &Tree, unplaced: i64) -> Vec<wire::Bound> {
@@ -919,6 +977,7 @@ mod tests {
         mode: Mode,
         built: Option<Built>,
         another_is_live: bool,
+        unrecorded: Vec<Id>,
     }
 
     struct Heard {
@@ -969,17 +1028,20 @@ mod tests {
             mode: Mode::TwoWay,
             built: None,
             another_is_live: false,
+            unrecorded: Vec::new(),
         }
     }
 
     impl Window {
         fn received(&mut self, header: Value, payload: &[u8]) -> Result<Option<Proposal>, String> {
+            let unrecorded = &self.unrecorded;
             let setting = Setting {
                 project: "game",
                 mode: self.mode,
                 authority: self.core.authority,
                 built: self.built.as_mut(),
                 another_is_live: self.another_is_live,
+                unrecorded: &|id| unrecorded.contains(&id),
             };
             self.client.received(
                 &wire::encoded(&header, payload),
@@ -1104,6 +1166,7 @@ mod tests {
                     authority: Authority::Files,
                     built: None,
                     another_is_live: false,
+                    unrecorded: &|_| false,
                 },
             )
             .err()
@@ -1165,6 +1228,71 @@ mod tests {
         let sent = binary::read(&heard[1].payload).unwrap().dom;
         let added = sent.get_by_ref(sent.root().children()[0]).unwrap();
         assert_eq!(added.name, "Brick");
+        assert_eq!(window.core.journal.revision(), 0);
+    }
+
+    fn studio_holds_more_in(window: &mut Window) -> Vec<Heard> {
+        window.hello();
+        window.uploads(vec![
+            InstanceBuilder::new("Folder")
+                .with_name("Shared")
+                .with_child(InstanceBuilder::new("Part").with_name("Stray"))
+                .with_child(
+                    InstanceBuilder::new("ModuleScript")
+                        .with_name("Maths")
+                        .with_property("Source", "return 2"),
+                ),
+        ])
+    }
+
+    #[test]
+    fn when_files_win_what_the_files_hold_no_record_of_is_taken_from_studio() {
+        let mut window = window(Authority::Files);
+        window.unrecorded = vec![window.id(SHARED)];
+
+        let heard = studio_holds_more_in(&mut window);
+
+        assert_eq!(kinds(&heard), ["bind", "patch"]);
+        let stray = window.id(&format!("{SHARED}.Stray"));
+        let maths = window.id(&format!("{SHARED}.Maths"));
+        assert_eq!(
+            heard[0].header["anchors"][0]["roots"],
+            json!([[window.id(SHARED), 1, stray, 1, maths, 1]])
+        );
+        let tree = &window.core.tree;
+        assert_eq!(
+            tree.instance(maths)
+                .unwrap()
+                .properties
+                .get(&"Source".into()),
+            Some(&Variant::String("return 2".to_string()))
+        );
+        assert!(
+            tree.children(window.id(SHARED)).iter().all(|&child| tree
+                .instance(child)
+                .unwrap()
+                .name
+                != "Brick")
+        );
+        assert_eq!(heard[1].header["added"], json!([]));
+    }
+
+    #[test]
+    fn files_to_studio_only_leaves_alone_what_the_files_hold_no_record_of() {
+        let mut window = window(Authority::Files);
+        window.mode = Mode::Files;
+        window.unrecorded = vec![window.id(SHARED)];
+        let brick = window.id(&format!("{SHARED}.Brick"));
+
+        let heard = studio_holds_more_in(&mut window);
+
+        let maths = window.id(&format!("{SHARED}.Maths"));
+        assert_eq!(
+            heard[0].header["anchors"][0]["roots"],
+            json!([[window.id(SHARED), 1, -1, 1, maths, 1]])
+        );
+        assert_eq!(heard[1].header["added"], json!([]));
+        assert!(window.core.tree.holds(brick));
         assert_eq!(window.core.journal.revision(), 0);
     }
 

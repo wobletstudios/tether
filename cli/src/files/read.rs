@@ -13,8 +13,6 @@ use std::path::{Path, PathBuf};
 const ATTRIBUTES: &str = "Attributes";
 const PLACE: &str = "DataModel";
 const FOLDER: &str = "Folder";
-const STARTER_PLAYER: &str = "StarterPlayer";
-const STARTER_PLAYER_CHILDREN: [&str; 2] = ["StarterPlayerScripts", "StarterCharacterScripts"];
 
 pub struct Described {
     pub root: InstanceBuilder,
@@ -25,6 +23,7 @@ pub struct Described {
     pub lost: Vec<(PathBuf, Lost)>,
     pub seen: Vec<(PathBuf, u64)>,
     pub nested: Vec<Nested>,
+    children: Vec<Ustr>,
 }
 
 pub struct Nested {
@@ -337,6 +336,9 @@ impl Reader<'_> {
                 described.take(child);
             }
         }
+        if described.sources[0].1.form == Form::Directory {
+            described.provide();
+        }
         Ok(Some(described))
     }
 }
@@ -352,10 +354,24 @@ impl Described {
             lost: Vec::new(),
             seen: Vec::new(),
             nested: Vec::new(),
+            children: Vec::new(),
+        }
+    }
+
+    /// Adds each child Studio always makes under this class that the files lack. It has no file
+    /// until something is written to it, so a place's own one is kept rather than emptied.
+    fn provide(&mut self) {
+        for class in reflection::provided_under(&self.class) {
+            if !self.children.iter().any(|child| child == class) {
+                self.children.push(class.into());
+                self.root
+                    .add_child(InstanceBuilder::new(class).with_name(class));
+            }
         }
     }
 
     fn take(&mut self, child: Described) {
+        self.children.push(child.class);
         self.root.add_child(child.root);
         self.sources.extend(child.sources);
         self.unknown.extend(child.unknown);
@@ -374,8 +390,8 @@ pub struct Rooted<'a> {
 fn inferred<'a>(name: &'a str, parent: Option<&str>) -> Option<&'a str> {
     let is_named_for_its_class = match parent {
         Some(PLACE) => reflection::is_service(name),
-        Some(STARTER_PLAYER) => STARTER_PLAYER_CHILDREN.contains(&name),
-        _ => false,
+        Some(parent) => reflection::provided_under(parent).any(|child| child == name),
+        None => false,
     };
     is_named_for_its_class.then_some(name)
 }

@@ -267,12 +267,15 @@ impl Session<'_> {
             return;
         };
         let was_live = client.is_live();
+        let files = &self.files;
+        let tree = &self.core.tree;
         let setting = Setting {
             project: &self.project.name,
             mode: self.mode,
             authority: self.core.authority,
             built: self.built.as_mut(),
             another_is_live,
+            unrecorded: &|id| files.is_unrecorded(tree, id),
         };
         let proposal = match client.received(bytes, &self.core.tree, &self.core.journal, setting) {
             Ok(proposal) => proposal,
