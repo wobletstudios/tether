@@ -13,7 +13,7 @@ Usage:
   tether serve     [--project FILE] [--mode MODE] [--auth SIDE] [--open]
                    [--sourcemap FILE] [--yes] [--until-stdin-closes]
   tether build     [--project FILE] --output FILE [--strict]
-  tether unpack    [--project FILE] --input FILE [--yes]
+  tether unpack    [--project FILE] --input FILE [--yes] [--services-only]
   tether sourcemap [--project FILE] [--output FILE] [--watch]
   tether plugin    install [--output FILE] | uninstall
   tether help
@@ -34,6 +34,8 @@ Options:
                     input closes, as when the program that started it exits.
                     Needs --yes.
   --input FILE      The place `unpack` writes into the project's files.
+  --services-only   `unpack` writes only the properties and attributes of the
+                    services, and leaves every other file as it is.
   --output FILE     Where to write. `sourcemap` prints when it is left out;
                     `plugin install` writes there instead of Studio's plugins
                     folder.
@@ -65,6 +67,7 @@ struct Given {
     yes: bool,
     watch: bool,
     until_stdin_closes: bool,
+    services_only: bool,
 }
 
 pub fn parse(arguments: &[String]) -> Result<Command, String> {
@@ -96,7 +99,7 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             "--until-stdin-closes",
         ],
         "build" => &["--project", "--output", "--strict"],
-        "unpack" => &["--project", "--input", "--yes"],
+        "unpack" => &["--project", "--input", "--yes", "--services-only"],
         "sourcemap" => &["--project", "--output", "--watch"],
         other => return Err(format!("`{other}` is not a tether command")),
     };
@@ -122,6 +125,7 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             "--strict" => given.strict = true,
             "--open" => given.open = true,
             "--yes" => given.yes = true,
+            "--services-only" => given.services_only = true,
             "--watch" => given.watch = true,
             "--until-stdin-closes" => given.until_stdin_closes = true,
             _ => {}
@@ -171,6 +175,7 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             project,
             input: given.input.ok_or("`tether unpack` needs --input FILE")?,
             yes: given.yes,
+            services_only: given.services_only,
         }),
         _ if given.watch => Command::KeepSourcemap(Watched {
             project,
@@ -289,6 +294,27 @@ mod tests {
         assert_eq!(
             parsed(&["unpack"]).err().unwrap(),
             "`tether unpack` needs --input FILE"
+        );
+    }
+
+    #[test]
+    fn unpack_can_write_only_the_services() {
+        let Ok(Command::Unpack(whole)) = parsed(&["unpack", "--input", "game.rbxl"]) else {
+            panic!("not an unpack");
+        };
+        let Ok(Command::Unpack(services)) =
+            parsed(&["unpack", "--input", "game.rbxl", "--services-only"])
+        else {
+            panic!("not an unpack");
+        };
+
+        assert!(!whole.services_only);
+        assert!(services.services_only);
+        assert_eq!(
+            parsed(&["build", "--output", "game.rbxl", "--services-only"])
+                .err()
+                .unwrap(),
+            "`--services-only` is not an option of `tether build`"
         );
     }
 

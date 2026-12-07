@@ -73,7 +73,7 @@ Views never talk to each other. A view that sees a change describes it as a [pat
 
 - Each patch names its [origin](#origin) (the files, or one window) and its base, the [revision](#revision) it was written against. A step conflicts when another origin changed the same thing after that base.
 - The side with authority (`--auth`, Studio by default) wins a conflict; the other side's step is rejected and put back.
-- Properties of services and of nodes declared in the project file go from the files to Studio only.
+- Properties of services and of nodes declared in the project file go from the files to Studio only. `tether unpack --services-only` brings them from a saved place into the files.
 - tether deletes or overwrites only files it has [seen](#seen): ones it read or wrote during this run.
 
 #### What each command runs
@@ -3795,13 +3795,13 @@ In the window, `handlers.notice` adds the text to the widget's notice list (the 
 
 ### `tether unpack`
 
-Writes a place file into the [project](#project)'s files. It is a Studio-wins first sync ([First sync](#tether-serve-the-first-sync)) in which the place file stands in for Studio: the same anchors, the same instances left out, the same comparison, the same `fitted` rules and the same question in the terminal. No Studio and no plugin are involved.
+Writes a place file into the [project](#project)'s files. It is a Studio-wins first sync ([First sync](#tether-serve-the-first-sync)) in which the place file stands in for Studio: the same anchors, the same instances left out, the same comparison, the same `fitted` rules and the same question in the terminal. No Studio and no plugin are involved. It differs in one way: it also takes the anchors' own properties and attributes, which a first sync never uploads, because the plugin cannot copy a service and a third of service properties cannot be read by script. A place file holds them all.
 
-Its use is moving a project to tether from files tether cannot read, such as a Rojo fork's format: build the place with the old tool, delete the files under the project's `$path` folders, and unpack.
+Its uses are moving a project to tether from files tether cannot read, such as a Rojo fork's format (build the place with the old tool, delete the files under the project's `$path` folders, and unpack), and bringing service properties edited in Studio into the files (save the place to a file and unpack it with `--services-only`).
 
 #### `tether unpack`: in and out
 
-- Arguments: `--input FILE` (required), `--project FILE` (default `default.project.json` in the current folder), `--yes`.
+- Arguments: `--input FILE` (required), `--project FILE` (default `default.project.json` in the current folder), `--yes`, `--services-only`.
 - Read: the project file and everything it points at ([Reading the project](#reading-the-project)), and `FILE`.
 - Written: the project's files, through the files view's write path ([Writing files](#writing-files)). `FILE` is not changed.
 - Ends:
@@ -3810,7 +3810,7 @@ Its use is moving a project to tether from files tether cannot read, such as a R
 
 #### `tether unpack`: walkthrough
 
-1. **Parse the arguments.** As for `build` ([`tether build`](#tether-build), step 1), with `allowed = ["--project", "--input", "--yes"]`. A missing `--input` is `` `tether unpack` needs --input FILE ``.
+1. **Parse the arguments.** As for `build` ([`tether build`](#tether-build), step 1), with `allowed = ["--project", "--input", "--yes", "--services-only"]`. A missing `--input` is `` `tether unpack` needs --input FILE ``.
 
 2. **Read the project.** `commands::unpack::unpack` (`cli/src/commands/unpack.rs`) loads the project and refuses one whose root is not a `DataModel`, with the same wording as `serve`. Then `commands::read(project, Authority::Studio)` and `warn_of_what_was_lost`, as in `build`. A project with files tether cannot read stops here; that is why a migration deletes them first.
 
@@ -3837,6 +3837,7 @@ Its use is moving a project to tether from files tether cannot read, such as a R
                a service, when found is the place's root
                a child whose name anchor.names lacks, when anchor.open
                a never-synced child, unless it is a Terrain and anchor.terrain
+           bound += Pair { id: anchor.id, node: found }
            prune(root) for each root                         # destroys never-synced descendants
            anchored += Anchored { id: anchor.id, roots }
 
@@ -3856,7 +3857,9 @@ Its use is moving a project to tether from files tether cannot read, such as a R
    - Every anchor in `absent` is printed as `warning: <tree path> is not in <FILE>, so its files are left as they are`. Nothing under it is compared or removed.
    - The list of never-synced classes must match `CLASSES_LEFT_OUT` in `plugin/NeverSynced.luau`. A place saved by Studio holds no instance with `Archivable` off, so that rule only matters for files written by other tools.
 
-5. **Compare.** `compare::compare_anchors(tree, fragment, walk.anchored)` ([Accepting a patch](#accepting-a-patch)), then `difference.toward_tree(tree, fragment)` makes the patch. Extras under an open node are dropped, as in a first sync.
+5. **Compare.** `compare::compare_anchors(tree, fragment, walk.anchored)` ([Accepting a patch](#accepting-a-patch)) compares what is below the anchors; with `--services-only` it is skipped, so every other file stays as it is. Then `own_properties(tree, fragment, walk.bound)` compares the anchors themselves with `compare::compare_alone`, keeping only property differences: an anchor's name is the project's, and a reference property is dropped, since a meta file cannot hold one. Both go into one difference, and `difference.toward_tree(tree, fragment)` makes the patch. Extras under an open node are dropped, as in a first sync.
+
+   An anchor stored as a directory takes its properties into its `init.meta.json` ([Writing files](#writing-files)), where defaults are left out. An anchor declared in the project file without `$path` has no file to take them, so `fitted` refuses them in step 6 and the project file is left as it is.
 
 6. **Fit and ask.** `files.fitted(tree, patch)` takes out what the files cannot hold; each note is printed as `warning: <note>`. The notes say "from Studio", because `fitted` is worded for `serve`. Unless `--yes` was given, `commands::agrees_to` lists the files at stake and asks, with the lead `<FILE> differs from the files, and the place wins.` and, when nobody can be asked, `Pass --yes to allow it.` ([First sync, The confirmation in the terminal](#the-confirmation-in-the-terminal)).
 
@@ -3867,6 +3870,7 @@ Its use is moving a project to tether from files tether cannot read, such as a R
 | | `serve`, Studio wins | `unpack` |
 | --- | --- | --- |
 | Which instances | The plugin walks Studio. | `place::walk` walks the file, by the same rules. |
+| The anchors' own properties | Files to Studio only. | Taken from the file. |
 | An anchor the place lacks | Warned in the Tether window. | Warned on stderr. |
 | Rejections | Put back in Studio. | Nothing to put back; the notes are printed. |
 | Afterwards | Live sync. | Exits. |

@@ -1,12 +1,14 @@
 use super::{Read, agrees_to, loaded, read, warn_of_what_was_lost};
 use crate::binary;
 use crate::core::Authority;
-use crate::core::compare;
+use crate::core::compare::{self, Difference, Pair};
 use crate::core::journal::Origin;
 use crate::core::tree::Fragment;
+use crate::core::tree::Tree;
 use crate::files::links;
 use crate::place;
-use rbx_dom_weak::types::{Ref, Variant};
+use crate::reflection;
+use rbx_dom_weak::types::{Ref, Variant, VariantType};
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -17,6 +19,7 @@ pub struct Unpack {
     pub project: PathBuf,
     pub input: PathBuf,
     pub yes: bool,
+    pub services_only: bool,
 }
 
 pub fn unpack(arguments: &Unpack) -> Result<(), String> {
@@ -51,8 +54,15 @@ pub fn unpack(arguments: &Unpack) -> Result<(), String> {
             core.tree.path(absent)
         );
     }
-    let compared = compare::compare_anchors(&core.tree, &fragment, &walk.anchored);
-    let mut patch = compared.difference.toward_tree(&core.tree, &mut fragment);
+    let mut difference = if arguments.services_only {
+        Difference::default()
+    } else {
+        compare::compare_anchors(&core.tree, &fragment, &walk.anchored).difference
+    };
+    let own = own_properties(&core.tree, &fragment, walk.bound);
+    difference.pairs.extend(own.pairs);
+    difference.differing.extend(own.differing);
+    let mut patch = difference.toward_tree(&core.tree, &mut fragment);
     let fitted = files.fitted(&core.tree, &mut patch);
     for note in &fitted.notes {
         eprintln!("warning: {note}");
@@ -81,6 +91,25 @@ pub fn unpack(arguments: &Unpack) -> Result<(), String> {
         written.deleted.len()
     );
     Ok(())
+}
+
+/// Compares the properties and attributes of the services and the other instances fixed in
+/// place with the place's, leaving out their names, which the project gives, and references,
+/// which their files cannot hold.
+fn own_properties(tree: &Tree, place: &Fragment, bound: Vec<Pair>) -> Difference {
+    let mut own = compare::compare_alone(tree, bound, place);
+    for differing in &mut own.differing {
+        differing.name = false;
+        let Some(described) = place.dom.get_by_ref(differing.node) else {
+            continue;
+        };
+        differing.properties.retain(|property| {
+            reflection::stored_type(&described.class, property) != Some(VariantType::Ref)
+        });
+    }
+    own.differing
+        .retain(|differing| !differing.properties.is_empty());
+    own
 }
 
 fn without_links(place: &mut Fragment) -> Vec<String> {
@@ -152,6 +181,7 @@ mod tests {
             project: project.file.clone(),
             input: saved(place, folder),
             yes: true,
+            services_only: false,
         })
         .unwrap();
     }
@@ -314,6 +344,7 @@ mod tests {
                 &folder,
             ),
             yes: true,
+            services_only: false,
         };
 
         unpack(&arguments).unwrap();
@@ -338,6 +369,133 @@ mod tests {
         );
     }
 
+    fn lighting_project(folder: &tempfile::TempDir, services_only: bool) -> Unpack {
+        let project = project(
+            folder,
+            r#"{
+                "name": "game",
+                "tree": {
+                    "$className": "DataModel",
+                    "Lighting": { "$path": "lighting" },
+                    "ReplicatedStorage": { "$path": "src" }
+                }
+            }"#,
+        );
+        Unpack {
+            project: project.file.clone(),
+            input: folder.path().join("game.rbxl"),
+            yes: true,
+            services_only,
+        }
+    }
+
+    fn lit_place() -> InstanceBuilder {
+        InstanceBuilder::new("DataModel")
+            .with_child(
+                InstanceBuilder::new("Lighting")
+                    .with_property("Brightness", 5.0f32)
+                    .with_property(
+                        "Attributes",
+                        Attributes::new().with("Night", Variant::Bool(true)),
+                    ),
+            )
+            .with_child(
+                InstanceBuilder::new("ReplicatedStorage")
+                    .with_property(
+                        "Attributes",
+                        Attributes::new().with("Version", Variant::Float64(2.0)),
+                    )
+                    .with_child(
+                        InstanceBuilder::new("ModuleScript")
+                            .with_name("Maths")
+                            .with_property("Source", "return 9\n"),
+                    )
+                    .with_child(
+                        InstanceBuilder::new("ModuleScript")
+                            .with_name("Extra")
+                            .with_property("Source", "return 2\n"),
+                    ),
+            )
+    }
+
+    #[test]
+    fn a_service_takes_its_properties_and_attributes_from_the_place() {
+        let folder = laid_out(&[
+            (
+                "lighting/init.meta.json",
+                br#"{ "className": "Lighting", "properties": { "Brightness": 3 } }"#,
+            ),
+            ("src/Maths.luau", b"return 1\n"),
+        ]);
+        saved(lit_place(), &folder);
+        let arguments = lighting_project(&folder, false);
+
+        unpack(&arguments).unwrap();
+
+        let meta = fs::read_to_string(folder.path().join("lighting/init.meta.json")).unwrap();
+        assert!(meta.contains(r#""Brightness": 5"#), "{meta}");
+        assert!(meta.contains(r#""Night": true"#), "{meta}");
+        let storage = fs::read_to_string(folder.path().join("src/init.meta.json")).unwrap();
+        assert!(storage.contains(r#""Version": 2"#), "{storage}");
+        assert_eq!(
+            fs::read_to_string(folder.path().join("src/Maths.luau")).unwrap(),
+            "return 9\n"
+        );
+        unpack(&arguments).unwrap();
+        assert_eq!(
+            fs::read_to_string(folder.path().join("lighting/init.meta.json")).unwrap(),
+            meta
+        );
+    }
+
+    #[test]
+    fn services_only_leaves_every_other_file_alone() {
+        let folder = laid_out(&[
+            ("lighting/init.meta.json", br#"{ "className": "Lighting" }"#),
+            ("src/Maths.luau", b"return 1\n"),
+            ("src/Old.luau", b"return 0\n"),
+        ]);
+        saved(lit_place(), &folder);
+
+        unpack(&lighting_project(&folder, true)).unwrap();
+
+        let at = |path: &str| folder.path().join(path);
+        let meta = fs::read_to_string(at("lighting/init.meta.json")).unwrap();
+        assert!(meta.contains(r#""Brightness": 5"#), "{meta}");
+        assert!(meta.contains(r#""Night": true"#), "{meta}");
+        let storage = fs::read_to_string(at("src/init.meta.json")).unwrap();
+        assert!(storage.contains(r#""Version": 2"#), "{storage}");
+        assert_eq!(
+            fs::read_to_string(at("src/Maths.luau")).unwrap(),
+            "return 1\n"
+        );
+        assert!(at("src/Old.luau").is_file());
+        assert!(!at("src/Extra.luau").exists());
+    }
+
+    #[test]
+    fn a_service_the_project_declares_keeps_the_project_files_properties() {
+        let folder = laid_out(&[]);
+        let text = r#"{
+            "name": "game",
+            "tree": {
+                "$className": "DataModel",
+                "Lighting": { "$className": "Lighting", "$properties": { "Brightness": 3 } }
+            }
+        }"#;
+        let project = project(&folder, text);
+        let arguments = Unpack {
+            project: project.file.clone(),
+            input: saved(lit_place(), &folder),
+            yes: true,
+            services_only: true,
+        };
+
+        unpack(&arguments).unwrap();
+
+        assert_eq!(fs::read_to_string(&project.file).unwrap(), text);
+    }
+
     #[test]
     fn a_model_project_is_refused() {
         let folder = laid_out(&[("src/Maths.luau", b"return 1\n")]);
@@ -347,6 +505,7 @@ mod tests {
             project: project.file.clone(),
             input: folder.path().join("game.rbxl"),
             yes: true,
+            services_only: false,
         });
 
         assert_eq!(

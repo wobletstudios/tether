@@ -28,7 +28,7 @@ Without `--open`, open any place in Studio and press Connect in the Tether windo
 | --- | --- |
 | `tether serve` | Syncs until stopped. |
 | `tether build --output game.rbxl` | Writes the place (or `.rbxm` for a project whose root is not a `DataModel`). |
-| `tether unpack --input game.rbxl` | Writes a place into the project's files, as a first sync that Studio wins would. |
+| `tether unpack --input game.rbxl` | Writes a place into the project's files, as a first sync that Studio wins would, services' own properties included. |
 | `tether sourcemap [--output FILE] [--watch]` | Writes a Rojo-format sourcemap for `luau-lsp`. |
 | `tether plugin install` / `uninstall` | Adds or removes the Studio plugin. `install --output FILE` writes it to FILE instead, for a setup script that places plugins itself. |
 
@@ -42,6 +42,7 @@ Without `--open`, open any place in Studio and press Connect in the Tether windo
 | `--yes` | `serve`, `unpack` | Does not ask before a first sync deletes files or overwrites model files. |
 | `--until-stdin-closes` | `serve` | Stops, after writing what is waiting, when standard input closes, as when the program that started it exits. Needs `--yes`, since standard input cannot then answer a question. |
 | `--input FILE` | `unpack` | The place to write into the files. |
+| `--services-only` | `unpack` | Writes only the services' own properties and attributes, and leaves every other file as it is. |
 | `--strict` | `build` | Fails when a model file was not fully read. |
 
 ## Moving a project to tether
@@ -52,7 +53,7 @@ A Rojo project tether can read serves as it is. A project it cannot read, such a
 2. Delete the files under each `$path` folder the project names, and keep the folders.
 3. Run `tether unpack --input game.rbxl`.
 
-`unpack` treats the place file as Studio in a first sync that Studio wins. It walks the same services, leaves out what the plugin leaves out (terrain the project does not name, the current camera, instances with `Archivable` off), and writes everything in tether's layout, so any subtree without scripts becomes one `.rbxm`. Rojo's `Rojo_Id` and `Rojo_Target_` attributes in the place become references and are removed; one that points at nothing is removed with a warning. A service the project names but the place lacks keeps its files, with a warning. Before deleting a file or overwriting a model file it lists them and asks, as `serve` does; `--yes` skips the question.
+`unpack` treats the place file as Studio in a first sync that Studio wins. It walks the same services, leaves out what the plugin leaves out (terrain the project does not name, the current camera, instances with `Archivable` off), and writes everything in tether's layout, so any subtree without scripts becomes one `.rbxm`. It also writes each service's own properties and attributes into the service's `init.meta.json`, which a live sync never does. Rojo's `Rojo_Id` and `Rojo_Target_` attributes in the place become references and are removed; one that points at nothing is removed with a warning. A service the project names but the place lacks keeps its files, with a warning. Before deleting a file or overwriting a model file it lists them and asks, as `serve` does; `--yes` skips the question.
 
 Without step 2, `unpack` works on a project tether can read and changes only what differs. Directories it read stay directories, so the files keep their old layout where they already match.
 
@@ -148,7 +149,7 @@ src/Car.rbxm was rewritten without Part.Transparency, which this tether cannot r
 
 - Terrain, unless the project names a `Terrain` under `Workspace` with `$path` to a model file (`"Terrain": { "$path": "Workspace/Terrain.rbxm" }`).
 - `Workspace.CurrentCamera`, instances with `Archivable` off, and the `TouchInterest` Studio puts under a tool's or accessory's handle, which it never saves.
-- Properties of services and of nodes declared in the project file go files → Studio only.
+- Properties of services and of nodes declared in the project file go files → Studio only. To bring service properties edited in Studio into the files, save the place to a file (File > Save to File) and run `tether unpack --input game.rbxl --services-only`.
 - Attributes and tags changed in Studio are picked up when another property of that instance changes, or while it is selected; Studio does not announce them the way it announces properties.
 - `.model.json`, `.rbxmx`, `.txt`, `.csv` and TOML data modules are not read.
 - `serve` needs a project whose root is a `DataModel`. `build` and `sourcemap` take any project.

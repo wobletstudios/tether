@@ -1,5 +1,5 @@
 use crate::binary::{self, Packing};
-use crate::core::compare::Anchored;
+use crate::core::compare::{Anchored, Pair};
 use crate::core::tree::{Fragment, Id, Tree};
 use crate::reflection;
 use crate::server::client::anchors;
@@ -24,6 +24,7 @@ const CLASSES_NEVER_SYNCED_LUAU_LEAVES_OUT: [&str; 4] = [
 
 pub struct Walk {
     pub anchored: Vec<Anchored>,
+    pub bound: Vec<Pair>,
     pub absent: Vec<Id>,
 }
 
@@ -73,6 +74,7 @@ pub fn walk(tree: &Tree, place: &mut Fragment) -> Walk {
     let camera = current_camera(&place.dom);
     let mut walk = Walk {
         anchored: Vec::new(),
+        bound: Vec::new(),
         absent: Vec::new(),
     };
     for anchor in anchors(tree) {
@@ -80,6 +82,10 @@ pub fn walk(tree: &Tree, place: &mut Fragment) -> Walk {
             walk.absent.push(anchor.id);
             continue;
         };
+        walk.bound.push(Pair {
+            id: anchor.id,
+            node: found,
+        });
         let is_the_place = found == place.dom.root_ref();
         let Some(instance) = place.dom.get_by_ref(found) else {
             continue;
