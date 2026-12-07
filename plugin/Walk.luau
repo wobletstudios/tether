@@ -1,4 +1,6 @@
 --!strict
+local scheduler = require("./Scheduler")
+
 export type Walked = {
     instances: { Instance },
     shape: { number },
@@ -13,6 +15,7 @@ function walk.of(root: Instance, isLeftOut: (instance: Instance) -> boolean): Wa
     local function visit(instance: Instance): ()
         table.insert(instances, instance)
         local at: number = #instances
+        scheduler.breathe()
         local kept: number = 0
         for _, child in instance:GetChildren() do
             if not isLeftOut(child) then

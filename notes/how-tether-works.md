@@ -2610,6 +2610,7 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
    - Under an open anchor, a child the tree does not name is not walked, uploaded or touched at all.
    - `Walk.of` lists the root and its kept descendants depth first, parent before children, in `GetChildren` order. The shape is, in that same order, the number of kept children of each instance. The plugin keeps each walk's instance list in `walks`, keyed by anchor id; `bind` will address instances by their position in it.
    - All roots of all anchors go into one payload, in the order they were listed.
+   - The walk calls the [scheduler](#scheduler)'s `breathe` after each instance, so on a large place it spreads across frames instead of running past Studio's script timeout. An edit that changes the place's structure while the walk yields makes the walk disagree with the payload; the CLI then refuses the upload with `Studio serialized …` (step 10) and the plugin disconnects, so it is never bound to the wrong instances.
 
 9. **CLI, a `tree` while `Walking`: a built place.** See [Binding by shape](#binding-by-shape). When every anchor matches, the client sends `bind`, becomes live and catches up; otherwise it pulls again with `bytes: true` and is `Uploading`.
 
@@ -2726,6 +2727,8 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
     ```
 
     </details>
+
+    `bind` breathes after each instance in both loops, like the walk.
 
     `binding.bind` keeps one instance per id and one id per instance, unbinding whichever was bound before. `binding.settle` records the id of the instance's current parent, which capture later compares against to detect moves. The anchors were bound during `pull`.
 
@@ -4301,7 +4304,7 @@ A value the plugin is about to write, recorded by `Expect.wrote(instance, proper
 
 #### scheduler
 
-`Scheduler.luau`: `breathe` yields for a frame once more than 0.004 s of work has passed since `begin` or the last yield, so applying a large patch does not freeze Studio.
+`Scheduler.luau`: `breathe` yields for a frame once more than 0.004 s of work has passed since `begin` or the last yield, so walking, binding or patching a large place neither freezes Studio nor runs past its script timeout.
 
 #### carrier
 

@@ -4,6 +4,7 @@ local serializationService = game:GetService("SerializationService")
 local binding = require("./Binding")
 local neverSynced = require("./NeverSynced")
 local runs = require("./Runs")
+local scheduler = require("./Scheduler")
 local walk = require("./Walk")
 
 local DESTROY: number = 0
@@ -43,6 +44,7 @@ function upload.pull(asked: any): Pulled
     local roots: { Instance } = {}
     local walks: Walks = {}
     local anchors: { Instance } = {}
+    scheduler.begin()
 
     for _, anchor in asked.anchors do
         local instance: Instance? = resolved(anchor.path)
@@ -86,6 +88,7 @@ function upload.pull(asked: any): Pulled
 end
 
 function upload.bind(message: any, walks: Walks): ()
+    scheduler.begin()
     for _, anchor in message.anchors do
         local walked: { { Instance } } = walks[anchor.id] or {}
         for index, folded in anchor.roots do
@@ -105,12 +108,14 @@ function upload.bind(message: any, walks: Walks): ()
                 else
                     binding.leaveAlone(instance)
                 end
+                scheduler.breathe()
             end
             for at, id in ids do
                 local bound: Instance? = instances[at]
                 if id > 0 and bound ~= nil then
                     binding.settle(bound)
                 end
+                scheduler.breathe()
             end
         end
     end
