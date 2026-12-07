@@ -738,30 +738,28 @@ Callers, each of which acts on the result in its own way:
 
    An origin's own entries never conflict with it. Two windows are two origins. A removal made by another origin is not a touch: `touched_since` reads only `updated`, `added` and `moved`.
 
-5. **`Tree::apply`** (core/tree.rs). Applies the allowed steps in a fixed order: all additions, then all moves, then all removals, then all updates. The order lets a move name a parent added by the same patch, lets a move carry an instance out of a subtree before that subtree is removed, and lets an updated reference point at an instance added by the same patch.
+5. **`Tree::apply`** (core/tree.rs). Applies the allowed steps in passes. Each pass runs every waiting step in a fixed order: all additions, then all moves, then all removals, then all updates. The order lets a move name a parent added by the same patch, lets a move carry an instance out of a subtree before that subtree is removed, and lets an updated reference point at an instance added by the same patch.
 
    ```text
    apply(patch, fragment):
-       for added in patch.added:   applied.added   += add(added, fragment)      # root id only
-       applied.moved = relocate_all(patch.moved)
-       for id in patch.removed:    applied.removed += remove(id)
-       for updated in patch.updated: applied.updated += update(updated)
-       return applied
+       waiting = patch
+       loop:
+           pass = pass(&mut waiting, fragment)       # each step once; keeps only the steps that did nothing
+           if pass is empty: return applied
+           applied += pass                           # each list extended, kind by kind
+
+   pass(waiting, fragment):
+       for added in waiting.added:     add(added, fragment)  is Some(id) -> applied.added += id;  drop it
+       for moved in waiting.moved:     relocate(moved)       is Some(r)  -> applied.moved += r;   drop it
+       for id in waiting.removed:      remove(id)            is Some(r)  -> applied.removed += r; drop it
+       for updated in waiting.updated: update(&updated)      is Some(c)  -> applied.updated += c; drop it
    ```
 
    Each helper returns `None` when it does nothing, and nothing is then reported for that step.
 
-   A patch's moves are final parents, one per instance, in no order: a window's capture sends where each instance ended up, in the order of a hash table. Applied one at a time, a move can be refused only because another move of the same patch has not happened yet (a child and its parent swapped: the parent cannot go under the child until the child is out). `relocate_all` therefore retries what `relocate` refused until a pass moves nothing:
+   Steps are tried again because a patch can describe an end state rather than a sequence: a window's capture sends where each instance ended up, one move per instance, in the order of a hash table. A step can then fail only because another step of the same patch has not happened yet (a child and its parent swapped: the parent cannot go under the child until the child is out). Every step is retried, not only moves, so a step of any kind that waits on another lands as soon as it can. A step that does nothing is tried once more and then left; each pass that changes something removes at least one step, so there are at most as many passes as steps.
 
-   ```text
-   relocate_all(moves):
-       waiting = moves
-       loop:
-           for moved in waiting: if relocate(moved) is Some(r): relocated += r; remove moved from waiting
-           if waiting is empty or this pass moved nothing: return relocated
-   ```
-
-   When the moves describe a tree without a loop, every one lands, whatever the order: if every waiting move were blocked, walking up from a blocked move's new parent to the instance would always meet another waiting instance strictly below, and a finite tree has no endless descent. A move still waiting at the end would close a loop, which only happens when another origin moved something since the patch's base; it stays where it is and `unmet` rejects it. `applied.moved` lists the moves in the order they landed, which is a valid order to replay in a window. Moves that land in the first pass, the usual case, cost one more pass over whatever was a no-op; the worst case, a chain turned upside down in the worst order, takes one pass per move.
+   When the moves describe a tree without a loop, every one lands, whatever the order: if every waiting move were blocked, walking up from a blocked move's new parent to the instance would always meet another waiting instance strictly below, and a finite tree has no endless descent. A move still waiting at the end would close a loop, which only happens when another origin moved something since the patch's base; it stays where it is and `unmet` rejects it. `applied` lists each kind in the order it landed. A window replays `applied` kind by kind, which is valid because a later pass only ever lands moves: an addition, a removal or an update that does nothing in one pass cannot start doing something because of a later step. Steps that land in the first pass, the usual case, cost one more pass over whatever was a no-op; the worst case, a chain turned upside down in the worst order, takes one pass per move.
 
    <details>
    <summary><code>add(added, fragment):</code></summary>

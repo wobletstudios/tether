@@ -196,22 +196,64 @@ impl Tree {
         names
     }
 
-    /// Carries out a patch's additions, then its moves, removals and updates, and reports what changed.
+    /// Carries out a patch and reports what changed. A window sends where each instance ended
+    /// up, in no order, so one step can wait on another of the same patch (a child and its parent
+    /// swapped); the steps that changed nothing are tried again until a pass changes nothing.
     pub fn apply(&mut self, patch: Patch, fragment: &mut Fragment) -> Applied {
         let mut applied = Applied::default();
-        for added in patch.added {
-            applied.added.extend(self.add(added, fragment));
+        let mut waiting = patch;
+        loop {
+            let pass = self.pass(&mut waiting, fragment);
+            if pass.is_empty() {
+                return applied;
+            }
+            applied.added.extend(pass.added);
+            applied.moved.extend(pass.moved);
+            applied.removed.extend(pass.removed);
+            applied.updated.extend(pass.updated);
         }
-        applied.moved = self.relocate_all(patch.moved);
-        for id in patch.removed {
-            applied.removed.extend(self.remove(id));
-        }
-        for updated in patch.updated {
-            applied.updated.extend(self.update(updated));
-        }
+    }
+
+    /// Carries out each step of `waiting` once, additions first, then moves, removals and
+    /// updates, and keeps in `waiting` only the steps that changed nothing.
+    fn pass(&mut self, waiting: &mut Patch, fragment: &mut Fragment) -> Applied {
+        let mut applied = Applied::default();
+        waiting
+            .added
+            .retain(|&added| match self.add(added, fragment) {
+                Some(id) => {
+                    applied.added.push(id);
+                    false
+                }
+                None => true,
+            });
+        waiting.moved.retain(|&moved| match self.relocate(moved) {
+            Some(relocated) => {
+                applied.moved.push(relocated);
+                false
+            }
+            None => true,
+        });
+        waiting.removed.retain(|&id| match self.remove(id) {
+            Some(removed) => {
+                applied.removed.push(removed);
+                false
+            }
+            None => true,
+        });
+        waiting
+            .updated
+            .retain(|updated| match self.update(updated) {
+                Some(changed) => {
+                    applied.updated.push(changed);
+                    false
+                }
+                None => true,
+            });
         applied
     }
 
+    /// Moves one subtree out of the fragment under its parent, giving each instance an id.
     fn add(&mut self, added: Added, fragment: &mut Fragment) -> Option<Id> {
         let parent = self.referent(added.parent)?;
         fragment.dom.get_by_ref(added.root)?;
@@ -239,27 +281,6 @@ impl Tree {
         Some(first)
     }
 
-    /// Gives each instance the parent its move names, in whatever order works. A window sends
-    /// where each instance ended up, one move per instance in no order, so a move that would put
-    /// an instance inside itself is retried after the others until a pass moves nothing.
-    fn relocate_all(&mut self, moves: Vec<Moved>) -> Vec<Relocated> {
-        let mut relocated = Vec::new();
-        let mut waiting = moves;
-        loop {
-            let before = waiting.len();
-            waiting.retain(|&moved| match self.relocate(moved) {
-                Some(done) => {
-                    relocated.push(done);
-                    false
-                }
-                None => true,
-            });
-            if waiting.is_empty() || waiting.len() == before {
-                return relocated;
-            }
-        }
-    }
-
     /// Moves one instance under its new parent, unless it is already there or the parent lies within it.
     fn relocate(&mut self, moved: Moved) -> Option<Relocated> {
         let to = match moved.parent {
@@ -279,6 +300,7 @@ impl Tree {
         })
     }
 
+    /// Removes an instance and everything below it, forgetting their ids.
     fn remove(&mut self, id: Id) -> Option<Removed> {
         let parent = self.parent(id)?;
         let ids = self.subtree(id);
@@ -294,16 +316,17 @@ impl Tree {
         Some(Removed { id, parent, ids })
     }
 
-    fn update(&mut self, updated: Updated) -> Option<Changed> {
+    /// Renames an instance and sets its properties, reporting only what really changed.
+    fn update(&mut self, updated: &Updated) -> Option<Changed> {
         if updated.id == HOLDER {
             return None;
         }
         let referent = self.referent(updated.id)?;
-        if let Some(unknown) = updated.unknown {
+        if let Some(unknown) = &updated.unknown {
             if unknown.is_empty() {
                 self.unknown.remove(&updated.id);
             } else {
-                self.unknown.insert(updated.id, unknown);
+                self.unknown.insert(updated.id, unknown.clone());
             }
         }
         match updated.open {
@@ -320,21 +343,22 @@ impl Tree {
 
         let renamed_from = updated
             .name
-            .filter(|name| *name != instance.name)
-            .map(|name| std::mem::replace(&mut instance.name, name));
+            .as_ref()
+            .filter(|name| **name != instance.name)
+            .map(|name| std::mem::replace(&mut instance.name, name.clone()));
 
         let mut properties = Vec::new();
-        for set in updated.properties {
+        for set in &updated.properties {
             if unknown.is_some_and(|unknown| unknown.contains(&set.property)) {
                 continue;
             }
             let current = instance.properties.get(&set.property);
-            match set.value {
+            match &set.value {
                 Some(value) => {
-                    if current.is_some_and(|current| values::same(current, &value)) {
+                    if current.is_some_and(|current| values::same(current, value)) {
                         continue;
                     }
-                    instance.properties.insert(set.property, value);
+                    instance.properties.insert(set.property, value.clone());
                 }
                 None => {
                     if instance.properties.remove(&set.property).is_none() {
@@ -920,5 +944,48 @@ pub mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn steps_that_change_nothing_are_tried_again_and_each_change_is_reported_once() {
+        let (mut tree, ids) = forest(&[0, 1]);
+        let mut fragment = Fragment::of(InstanceBuilder::new("Part").with_name("Lamp"));
+        let lamp = fragment.roots()[0];
+        let mut patch = moving(&ids, &[(1, 2), (2, 0)]);
+        patch.added = vec![Added {
+            parent: 999,
+            root: lamp,
+        }];
+        patch.removed = vec![999];
+        patch.updated = vec![
+            Updated {
+                properties: vec![Set {
+                    property: "Locked".into(),
+                    value: Some(Variant::Bool(true)),
+                }],
+                ..Updated::of(ids[2])
+            },
+            Updated {
+                properties: vec![Set {
+                    property: "Locked".into(),
+                    value: None,
+                }],
+                ..Updated::of(ids[1])
+            },
+        ];
+
+        let applied = tree.apply(patch, &mut fragment);
+
+        assert_eq!(parents_of(&tree, &ids), [2, 0]);
+        assert_eq!(applied.moved.len(), 2);
+        assert!(applied.added.is_empty() && applied.removed.is_empty());
+        assert_eq!(
+            applied.updated,
+            [Changed {
+                id: ids[2],
+                renamed_from: None,
+                properties: vec!["Locked".into()],
+            }]
+        );
     }
 }
