@@ -32,13 +32,6 @@ Fix: `Files::renamed` marks the instance touched. `Files::respelled` already doe
 1. When a write is refused, keep the old source and its file, and put the rename back in Studio (recommended).
 2. Give the instance the next free numbered stem (`name~2`).
 
-### 6. Renaming or moving a folder rewrites the model files below it
-
-**Read.** A model that holds properties this tether cannot read loses them when a folder above it is renamed or moved in Studio, although the model did not change. Every instance below gets a new path, so `Files::write` treats each as a new file and writes it from the tree. tether prints the "was rewritten without" note for each.
-
-1. Move the files on disk when only their path changes (recommended; this is what a case-only rename does now).
-2. Copy the old file's bytes to the new path when the instance is otherwise untouched.
-
 ### 7. A case-only rename made by hand adds a second instance
 
 **Read, not reproduced.** On a filesystem that ignores case, renaming `Maths.luau` to `maths.luau` in Finder or an editor makes the watcher report both spellings. `Files::changed` (`cli/src/files.rs`) reads the new spelling as a new file, and never removes the old instance, because its path still opens. The tree ends with `Maths` and `maths` backed by one file.

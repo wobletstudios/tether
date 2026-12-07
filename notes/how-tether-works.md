@@ -1114,10 +1114,13 @@ write(tree, revision):
             queue.touched += id; queue.set[id] += Edited { id, "Name" }
         before = [(id, sources[id]) for id in tree.subtree(anchor) if it has a source]
         same = { p.id for p in placed if sources[p.id] == p.source }
+        was = before as a map from id to source
         for (id, source) in before: forget(id); stale += source
         for p in placed: claim(p.source); record(p.id, p.source, revision)
         for p in placed:                                       # layout order: parent before children
             if p.id in same and p.id not in queue.touched: continue      # file already right
+            if p.id not in queue.touched and p.id not in queue.renamed
+               and carry(was[p.id], p.source): continue                  # only its path changed
             put(tree, p, queue.edits_alone(p.id, p.id in same))
 
     for id in queue.alone:                                     # set order: unspecified
@@ -1145,7 +1148,8 @@ write(tree, revision):
 - `claim(source)` adds `owned(source)` to `wanted` and the source's folder to `folders`. `owned(source)`: nothing for `Form::Project`; otherwise its file (if any), its [meta file](#meta-file), and `<folder>/.gitkeep` when it has a folder.
 - `record(id, source, revision)` stores the source, its `by_path` entry and `in_step_at[id] = revision`.
 - `queue.edits_alone(id, same)` is `Some(queue.set[id] or [])` when the instance keeps its file and is not reshaped, else `None`. `Some` allows the in-place patch.
-- A file that moved (renamed, re-formed, re-parented) is written at its new path, and its old path, now stale and not wanted, is deleted after all writes.
+- `carry(was, now)` moves an instance's files on disk when only their path changed: same [form](#form) and init, a different path, every existing file it owns (`owned`) known to `seen`, and nothing already at any new path. Each file is renamed, its `seen` hash and any `lost` entry follow it, and the move is reported as a deletion plus a write. Otherwise it moves nothing and `put` writes the file. This keeps a model file's [lost](#lost) properties when a folder above it is renamed or moved.
+- A file that moved and was not carried (renamed, re-formed, touched) is written at its new path, and its old path, now stale and not wanted, is deleted after all writes.
 
 ##### A new name that is the old one respelled
 

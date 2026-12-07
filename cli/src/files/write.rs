@@ -293,6 +293,7 @@ impl Files<'_> {
                 .filter(|placed| self.sources.get(&placed.id) == Some(&placed.source))
                 .map(|placed| placed.id)
                 .collect();
+            let was: HashMap<Id, Source> = before.iter().cloned().collect();
             for (id, source) in before {
                 self.forget(id);
                 stale.push(source);
@@ -303,7 +304,15 @@ impl Files<'_> {
             }
             for placed in &placed {
                 let is_in_the_same_file = in_the_same_file.contains(&placed.id);
-                if is_in_the_same_file && !queue.touched.contains(&placed.id) {
+                let is_untouched = !queue.touched.contains(&placed.id);
+                if is_in_the_same_file && is_untouched {
+                    continue;
+                }
+                let only_its_path_changed = is_untouched && !queue.renamed.contains(&placed.id);
+                if only_its_path_changed
+                    && let Some(was) = was.get(&placed.id)
+                    && self.carry(was, &placed.source, &mut written)
+                {
                     continue;
                 }
                 let edits = queue.edits_alone(placed.id, is_in_the_same_file);
@@ -558,6 +567,47 @@ impl Files<'_> {
             }
         }
         written.respelled.push(new.to_path_buf());
+        true
+    }
+
+    /// Moves the files of an instance whose only change is where its files go, so that a model
+    /// keeps what this tether cannot read. Moves nothing, and answers false, unless every file
+    /// it owns is tether's and has somewhere free to go.
+    fn carry(&mut self, was: &Source, now: &Source, written: &mut Written) -> bool {
+        if was.form != now.form || was.init != now.init || was.path == now.path {
+            return false;
+        }
+        let moves: Vec<(PathBuf, PathBuf)> = owned(was)
+            .into_iter()
+            .zip(owned(now))
+            .filter(|(from, _)| from.exists())
+            .collect();
+        let movable = moves
+            .iter()
+            .all(|(from, to)| self.seen.contains_key(from) && !to.exists());
+        if moves.is_empty() || !movable {
+            return false;
+        }
+        for (from, to) in moves {
+            let moved = to
+                .parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| fs::rename(&from, &to));
+            if let Err(error) = moved {
+                written.notes.push(format!("{}: {error}", to.display()));
+                continue;
+            }
+            if let Some(hash) = self.seen.remove(&from) {
+                self.seen.insert(to.clone(), hash);
+            }
+            for (path, _) in &mut self.lost {
+                if *path == from {
+                    *path = to.clone();
+                }
+            }
+            written.deleted.push(from);
+            written.written.push(to);
+        }
         true
     }
 
@@ -1546,6 +1596,50 @@ mod tests {
         );
         let after = fs::read(folder.path().join("src/Car.rbxm")).unwrap();
         assert_eq!(unreadable(&after), None);
+    }
+
+    #[test]
+    fn renaming_a_folder_moves_the_models_below_it_with_what_tether_cannot_read() {
+        let car = model(
+            InstanceBuilder::new("Model").with_name("Car").with_child(
+                InstanceBuilder::new("Part")
+                    .with_name("Wheel")
+                    .with_property("Transparency", 0.5f32),
+            ),
+        );
+        let from_the_future = crate::binary::tests::retyped(&car, "Part", "Transparency", 0x7f);
+        let folder = laid_out(&[
+            ("src/Garage/Car.rbxm", &from_the_future),
+            ("src/Garage/Note.luau", b"return 1\n"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        let written = renamed(&mut synced, &format!("{SHARED}.Garage"), "Shed");
+
+        assert_eq!(written.notes, Vec::<String>::new());
+        assert_eq!(
+            on_disk(&folder),
+            ["src/Shed/Car.rbxm", "src/Shed/Note.luau"]
+        );
+        assert_eq!(
+            fs::read(folder.path().join("src/Shed/Car.rbxm")).unwrap(),
+            from_the_future
+        );
+        assert_eq!(
+            synced
+                .files
+                .lost
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect::<Vec<_>>(),
+            [folder
+                .path()
+                .canonicalize()
+                .unwrap()
+                .join("src/Shed/Car.rbxm")]
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
     }
 
     #[test]
