@@ -96,12 +96,6 @@ All **reported**.
 
 ## The plugin
 
-### 13. A message that fails to decode stalls every later message
-
-**Read.** `handle` in `plugin/Session.luau` runs `frame.decode` and `JSONDecode` outside its `pcall`. An error leaves `working` set, and the queue is never drained again.
-
-Fix: decode inside the `pcall`.
-
 ### 14. Smaller ones
 
 All **reported**.

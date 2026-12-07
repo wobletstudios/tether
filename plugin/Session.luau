@@ -149,16 +149,19 @@ local function connect(server: bridge.Server): ()
     render()
 
     local function handle(message: string): ()
-        local decoded = frame.decode(message)
-        local header: any = httpService:JSONDecode(decoded.header)
-        local handler = handlers[header.type]
-        if handler == nil then
-            return
-        end
-        local handled: boolean, problem: any = pcall(handler, header, decoded.payload)
+        local stoppedAt: string = "a message it could not read"
+        local handled: boolean, problem: any = pcall(function(): ()
+            local decoded = frame.decode(message)
+            local header: any = httpService:JSONDecode(decoded.header)
+            stoppedAt = `"{header.type}"`
+            local handler = handlers[header.type]
+            if handler ~= nil then
+                handler(header, decoded.payload)
+            end
+        end)
         if not handled and mine == generation then
             reconnectTo = nil
-            note("error", `tether stopped at "{header.type}": {problem}`)
+            note("error", `tether stopped at {stoppedAt}: {problem}`)
             leave()
         end
     end

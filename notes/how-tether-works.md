@@ -2529,7 +2529,7 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
 
 4. **`hello`.** When the socket opens, the plugin sends `{ type: "hello", protocol: 2, launch: launchKey, place: game.Name }`. `launch` is sent even when empty or spent. The CLI reads `place` but does nothing with it.
 
-   Incoming messages are queued in `inbox` and handled one at a time, in order. A handler that throws notes `tether stopped at "{type}": {problem}` as an error, clears `reconnectTo` and leaves. A message whose `type` has no handler is ignored.
+   Incoming messages are queued in `inbox` and handled one at a time, in order. A handler that throws, or a message that cannot be decoded, notes `tether stopped at "{type}": {problem}` (or `tether stopped at a message it could not read: {problem}`) as an error, clears `reconnectTo` and leaves. A message whose `type` has no handler is ignored.
 
 5. **`Client::received`, `hello`** (`cli/src/server/client.rs`).
 
@@ -3201,13 +3201,16 @@ While `tether serve` runs, a file saved under the project is reread, turned into
         working = false
 
     handle(text):
-        frame  = Frame.decode(text)               # header and payload, see The patch message
-        header = HttpService:JSONDecode(frame.header)
-        handler = handlers[header.type]; if none: ignore the message
-        ok, problem = pcall(handler, header, frame.payload)
+        stoppedAt = "a message it could not read"
+        ok, problem = pcall:
+            frame  = Frame.decode(text)           # header and payload, see The patch message
+            header = HttpService:JSONDecode(frame.header)
+            stoppedAt = `"<type>"`
+            handler = handlers[header.type]; if none: ignore the message
+            handler(header, frame.payload)
         if not ok and the connection is still current:
             reconnectTo = nil
-            note("error", `tether stopped at "<type>": <problem>`)
+            note("error", `tether stopped at <stoppedAt>: <problem>`)
             leave()                                # closes the connection; no automatic reconnect
     ```
 
@@ -3443,7 +3446,6 @@ restore(tree, rejected, now):
 9. An expectation that no event consumes (a write that left the value as it was) stays until the instance is collected or an event on that property consumes it; a later user edit that sets exactly the expected value is then not captured.
 10. If `binary::write` fails on the payload, `outgoing` returns `None` and the window is sent nothing for that journal entry, without a note.
 11. The CLI keeps no record of what it sent a window and reads nothing from `applied`, so a patch a window failed to apply in part (`outcome.failed`) is only reported in that window's widget.
-12. In `handle`, `Frame.decode` and `JSONDecode` run outside the `pcall`. If either raises, the error leaves the `message` callback with `working` still `true`, and the code never resets it, so every later message on that connection waits in the inbox unhandled.
 
 ### `tether serve`: an edit in Studio reaches the files
 
