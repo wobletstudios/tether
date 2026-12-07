@@ -13,6 +13,7 @@ use crate::core::compare::compare;
 use crate::core::journal::Revision;
 use crate::core::tree::{Added, Applied, Fragment, HOLDER, Id, Patch, Tree};
 use crate::project::Project;
+use crate::reflection;
 use forms::script::SOURCE;
 use forms::{Form, Kind, Source};
 use rbx_dom_weak::types::{Ref, Variant};
@@ -401,11 +402,15 @@ impl<'a> Files<'a> {
         tree: &Tree,
         revision: Revision,
     ) -> Result<Option<Change>, String> {
-        let known = self.by_path.get(entry).copied();
         let described = Reader {
             project: self.project,
         }
         .at(entry)?;
+        let known = self.by_path.get(entry).copied().or_else(|| {
+            described
+                .as_ref()
+                .and_then(|described| self.provided_in_its_place(entry, described, tree))
+        });
         let base = known
             .and_then(|id| self.in_step_at.get(&id).copied())
             .unwrap_or(revision);
@@ -488,6 +493,29 @@ impl<'a> Files<'a> {
     }
 }
 
+impl Files<'_> {
+    /// Finds the child Studio always makes that a new file describes, when its folder held it
+    /// without a file until now, so that the file becomes that child's instead of a second one.
+    fn provided_in_its_place(
+        &self,
+        entry: &Path,
+        described: &Described,
+        tree: &Tree,
+    ) -> Option<Id> {
+        let parent = *self.by_path.get(entry.parent()?)?;
+        let parent_class = tree.instance(parent)?.class;
+        if !reflection::provided_under(&parent_class).any(|class| class == described.class.as_str())
+        {
+            return None;
+        }
+        tree.children(parent).into_iter().find(|&child| {
+            tree.instance(child)
+                .is_some_and(|instance| instance.class == described.class)
+                && self.is_unrecorded(tree, child)
+        })
+    }
+}
+
 struct Standing<'a> {
     tree: &'a Tree,
     under: Option<Id>,
@@ -505,6 +533,7 @@ pub mod tests {
     use crate::core::journal::Origin;
     use crate::core::tree::tests::named;
     use crate::core::{Authority, Core};
+    use rbx_dom_weak::InstanceBuilder;
     use rbx_dom_weak::Ustr;
     use rbx_dom_weak::types::Variant;
     use read::tests::{laid_out, project};
@@ -620,6 +649,45 @@ pub mod tests {
             changes.notes,
             ["default.project.json changed; restart tether to use it"]
         );
+    }
+
+    #[test]
+    fn a_terrain_file_that_appears_becomes_the_terrain_the_folder_held_without_one() {
+        let folder = laid_out(&[(
+            "world/Part.rbxm",
+            &read::tests::model(InstanceBuilder::new("Part")),
+        )]);
+        let project = project(
+            &folder,
+            r#"{ "name": "game", "tree": { "$className": "DataModel", "Workspace": { "$path": "world" } } }"#,
+        );
+        let mut synced = started(&project);
+        let provided = named(&synced.core.tree, "game.Workspace.Terrain");
+
+        write(
+            &folder,
+            "world/Terrain.rbxm",
+            &read::tests::model(
+                InstanceBuilder::new("Terrain")
+                    .with_property("WaterWaveSize", Variant::Float32(0.5)),
+            ),
+        );
+        synced.touch(&folder, &["world/Terrain.rbxm"]);
+
+        let workspace = named(&synced.core.tree, "game.Workspace");
+        let terrains: Vec<Id> = synced
+            .core
+            .tree
+            .children(workspace)
+            .into_iter()
+            .filter(|&child| synced.core.tree.instance(child).unwrap().class == "Terrain")
+            .collect();
+        assert_eq!(terrains, [provided]);
+        assert_eq!(
+            synced.property("game.Workspace.Terrain", "WaterWaveSize"),
+            Some(Variant::Float32(0.5))
+        );
+        assert!(!synced.files.is_unrecorded(&synced.core.tree, provided));
     }
 
     #[test]
