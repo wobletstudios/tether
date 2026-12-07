@@ -589,8 +589,8 @@ mod tests {
             .iter()
             .map(|heard| heard.header["type"].as_str().unwrap())
             .collect();
-        assert_eq!(kinds, ["settled", "patch", "notice"]);
-        assert_eq!(answers[1].header["added"][0]["ids"][0], shared);
+        assert_eq!(kinds, ["patch", "settled", "notice"]);
+        assert_eq!(answers[0].header["added"][0]["ids"][0], shared);
         assert!(session.core.tree.holds(shared));
     }
 }

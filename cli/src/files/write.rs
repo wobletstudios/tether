@@ -232,7 +232,9 @@ impl Files<'_> {
                     }
                     self.arrived(tree, *id);
                 }
-                Rejected::Move { .. } | Rejected::Missing { .. } => continue,
+                Rejected::Move { .. } | Rejected::Addition { .. } | Rejected::Missing { .. } => {
+                    continue;
+                }
             }
             self.wait(now);
         }

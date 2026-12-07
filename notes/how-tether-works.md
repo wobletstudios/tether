@@ -656,7 +656,7 @@ Every failure ends the stage with one `Err(String)`; nothing is partly read.
 
 ### Accepting a patch
 
-Every change to the [tree](#tree), whatever its [origin](#origin), arrives as a [patch](#patch) written against a [base](#base) [revision](#revision), and goes through one function: `Core::accept(origin, base, patch, &mut fragment)`. It drops the steps that can no longer apply, [rejects](#rejected) by name the steps that lost a conflict, applies the rest to the tree, and records what changed in the [journal](#journal). It leaves behind a changed tree, at most one new journal entry, and an [accepted](#accepted) result whose two lists, [applied](#applied) and rejected, tell the caller what to forward and what to put back.
+Every change to the [tree](#tree), whatever its [origin](#origin), arrives as a [patch](#patch) written against a [base](#base) [revision](#revision), and goes through one function: `Core::accept(origin, base, patch, &mut fragment)`. It drops the steps that lost a conflict, applies the rest to the tree, records what changed in the [journal](#journal), and then [rejects](#rejected) by name every step whose outcome the tree does not show. It leaves behind a changed tree, at most one new journal entry, and an [accepted](#accepted) result whose two lists, [applied](#applied) and rejected, tell the caller what to forward and what to put back.
 
 #### Accepting a patch: in and out
 
@@ -666,7 +666,7 @@ Every change to the [tree](#tree), whatever its [origin](#origin), arrives as a 
 | Reads | The tree, the journal entries newer than `base`, and the [core](#core)'s [authority](#authority). |
 | Writes | The tree (instances, [ids](#id), [unknown properties](#unknown-properties), [open nodes](#open-node)); one journal entry when anything changed. Added subtrees are moved out of the fragment into the tree. |
 | Returns | `Accepted { revision, applied, rejected }`. `revision` is `Some` only when `applied` is not empty. |
-| Ends | Never fails and prints nothing. Every refusal is either a `Rejected` value or a step dropped without a word (see [Steps dropped silently](#steps-dropped-silently)). |
+| Ends | Never fails and prints nothing. A step whose outcome the tree does not show afterwards is a `Rejected` value, whatever refused it (see [Steps that are not rejected](#steps-that-are-not-rejected) for the exceptions). |
 
 Callers, each of which acts on the result in its own way:
 
@@ -679,18 +679,19 @@ Callers, each of which acts on the result in its own way:
 
 #### Accepting a patch: walkthrough
 
-1. **`Core::accept`** (core.rs). Settles the patch against the journal, applies what survives, records it.
+1. **`Core::accept`** (core.rs). Drops what lost a conflict, applies the rest, names what did not happen, records what did.
 
    ```text
    accept(origin, base, patch, fragment):
-       rejected = settle(origin, base, &mut patch)     # drops steps; some drops are named in `rejected`
-       applied  = tree.apply(patch, fragment)
+       allowed  = allowed(origin, base, &patch)       # a copy without the steps that lost a conflict
+       applied  = tree.apply(allowed, fragment)
+       rejected = unmet(&patch, &applied, fragment)   # every step of the original the tree does not show
        revision = if applied.is_empty(): None
                   else: Some(journal.record(origin, applied.clone()))
        return Accepted { revision, applied, rejected }
    ```
 
-   A patch that changes nothing (every value already equal, every step dropped) takes no revision, so the journal holds only real changes.
+   A patch that changes nothing (every value already equal, every step dropped) takes no revision, so the journal holds only real changes. Rejections are found in one place, by looking at the tree afterwards, so a step refused anywhere (a lost conflict, a missing parent, a move that stays blocked) is always reported, and a step whose outcome was already true never is.
 
 2. **`Core::wins`** (core.rs). Decides once per patch whether its origin overrides conflicts.
 
@@ -702,47 +703,21 @@ Callers, each of which acts on the result in its own way:
 
    Under `Studio` authority every window wins, including against another window, so of two windows that set one property the later arrival stands. When an origin wins, no journal lookup is made for its updates or removals.
 
-3. **`Core::settle`** (core.rs). Walks the four kinds of step in this order and filters each list in place. The journal queries it calls are in step 4.
-
-   <details>
-   <summary><code>settle(origin, base, patch):</code></summary>
+3. **`Core::allowed`** (core.rs). Copies the patch and, unless the origin wins, removes the steps another origin overrode since `base`. The journal queries it calls are in step 4.
 
    ```text
-   settle(origin, base, patch):
-       wins = wins(origin)
-
-       for updated in patch.updated:                      # keep or drop each Updated
-           if tree has no instance updated.id:
-               rejected += Missing { id }; drop; continue
-           if wins: keep; continue
-           if updated.name is Some and journal.renamed_since(base, origin, id):
-               rejected += Rename { id }; updated.name = None
-           for set in updated.properties:
-               if journal.set_since(base, origin, id, set.property):
-                   rejected += Set { id, property }; drop set
+   allowed(origin, base, patch):
+       allowed = patch.clone()
+       if wins(origin): return allowed
+       for updated in allowed.updated:
+           if updated.name is Some and journal.renamed_since(base, origin, id): updated.name = None
+           drop each set for which journal.set_since(base, origin, id, set.property)
            keep updated only if it still carries a name, a set, an `unknown` list or an `open` flag
-
-       for id in patch.removed:
-           if tree has no instance id: drop                 # silently
-           elif not wins and journal.touched_since(base, origin, tree, id):
-               rejected += Removal { id }; drop
-
-       for moved in patch.moved:
-           parent_is_there = match moved.parent:
-               Parent::Known(parent) -> tree.holds(parent)
-               Parent::Added(_)      -> true
-           if tree has no instance moved.id or not parent_is_there:
-               rejected += Missing { id: moved.id }; drop
-
-       for added in patch.added:
-           if not tree.holds(added.parent): drop            # silently
-
-       return rejected
+       drop each removal for which journal.touched_since(base, origin, tree, id)
+       return allowed
    ```
 
-   </details>
-
-   Moves are never checked against the journal: a move that still has both ends is applied whatever the authority. `Updated.unknown` and `Updated.open` are never checked either. `Rejected::Move` is never produced here; only `Files::fitted` makes it (see [What each rejection means](#what-each-rejection-means)).
+   Moves and additions are never checked against the journal. A step on an instance that is gone, an addition under a parent that is gone, and a move under a parent that is gone are left in: `Tree::apply` does nothing for them, and `unmet` (step 6) names them. `Updated.unknown` and `Updated.open` are never checked.
 
 4. **The journal queries** (core/journal.rs). Each answers "did another origin change this since `base`?" through `Journal::by_others_since(base, origin, touches)`.
 
@@ -763,7 +738,7 @@ Callers, each of which acts on the result in its own way:
 
    An origin's own entries never conflict with it. Two windows are two origins. A removal made by another origin is not a touch: `touched_since` reads only `updated`, `added` and `moved`.
 
-5. **`Tree::apply`** (core/tree.rs). Applies the surviving steps in a fixed order: all additions, then all moves, then all removals, then all updates. The order lets a move name a parent added by the same patch, lets a move carry an instance out of a subtree before that subtree is removed, and lets an updated reference point at an instance added by the same patch.
+5. **`Tree::apply`** (core/tree.rs). Applies the allowed steps in a fixed order: all additions, then all moves, then all removals, then all updates. The order lets a move name a parent added by the same patch, lets a move carry an instance out of a subtree before that subtree is removed, and lets an updated reference point at an instance added by the same patch.
 
    ```text
    apply(patch, fragment):
@@ -786,7 +761,7 @@ Callers, each of which acts on the result in its own way:
            if waiting is empty or this pass moved nothing: return relocated
    ```
 
-   When the moves describe a tree without a loop, every one lands, whatever the order: if every waiting move were blocked, walking up from a blocked move's new parent to the instance would always meet another waiting instance strictly below, and a finite tree has no endless descent. A move still waiting at the end would close a loop, which only happens when another origin moved something since the patch's base; it stays where it is. `applied.moved` lists the moves in the order they landed, which is a valid order to replay in a window. Moves that land in the first pass, the usual case, cost one more pass over whatever was a no-op; the worst case, a chain turned upside down in the worst order, takes one pass per move.
+   When the moves describe a tree without a loop, every one lands, whatever the order: if every waiting move were blocked, walking up from a blocked move's new parent to the instance would always meet another waiting instance strictly below, and a finite tree has no endless descent. A move still waiting at the end would close a loop, which only happens when another origin moved something since the patch's base; it stays where it is and `unmet` rejects it. `applied.moved` lists the moves in the order they landed, which is a valid order to replay in a window. Moves that land in the first pass, the usual case, cost one more pass over whatever was a no-op; the worst case, a chain turned upside down in the worst order, takes one pass per move.
 
    <details>
    <summary><code>add(added, fragment):</code></summary>
@@ -834,7 +809,28 @@ Callers, each of which acts on the result in its own way:
 
    An `Updated` that only changes `unknown` or `open` returns `None`: those changes reach the tree but are not reported in `applied` and alone do not take a revision.
 
-6. **`Journal::record`** (core/journal.rs). Increments the revision and appends an entry `{ revision, origin, applied }`. When more than `MOST_ENTRIES_KEPT` (16,384) entries are held, the oldest is dropped. The new revision is returned as `Accepted.revision`.
+6. **`Core::unmet`** (core.rs). Compares each step of the original patch with the tree as it is after `apply`, and names the ones whose outcome is not there.
+
+   ```text
+   unmet(patch, applied, fragment):
+       removed_here = every id in applied.removed
+       missing(id)  = Missing { id }, unless id is in removed_here
+       for added in patch.added:   if tree.id_of(added.root) is none:
+                                       rejected += Addition { root, name: the fragment node's name }
+       for moved in patch.moved:   if tree has no instance moved.id: rejected += missing(id)
+                                   elif tree.parent(id) != the move's parent: rejected += Move { id }
+       for id in patch.removed:    if id != HOLDER and tree.holds(id): rejected += Removal { id }
+       for updated in patch.updated:
+           if tree has no instance id: rejected += missing(id); continue
+           if updated.name is Some and differs from the instance's name: rejected += Rename { id }
+           for set in updated.properties, skipping the instance's unknown properties:
+               Some(value): shown when the stored value is values::same as value
+               None:        shown when nothing is stored
+               if not shown: rejected += Set { id, property }
+       return rejected
+   ```
+
+7. **`Journal::record`** (core/journal.rs). Increments the revision and appends an entry `{ revision, origin, applied }`. When more than `MOST_ENTRIES_KEPT` (16,384) entries are held, the oldest is dropped. The new revision is returned as `Accepted.revision`.
 
 #### Accepting a patch: data shapes
 
@@ -901,23 +897,24 @@ An open node is an instance whose unknown children are left alone (from `ignoreU
 
 | Variant | Made by | Means | From files: `Files::restore` | From a window: `Client::settled` |
 | --- | --- | --- | --- | --- |
-| `Set { id, property }` | `settle`, when `set_since`; `Files::fitted`, for any property of an instance whose source is the project file | The property keeps the tree's value. | Rewrites that property in the owner's files. | Sends the tree's current value back in a `patch`. |
-| `Rename { id }` | `settle`, when `renamed_since`; `Files::fitted`, for a [pinned](#pinned) instance | The instance keeps the tree's name. | Rewrites the files that carry the name. | Sends the current name back. |
-| `Removal { id }` | `settle`, when `touched_since`; `Files::fitted`, for a pinned instance | The instance stays, with whatever another origin did inside it. | Lays the subtree out again as if it had just arrived. | Sends the subtree back as an addition with its existing ids. |
-| `Move { id }` | `Files::fitted` only | The instance stays where it is. | Nothing. | Sends a move back to its current parent. |
-| `Missing { id }` | `settle`: an update naming an id that is gone, or a move whose instance or `Known` parent is gone | The target no longer exists, so there is nothing to put back. | Nothing. | Nothing. |
+| `Set { id, property }` | `unmet`, when the stored value is not the requested one (a lost `set_since`); `Files::fitted`, for any property of an instance whose source is the project file | The property keeps the tree's value. | Rewrites that property in the owner's files. | Sends the tree's current value back in a `patch`. |
+| `Rename { id }` | `unmet`, when the name is not the requested one (a lost `renamed_since`); `Files::fitted`, for a [pinned](#pinned) instance | The instance keeps the tree's name. | Rewrites the files that carry the name. | Sends the current name back. |
+| `Removal { id }` | `unmet`, when the tree still holds it (a lost `touched_since`); `Files::fitted`, for a pinned instance | The instance stays, with whatever another origin did inside it. | Lays the subtree out again as if it had just arrived. | Sends the subtree back as an addition with its existing ids. |
+| `Move { id }` | `unmet`, when the instance is not under the requested parent (the parent is gone, or the move would close a loop); `Files::fitted` | The instance stays where it is. | Nothing; the files view never proposes a move, since a move on disk is read as a removal and an addition. | Sends a move back to its current parent. |
+| `Addition { root, name }` | `unmet`, when the added subtree is not in the tree (its parent is gone) | Nothing was added. | Nothing; a new file under a parent that is gone stays on disk unread, and tether never deletes a file it has not [seen](#seen). | Destroys the instance by its provisional id, and says so in a notice. |
+| `Missing { id }` | `unmet`: an update or a move naming an id that is gone, unless the same patch removed it | The target no longer exists, so there is nothing to put back. | Nothing. | Nothing. |
 
 The files column is detailed in [Files to Studio](#putting-a-rejected-file-change-back); the window column is detailed in [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files), and the message it sends is the `patch` described in [Files to Studio](#the-patch-message).
 
-##### Steps dropped silently
+##### Steps that are not rejected
 
-These steps disappear without a `Rejected`, because the tree already shows the outcome the origin wanted, or because the step can no longer mean anything:
+`unmet` passes these, because the tree already shows the outcome the origin wanted, or because there is nothing to put back:
 
-1. A removal of an id that is gone (including the holder).
-2. An addition under a parent the tree does not hold.
-3. A move to the parent the instance already has, or one that would still put the instance inside itself after every other move of the patch (`Tree::relocate_all`).
-4. A `Set` naming an unknown property, a `Set` to a value that is already stored, and a removal of a property that is not stored (`Tree::update`).
-5. An update to an instance removed earlier in the same patch (`Tree::update` finds no referent).
+1. A removal of an id that is gone, or of the holder.
+2. A move to the parent the instance already has.
+3. A `Set` naming one of the instance's unknown properties, a `Set` to a value `values::same` finds already stored (including one that lost a conflict to the same value), and a removal of a property that is not stored.
+4. A rename to the name the instance already has.
+5. An update or a move of an instance the same patch removed.
 
 #### Comparing the tree with a fragment
 
@@ -3280,7 +3277,7 @@ The frame is a 4-byte little-endian header length, the JSON [header](#header), t
 | --- | --- | --- |
 | `type` | `"patch"` | |
 | `revision` | number | The revision the window is at after applying it. |
-| `removed` | `[id]` | Instances to destroy with everything below them. |
+| `removed` | `[id]` | Instances to destroy with everything below them. A negative id is a provisional one, in a restoration only: an instance the window added that the tree could not take. |
 | `added` | `[{ parent, ids }]` | One per added subtree, in payload order. `parent` is the id to parent it under. `ids` is the subtree's ids in depth-first order, folded into [runs](#runs) (`wire::runs`: `[start, count, ...]`, where positive starts count up). |
 | `moved` | `[[id, parent]]` | Reparent `id` under `parent`. |
 | `updated` | `[UpdatedOut]` | See below. |
@@ -3415,7 +3412,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
 | Trigger | A property, name, attribute or tag edit, an insertion, a deletion or a re-parenting of an [instance](#instance) in a window whose [mode](#mode) is not `files` and that is live. |
 | Plugin reads | Engine signals; the [binding](#binding); the reference properties per class sent in `welcome`. |
 | Wire, plugin → CLI | One `change` [frame](#frame) per flush, with a [payload](#payload) of shallow [copies](#copy). |
-| Wire, CLI → plugin | One `settled`; then a `patch` when a step was refused; then one [notice](#notice) per refusal note; later, `notice`s for write problems. |
+| Wire, CLI → plugin | A `patch` when a step was refused; then one `settled`; then one [notice](#notice) per refusal note; later, `notice`s for write problems. |
 | CLI writes | The tree and one [journal](#journal) [entry](#entry); files under the project folder (`.luau`, `.rbxm`, `.meta.json`, `.gitkeep`) and empty folders removed. |
 | Terminal | `warn: <note>` on stderr for each write note. `error: Studio: <problem>` when the change cannot be read, after which the [client](#client) is dropped. |
 | Ends | The flow has no exit; the loop goes on. |
@@ -3615,11 +3612,16 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
             Rename { id }        -> restored.updated += SentUpdate { id, renamed: true, properties: [] }
             Removal { id }       -> restored.added += id
             Move { id }          -> restored.moved += (id, tree.parent(id))   if it has one
+            Addition { root, name } -> restored.destroyed += the provisional id whose node is root
+                                       gone += name
             Missing { .. }       -> nothing
+        patch(restored, now, tree)                     # one `patch` message, or none when it is empty
         send settled { seq: proposed.seq,
                        ids: [(provisional, tree.id_of(node) or 0) for (provisional, node) in proposed.ids] }
-        patch(restored, now, tree)                     # one `patch` message, or none when it is empty
+        for name in gone: notice warn "<name> was added under an instance that is gone, so it was removed"
     ```
+
+    The restoration goes before `settled` because the window finds what it added by provisional id only until `settled` unbinds it: `outgoing` lists `destroyed` after the real ids in the patch's `removed`, and `Apply` destroys it as it destroys any removed instance. Since `Apply` moves before it removes, an existing instance moved into a destroyed addition is moved back out first (its `Move` was rejected too, its new parent having never entered the tree).
 
     A new instance gets its real id when acceptance added its node to the tree (nodes keep their referents when moved into the tree). It gets `0` when its step was dropped by `fitted` or by `accept`. The restoration is sent as an ordinary `patch` at revision `now`: a restored property carries the tree's value (or the class default when the tree has none, and is skipped when there is neither), a restored rename carries the tree's name, a restored removal re-sends the whole subtree with its existing ids, a restored move names the tree's parent. How `outgoing` encodes them, including [carriers](#carrier), and how the plugin applies them is [Files to Studio](#the-patch-message).
 
@@ -3637,9 +3639,9 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
         if awaiting == message.seq: awaiting = nil          # the next flush may run
     ```
 
-    An instance answered with `0` stays in Studio, unbound: later edits to it are not captured, and instances added under it are not taken.
+    An instance answered with `0` that the restoration did not destroy (one `fitted` dropped) stays in Studio, unbound: later edits to it are not captured, and instances added under it are not taken.
 
-13. **Notes to the window.** `heard` sends each `fitted` note to the same client as `notice { level: "warn", text }`, after `settled` and the restoration `patch`. They reach neither the terminal nor other windows.
+13. **Notes to the window.** `heard` sends each `fitted` note to the same client as `notice { level: "warn", text }`, after the restoration `patch` and `settled`. They reach neither the terminal nor other windows.
 
 14. **`Files::reflect(tree, &accepted.applied, Instant::now())`** (write.rs). Marks what must be rewritten; writes nothing. See [Marking what to write](#marking-what-to-write).
 
@@ -3989,7 +3991,7 @@ rbx-dom's `Ref`, the identity of an instance inside one dom. A referent survives
 
 #### rejected
 
-`Rejected::{Set, Rename, Removal, Move, Missing}`: one step of a patch that did not happen. The [origin](#origin) is expected to put its side back. `Move` is produced only by [fitted](#fitted), the rest by `Core::accept`.
+`Rejected::{Set, Rename, Removal, Move, Addition, Missing}`: one step of a patch that did not happen. The [origin](#origin) is expected to put its side back. `Core::accept` names every step whose outcome the tree does not show afterwards; [fitted](#fitted) adds the steps the files cannot hold.
 
 #### revision
 

@@ -126,7 +126,7 @@ pub struct Bound {
 #[derive(Debug, Default, Serialize, PartialEq)]
 pub struct Patch {
     pub revision: Revision,
-    pub removed: Vec<Id>,
+    pub removed: Vec<i64>,
     pub added: Vec<AddedOut>,
     pub moved: Vec<(Id, Id)>,
     pub updated: Vec<UpdatedOut>,

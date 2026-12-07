@@ -84,6 +84,7 @@ pub struct Proposed {
 struct Sent {
     added: Vec<Id>,
     removed: Vec<Id>,
+    destroyed: Vec<i64>,
     moved: Vec<(Id, Id)>,
     updated: Vec<SentUpdate>,
 }
@@ -202,8 +203,16 @@ impl Client {
         }
     }
 
+    /// Answers a window's change once the core has taken it: puts back in the window what the
+    /// tree refused, destroys what it added that the tree could not take, and gives its new
+    /// instances their ids.
     pub fn settled(&mut self, receipt: Receipt, tree: &Tree, rejected: &[Rejected], now: Revision) {
+        let provisional: &[(i64, Ref)] = match &receipt {
+            Receipt::Live(proposed) => &proposed.ids,
+            Receipt::First(_) => &[],
+        };
         let mut restored = Sent::default();
+        let mut gone: Vec<&str> = Vec::new();
         for rejected in rejected {
             match rejected {
                 Rejected::Set { id, property } => restored.updated.push(SentUpdate {
@@ -220,6 +229,15 @@ impl Client {
                 Rejected::Move { id } => restored
                     .moved
                     .extend(tree.parent(*id).map(|parent| (*id, parent))),
+                Rejected::Addition { root, name } => {
+                    restored.destroyed.extend(
+                        provisional
+                            .iter()
+                            .filter(|&&(_, node)| node == *root)
+                            .map(|&(id, _)| id),
+                    );
+                    gone.push(name);
+                }
                 Rejected::Missing { .. } => {}
             }
         }
@@ -234,8 +252,11 @@ impl Client {
                 );
                 self.state = State::Live;
                 restored.updated.extend(of_anchors(tree, &self.asked));
+                self.patch(&restored, now, tree);
             }
             Receipt::Live(proposed) => {
+                // The window finds what it added by provisional id only until `settled` arrives.
+                self.patch(&restored, now, tree);
                 let ids = proposed
                     .ids
                     .iter()
@@ -250,7 +271,12 @@ impl Client {
                 );
             }
         }
-        self.patch(&restored, now, tree);
+        for name in gone {
+            self.notice(
+                "warn",
+                format!("{name} was added under an instance that is gone, so it was removed"),
+            );
+        }
     }
 
     pub fn entry(&mut self, entry: &Entry, tree: &Tree) {
@@ -263,6 +289,7 @@ impl Client {
         let sent = Sent {
             added: applied.added.clone(),
             removed: applied.removed.iter().map(|removed| removed.id).collect(),
+            destroyed: Vec::new(),
             moved: applied
                 .moved
                 .iter()
@@ -706,7 +733,12 @@ fn changed(change: wire::Change, payload: &[u8], tree: &Tree) -> Result<Proposal
 fn outgoing(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
     let mut patch = wire::Patch {
         revision,
-        removed: sent.removed.clone(),
+        removed: sent
+            .removed
+            .iter()
+            .map(|&id| id as i64)
+            .chain(sent.destroyed.iter().copied())
+            .collect(),
         moved: sent
             .moved
             .iter()
@@ -1393,10 +1425,46 @@ mod tests {
             &payload,
         );
 
-        assert_eq!(kinds(&heard), ["settled", "patch"]);
+        assert_eq!(kinds(&heard), ["patch", "settled"]);
         assert_eq!(
-            heard[1].header["updated"],
+            heard[0].header["updated"],
             json!([{ "id": brick, "values": { "Transparency": { "Float32": 0.5 } } }])
+        );
+    }
+
+    #[test]
+    fn an_instance_added_under_one_that_is_gone_is_destroyed_in_studio() {
+        let mut window = window(Authority::Studio);
+        window.hello();
+        window.uploads(vec![shared()]);
+        let shared = window.id(SHARED);
+        let base = window.core.journal.revision();
+        window.core.accept(
+            Origin::Files,
+            base,
+            Patch {
+                removed: vec![shared],
+                ..Patch::default()
+            },
+            &mut Fragment::empty(),
+        );
+        let copies = WeakDom::new(InstanceBuilder::new("Part").with_name("Lamp"));
+        let payload = binary::write(&copies, &[copies.root_ref()], Packing::Plain).unwrap();
+
+        let heard = window.says(
+            json!({
+                "type": "change", "base": base, "seq": 2,
+                "copies": [{ "id": -1, "parent": shared, "refs": [] }]
+            }),
+            &payload,
+        );
+
+        assert_eq!(kinds(&heard), ["patch", "settled", "notice"]);
+        assert_eq!(heard[0].header["removed"], json!([-1]));
+        assert_eq!(heard[1].header["ids"], json!([[-1, 0]]));
+        assert_eq!(
+            heard[2].header["text"],
+            "Lamp was added under an instance that is gone, so it was removed"
         );
     }
 
