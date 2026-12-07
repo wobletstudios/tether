@@ -13,10 +13,16 @@ export type Walks = { [number]: { { Instance } } }
 
 export type Pulled = {
     header: { [string]: any },
-    payload: buffer?,
     walks: Walks,
     anchors: { Instance },
 }
+
+export type Fetched = {
+    header: { [string]: any },
+    payload: buffer?,
+}
+
+type Place = { anchor: number, root: number, place: number }
 
 local upload = {}
 
@@ -41,7 +47,6 @@ end
 
 function upload.pull(asked: any): Pulled
     local listedAnchors: { any } = {}
-    local roots: { Instance } = {}
     local walks: Walks = {}
     local anchors: { Instance } = {}
     scheduler.begin()
@@ -66,7 +71,6 @@ function upload.pull(asked: any): Pulled
                     local below = walk.of(child, neverSynced.is)
                     table.insert(listed, { name = child.Name, class = child.ClassName, shape = below.shape })
                     table.insert(walked, below.instances)
-                    table.insert(roots, child)
                 end
             end
         end
@@ -74,16 +78,78 @@ function upload.pull(asked: any): Pulled
         table.insert(listedAnchors, { id = anchor.id, found = instance ~= nil, roots = listed })
     end
 
-    local payload: buffer? = nil
-    if asked.bytes and #roots > 0 then
-        payload = serializationService:SerializeInstancesAsync(roots)
+    return {
+        header = { type = "tree", anchors = listedAnchors },
+        walks = walks,
+        anchors = anchors,
+    }
+end
+
+local function placesOf(walks: Walks): { [Instance]: Place }
+    local places: { [Instance]: Place } = {}
+    for anchor, walked in walks do
+        for root, instances in walked do
+            for place, instance in instances do
+                places[instance] = { anchor = anchor, root = root - 1, place = place - 1 }
+            end
+        end
+    end
+
+    return places
+end
+
+-- One call serializes everything sent, since a reference survives serialization only when its
+-- target is serialized in the same call. A reference to a walked instance left out of it is sent
+-- by place instead.
+function upload.fetch(asked: any, walks: Walks, refs: { [string]: { string } }): Fetched
+    local sent: { Instance } = {}
+    local isSent: { [Instance]: boolean } = {}
+    scheduler.begin()
+    for _, wanted in asked.wanted do
+        local walked: { { Instance } } = walks[wanted.anchor] or {}
+        local instances: { Instance } = walked[wanted.root + 1] or {}
+        for place = wanted.from + 1, wanted.to do
+            local instance: Instance? = instances[place]
+            if instance ~= nil then
+                table.insert(sent, instance)
+                isSent[instance] = true
+            end
+        end
+    end
+
+    local roots: { Instance } = {}
+    local outward: { any } = {}
+    local places: { [Instance]: Place }? = nil
+    for at, instance in sent do
+        local parent: Instance? = instance.Parent
+        if parent == nil or not isSent[parent] then
+            table.insert(roots, instance)
+        end
+        for _, property in refs[instance.ClassName] or {} do
+            local read: boolean, target: any = pcall(function(): any
+                return (instance :: any)[property]
+            end)
+            if not read or typeof(target) ~= "Instance" or isSent[target] then
+                continue
+            end
+            places = places or placesOf(walks)
+            local place: Place? = (places :: { [Instance]: Place })[target]
+            if place ~= nil then
+                table.insert(outward, {
+                    at = at - 1,
+                    property = property,
+                    anchor = place.anchor,
+                    root = place.root,
+                    place = place.place,
+                })
+            end
+        end
+        scheduler.breathe()
     end
 
     return {
-        header = { type = "tree", anchors = listedAnchors },
-        payload = payload,
-        walks = walks,
-        anchors = anchors,
+        header = { type = "fetched", refs = outward },
+        payload = if #roots > 0 then serializationService:SerializeInstancesAsync(roots) else nil,
     }
 end
 

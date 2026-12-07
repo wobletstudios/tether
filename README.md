@@ -68,7 +68,7 @@ When Studio connects, its place and the files usually differ. One side wins. `--
 
 Studio makes some instances itself under the services: `StarterPlayerScripts` and `StarterCharacterScripts` under `StarterPlayer`, and the `Terrain` under `Workspace`. When the project gives that service a folder, they sync like anything else in it; the terrain is stored as `Terrain.rbxm`, voxels included. Until the files hold one of them, Studio's is the only copy, so the first sync takes it into the files whichever side wins (`--mode files`, which never writes files, leaves it alone in Studio).
 
-A place opened by `--open` was built from the files moments earlier, so it uploads nothing: its instances are matched to the tree by position. If the place no longer has the shape it was built with, it goes through an ordinary first sync, which the files win in two-way mode.
+A place opened by `--open` was built from the files moments earlier, so its instances are matched to the tree by position, without uploading them. Where Studio changed the place while loading it, only what lies below each instance whose children differ is uploaded and compared, and the files win it in two-way mode.
 
 ### While serving
 

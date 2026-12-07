@@ -1,9 +1,10 @@
 use crate::binary::{self, Packing};
-use crate::core::compare::{self, Anchored, Compared, Difference, Pair, is_fixed, loose_children};
+use crate::core::compare::{self, Anchored, Compared, Difference, Pair, is_fixed};
 use crate::core::journal::{Entry, Journal, Origin, Revision};
 use crate::core::tree::{Added, Applied, Fragment, Id, Moved, Parent, Patch, Tree};
 use crate::core::{Authority, Rejected};
 use crate::reflection;
+use crate::server::shape::{self, Matching};
 use crate::wire::{self, FromPlugin, ToPlugin};
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{InstanceBuilder, Ustr, WeakDom};
@@ -45,12 +46,19 @@ pub struct Client {
     built_at: Option<Revision>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
 enum State {
     Greeting,
     Walking,
-    Uploading,
+    Fetching(Box<Fetching>),
+    Settling,
     Live,
+}
+
+/// What a joining window walked, kept while Studio sends the parts of it that differ.
+struct Fetching {
+    matching: Matching,
+    uploaded: Vec<wire::Uploaded>,
+    revision: Revision,
 }
 
 pub struct Proposal {
@@ -74,7 +82,15 @@ pub struct Walked {
 
 struct WalkedAnchor {
     id: Id,
-    roots: Vec<Vec<Ref>>,
+    roots: Vec<Vec<Place>>,
+}
+
+/// A place in a joining window's walk: matched with the tree by shape, or read from what Studio
+/// sent.
+#[derive(Clone, Copy)]
+enum Place {
+    Matched(Id),
+    Read(Ref),
 }
 
 pub struct Proposed {
@@ -123,7 +139,7 @@ impl Client {
     }
 
     pub fn is_live(&self) -> bool {
-        self.state == State::Live
+        matches!(self.state, State::Live)
     }
 
     pub fn notice(&self, level: &'static str, text: String) {
@@ -181,36 +197,22 @@ impl Client {
                     }
                     _ => None,
                 };
-                self.pull(tree, self.built_at.is_none());
+                self.pull(tree);
                 Ok(None)
             }
-            FromPlugin::Tree { anchors } if self.state == State::Walking => {
-                let caught_up = self.built_at.and_then(|built_at| journal.since(built_at));
-                match (bound_by_shape(tree, &self.asked, &anchors), caught_up) {
-                    (Some(bound), Some(entries)) => {
-                        self.send(
-                            &ToPlugin::Bind {
-                                revision: journal.revision(),
-                                anchors: bound,
-                            },
-                            &[],
-                        );
-                        self.state = State::Live;
-                        for missing in anchors.iter().filter(|anchor| !anchor.found) {
-                            self.warn_it_is_not_synced(missing.id, tree);
-                        }
-                        for entry in entries {
-                            self.forward(&entry.applied, entry.revision, tree);
-                        }
-                    }
-                    _ => self.pull(tree, true),
-                }
+            FromPlugin::Tree { anchors } if matches!(self.state, State::Walking) => {
+                self.walked(anchors, tree, journal)?;
                 Ok(None)
-            }
-            FromPlugin::Tree { anchors } if self.state == State::Uploading => {
-                self.uploaded(&anchors, &frame.payload, tree, journal, &setting)
             }
             FromPlugin::Tree { .. } => Err("the plugin sent a tree nobody asked for".to_string()),
+            FromPlugin::Fetched { refs } => {
+                match std::mem::replace(&mut self.state, State::Settling) {
+                    State::Fetching(fetching) => {
+                        self.fetched(*fetching, &refs, &frame.payload, tree, journal, &setting)
+                    }
+                    _ => Err("the plugin sent instances nobody asked for".to_string()),
+                }
+            }
             FromPlugin::Change(change) => {
                 crate::commands::trace::line(|| {
                     format!(
@@ -221,7 +223,7 @@ impl Client {
                         change.copies.len()
                     )
                 });
-                if self.state != State::Live || setting.mode == Mode::Files {
+                if !self.is_live() || setting.mode == Mode::Files {
                     return Ok(None);
                 }
                 changed(change, &frame.payload, tree).map(Some)
@@ -281,13 +283,13 @@ impl Client {
                     },
                     &[],
                 );
-                self.state = State::Live;
                 restored.updated.extend(of_anchors(tree, &self.asked));
                 if let Some(files) = walked.then_the_files {
                     restored.added.extend(files.added);
                     restored.updated.extend(files.updated);
                 }
                 self.patch(&restored, now, tree);
+                self.state = State::Live;
             }
             Receipt::Live(proposed) => {
                 // The window finds what it added by provisional id only until `settled` arrives.
@@ -315,11 +317,12 @@ impl Client {
     }
 
     pub fn entry(&mut self, entry: &Entry, tree: &Tree) {
-        if self.state == State::Live && entry.origin != self.origin() {
+        if self.is_live() && entry.origin != self.origin() {
             self.forward(&entry.applied, entry.revision, tree);
         }
     }
 
+    /// Sends the window a change the tree took from elsewhere.
     fn forward(&self, applied: &Applied, revision: Revision, tree: &Tree) {
         let sent = Sent {
             added: applied.added.clone(),
@@ -343,26 +346,111 @@ impl Client {
         self.patch(&sent, revision, tree);
     }
 
-    fn pull(&mut self, tree: &Tree, bytes: bool) {
+    /// Asks the window to walk each fixed instance the project names.
+    fn pull(&mut self, tree: &Tree) {
         let anchors = anchors(tree);
         self.asked = anchors.iter().map(|anchor| anchor.id).collect();
-        self.state = if bytes {
-            State::Uploading
-        } else {
-            State::Walking
-        };
+        self.state = State::Walking;
         crate::commands::trace::line(|| format!("asked Studio {} for its tree", self.number));
-        self.send(&ToPlugin::Pull { bytes, anchors }, &[]);
+        self.send(&ToPlugin::Pull { anchors }, &[]);
     }
 
-    fn uploaded(
+    /// Matches the window's walk with the tree, and binds it when the two have the same shape.
+    /// Otherwise asks the window for what differs: only what lies below each instance whose
+    /// children differ, when tether built the place and the files have not changed since, or
+    /// else everything it walked.
+    fn walked(
         &mut self,
-        anchors: &[wire::Uploaded],
+        anchors: Vec<wire::Uploaded>,
+        tree: &Tree,
+        journal: &Journal,
+    ) -> Result<(), String> {
+        if anchors
+            .iter()
+            .any(|uploaded| !self.asked.contains(&uploaded.id))
+        {
+            return Err("the plugin sent a part of the place nobody asked for".to_string());
+        }
+        for missing in anchors.iter().filter(|anchor| !anchor.found) {
+            self.warn_it_is_not_synced(missing.id, tree);
+        }
+        let caught_up = self.built_at.and_then(|built_at| journal.since(built_at));
+        let mut matching = match &caught_up {
+            Some(_) => shape::matched(tree, &self.asked, &anchors)?,
+            None => shape::unmatched(&self.asked, &anchors)?,
+        };
+        if matching.differing.is_empty() {
+            let walked = Walked {
+                anchors: placed(matching, HashMap::new())?,
+                paired: HashMap::new(),
+                left_alone: HashSet::new(),
+                then_the_files: None,
+            };
+            self.send(
+                &ToPlugin::Bind {
+                    revision: journal.revision(),
+                    anchors: bound(&walked, tree, wire::LEAVE_ALONE),
+                },
+                &[],
+            );
+            for entry in caught_up.unwrap_or_default() {
+                self.forward(&entry.applied, entry.revision, tree);
+            }
+            self.state = State::Live;
+            return Ok(());
+        }
+        if caught_up.is_some_and(|entries| !entries.is_empty()) {
+            matching = shape::unmatched(&self.asked, &anchors)?;
+        }
+        for differing in &matching.differing {
+            crate::commands::trace::line(|| {
+                let places: usize = differing.spans.iter().map(|span| span.to - span.from).sum();
+                format!(
+                    "asking Studio for the {places} instances below {}",
+                    tree.path(differing.id)
+                )
+            });
+        }
+        let wanted = matching
+            .differing
+            .iter()
+            .flat_map(|differing| {
+                differing.spans.iter().map(|span| wire::Wanted {
+                    anchor: differing.anchor,
+                    root: span.root,
+                    from: span.from,
+                    to: span.to,
+                })
+            })
+            .collect();
+        self.send(&ToPlugin::Fetch { wanted }, &[]);
+        self.state = State::Fetching(Box::new(Fetching {
+            matching,
+            uploaded: anchors,
+            revision: journal.revision(),
+        }));
+        Ok(())
+    }
+
+    /// Compares what the window sent for each differing instance with the tree's children of it,
+    /// then either brings the window in line with the files or proposes what it holds to the
+    /// tree. Walks again when the files changed while the window was sending.
+    fn fetched(
+        &mut self,
+        fetching: Fetching,
+        refs: &[wire::Outward],
         payload: &[u8],
         tree: &Tree,
         journal: &Journal,
         setting: &Setting,
     ) -> Result<Option<Proposal>, String> {
+        if journal.revision() != fetching.revision {
+            self.pull(tree);
+            return Ok(None);
+        }
+        let Fetching {
+            matching, uploaded, ..
+        } = fetching;
         let mut fragment = if payload.is_empty() {
             Fragment::empty()
         } else {
@@ -370,45 +458,73 @@ impl Client {
         };
 
         let mut nodes = fragment.roots().into_iter();
+        let mut sent: Vec<Ref> = Vec::new();
+        let mut read: HashMap<(Id, usize), Vec<Option<Ref>>> = HashMap::new();
         let mut anchored = Vec::new();
+        for differing in &matching.differing {
+            let mut roots = Vec::new();
+            for span in &differing.spans {
+                let shape = uploaded
+                    .iter()
+                    .find(|uploaded| uploaded.id == differing.anchor)
+                    .and_then(|uploaded| uploaded.roots.get(span.root))
+                    .map(|listed| listed.shape.as_slice())
+                    .unwrap_or_default();
+                let places = read
+                    .entry((differing.anchor, span.root))
+                    .or_insert_with(|| vec![None; shape.len()]);
+                let mut place = span.from;
+                for walked in shape::subtrees(shape, *span) {
+                    let node = nodes
+                        .next()
+                        .ok_or("the plugin sent fewer instances than it was asked for")?;
+                    let walk = fragment.subtree(node);
+                    if let Some(difference) =
+                        shape::serialized_differently(&fragment, &walk, walked)
+                    {
+                        return Err(format!(
+                            "Studio serialized {}.{difference}",
+                            tree.path(differing.id)
+                        ));
+                    }
+                    for &node in &walk {
+                        places[place] = Some(node);
+                        place += 1;
+                    }
+                    sent.extend(&walk);
+                    roots.push(node);
+                }
+            }
+            anchored.push(Anchored {
+                id: differing.id,
+                roots,
+            });
+        }
+        if nodes.next().is_some() {
+            return Err("the plugin sent more instances than it was asked for".to_string());
+        }
+        for outward in refs {
+            let target = matching
+                .anchors
+                .iter()
+                .find(|matched| matched.id == outward.anchor)
+                .and_then(|matched| *matched.roots.get(outward.root)?.get(outward.place)?)
+                .and_then(|id| tree.referent(id));
+            if let (Some(&node), Some(target)) = (sent.get(outward.at), target)
+                && let Some(instance) = fragment.dom.get_by_ref_mut(node)
+            {
+                instance
+                    .properties
+                    .insert(outward.property.as_str().into(), Variant::Ref(target));
+            }
+        }
+
         let mut walked = Walked {
-            anchors: Vec::new(),
+            anchors: placed(matching, read)?,
             paired: HashMap::new(),
             left_alone: HashSet::new(),
             then_the_files: None,
         };
-        for uploaded in anchors {
-            if !self.asked.contains(&uploaded.id) || !tree.holds(uploaded.id) {
-                return Err("the plugin sent a part of the place nobody asked for".to_string());
-            }
-            let mut roots = Vec::new();
-            for listed in &uploaded.roots {
-                let node = nodes
-                    .next()
-                    .ok_or("the plugin listed more instances than it sent")?;
-                let walk = fragment.subtree(node);
-                if let Some(difference) = serialized_differently(&fragment, &walk, &listed.shape) {
-                    return Err(format!(
-                        "Studio serialized {}.{difference}",
-                        tree.path(uploaded.id)
-                    ));
-                }
-                roots.push(walk);
-            }
-            if !uploaded.found {
-                self.warn_it_is_not_synced(uploaded.id, tree);
-                continue;
-            }
-            anchored.push(Anchored {
-                id: uploaded.id,
-                roots: roots.iter().map(|walk| walk[0]).collect(),
-            });
-            walked.anchors.push(WalkedAnchor {
-                id: uploaded.id,
-                roots,
-            });
-        }
-
         let Compared {
             mut difference,
             left_alone,
@@ -463,11 +579,11 @@ impl Client {
                 },
                 &[],
             );
-            self.state = State::Live;
             let mut updated = of_anchors(tree, &self.asked);
             updated.append(&mut sent.updated);
             sent.updated = updated;
             self.patch(&sent, journal.revision(), tree);
+            self.state = State::Live;
             return Ok(None);
         }
 
@@ -563,111 +679,6 @@ fn of_anchors(tree: &Tree, anchors: &[Id]) -> Vec<SentUpdate> {
         .collect()
 }
 
-fn shape_of(tree: &Tree, ids: &[Id]) -> Vec<u32> {
-    ids.iter()
-        .map(|&id| tree.children(id).len() as u32)
-        .collect()
-}
-
-fn shape_of_fragment(fragment: &Fragment, walk: &[Ref]) -> Vec<u32> {
-    walk.iter()
-        .filter_map(|&node| fragment.dom.get_by_ref(node))
-        .map(|instance| instance.children().len() as u32)
-        .collect()
-}
-
-/// Names the first instance where Studio's serialized subtree and the plugin's walk of it disagree
-/// on the number of children, or gives none when the two have the same shape.
-fn serialized_differently(fragment: &Fragment, walk: &[Ref], walked: &[u32]) -> Option<String> {
-    const MOST_CHILDREN_NAMED: usize = 12;
-
-    let serialized = shape_of_fragment(fragment, walk);
-    if serialized == walked {
-        return None;
-    }
-    let named = |node: Ref| {
-        fragment
-            .dom
-            .get_by_ref(node)
-            .map(|instance| format!("{} ({})", instance.name, instance.class))
-            .unwrap_or_default()
-    };
-    let Some(at) = serialized
-        .iter()
-        .zip(walked)
-        .position(|(serialized, walked)| serialized != walked)
-    else {
-        return Some(format!(
-            "{} as {} instances where the plugin walked {}",
-            named(walk[0]),
-            serialized.len(),
-            walked.len()
-        ));
-    };
-    let mut names: Vec<&str> = fragment
-        .dom
-        .ancestors_of(walk[at])
-        .filter(|instance| instance.referent() != fragment.dom.root_ref())
-        .map(|instance| instance.name.as_str())
-        .collect();
-    names.reverse();
-    let instance = fragment.dom.get_by_ref(walk[at])?;
-    let children: Vec<String> = instance
-        .children()
-        .iter()
-        .take(MOST_CHILDREN_NAMED)
-        .map(|&child| named(child))
-        .collect();
-    let more = instance.children().len().saturating_sub(children.len());
-    Some(format!(
-        "{} ({}) with {} children where the plugin walked {}. It serialized: {}{}",
-        names.join("."),
-        instance.class,
-        serialized[at],
-        walked[at],
-        children.join(", "),
-        if more > 0 {
-            format!(" and {more} more")
-        } else {
-            String::new()
-        }
-    ))
-}
-
-fn bound_by_shape(
-    tree: &Tree,
-    asked: &[Id],
-    uploaded: &[wire::Uploaded],
-) -> Option<Vec<wire::Bound>> {
-    let mut bound = Vec::new();
-    for &anchor in asked {
-        let uploaded = uploaded.iter().find(|uploaded| uploaded.id == anchor)?;
-        if !uploaded.found {
-            continue;
-        }
-        let mut unclaimed = loose_children(tree, anchor);
-        if uploaded.roots.len() != unclaimed.len() {
-            return None;
-        }
-        let mut roots = Vec::new();
-        for listed in &uploaded.roots {
-            let at = unclaimed.iter().position(|&child| {
-                tree.instance(child).is_some_and(|instance| {
-                    instance.name == listed.name && instance.class.as_str() == listed.class
-                })
-            })?;
-            let ids = tree.subtree(unclaimed.remove(at));
-            if shape_of(tree, &ids) != listed.shape {
-                return None;
-            }
-            let ids: Vec<i64> = ids.into_iter().map(|id| id as i64).collect();
-            roots.push(wire::runs(&ids));
-        }
-        bound.push(wire::Bound { id: anchor, roots });
-    }
-    Some(bound)
-}
-
 /// Takes out of a difference what concerns an instance the files hold no record of yet, such as
 /// a terrain or a `StarterPlayerScripts` Studio provides: Studio's is the only copy of it, so the
 /// files never win it.
@@ -699,6 +710,46 @@ fn unrecorded_part(
     part
 }
 
+/// Gives each place in a joining window's walk what it is: the tree's instance it was matched
+/// with, or the instance Studio sent for it.
+fn placed(
+    matching: Matching,
+    mut read: HashMap<(Id, usize), Vec<Option<Ref>>>,
+) -> Result<Vec<WalkedAnchor>, String> {
+    matching
+        .anchors
+        .into_iter()
+        .map(|matched| {
+            let roots = matched
+                .roots
+                .into_iter()
+                .enumerate()
+                .map(|(root, places)| {
+                    let sent = read.remove(&(matched.id, root)).unwrap_or_default();
+                    places
+                        .into_iter()
+                        .enumerate()
+                        .map(|(at, id)| match (id, sent.get(at).copied().flatten()) {
+                            (Some(id), _) => Ok(Place::Matched(id)),
+                            (None, Some(node)) => Ok(Place::Read(node)),
+                            (None, None) => {
+                                Err("the plugin sent fewer instances than it was asked for"
+                                    .to_string())
+                            }
+                        })
+                        .collect::<Result<Vec<Place>, String>>()
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(WalkedAnchor {
+                id: matched.id,
+                roots,
+            })
+        })
+        .collect()
+}
+
+/// Gives the id each place in a joining window's walk is bound to: `unplaced` for an instance
+/// Studio sent that the tree has no place for.
 fn bound(walked: &Walked, tree: &Tree, unplaced: i64) -> Vec<wire::Bound> {
     walked
         .anchors
@@ -711,16 +762,17 @@ fn bound(walked: &Walked, tree: &Tree, unplaced: i64) -> Vec<wire::Bound> {
                 .map(|walk| {
                     let ids: Vec<i64> = walk
                         .iter()
-                        .map(|node| {
-                            if walked.left_alone.contains(node) {
-                                return wire::LEAVE_ALONE;
+                        .map(|&place| match place {
+                            Place::Matched(id) => id as i64,
+                            Place::Read(node) if walked.left_alone.contains(&node) => {
+                                wire::LEAVE_ALONE
                             }
-                            walked
+                            Place::Read(node) => walked
                                 .paired
-                                .get(node)
+                                .get(&node)
                                 .copied()
-                                .or_else(|| tree.id_of(*node))
-                                .map_or(unplaced, |id| id as i64)
+                                .or_else(|| tree.id_of(node))
+                                .map_or(unplaced, |id| id as i64),
                         })
                         .collect();
                     wire::runs(&ids)
@@ -1130,21 +1182,31 @@ mod tests {
                     json!({
                         "name": instance.name,
                         "class": instance.class.as_str(),
-                        "shape": shape_of_fragment(&fragment, &fragment.subtree(root)),
+                        "shape": shape(&fragment, root),
                     })
                 })
                 .collect();
             let payload = binary::write(&fragment.dom, &fragment.roots(), Packing::Plain).unwrap();
             let storage = named(&self.core.tree, "game.ReplicatedStorage");
-            self.says(
+            let asked = self.says(
                 json!({ "type": "tree", "anchors": [{ "id": storage, "found": true, "roots": listed }] }),
-                &payload,
-            )
+                &[],
+            );
+            assert_eq!(kinds(&asked), ["fetch"]);
+            self.says(json!({ "type": "fetched", "refs": [] }), &payload)
         }
 
         fn id(&self, path: &str) -> Id {
             named(&self.core.tree, path)
         }
+    }
+
+    fn shape(fragment: &Fragment, root: Ref) -> Vec<usize> {
+        fragment
+            .subtree(root)
+            .iter()
+            .map(|&node| fragment.dom.get_by_ref(node).unwrap().children().len())
+            .collect()
     }
 
     fn kinds(heard: &[Heard]) -> Vec<&str> {
@@ -1164,7 +1226,6 @@ mod tests {
         assert_eq!(heard[0].header["mode"], "two-way");
         assert_eq!(heard[0].header["refs"]["ObjectValue"], json!(["Value"]));
         let anchors = heard[1].header["anchors"].as_array().unwrap();
-        assert_eq!(heard[1].header["bytes"], true);
         assert_eq!(anchors.len(), 3);
         assert_eq!(anchors[0]["path"], json!([]));
         assert_eq!(
@@ -1377,8 +1438,7 @@ mod tests {
             revision: 0,
             claimed: false,
         });
-        let asked = window.hello();
-        assert_eq!(asked[1].header["bytes"], false);
+        window.hello();
         let brick = window.id(&format!("{SHARED}.Brick"));
         window.core.accept(
             Origin::Files,
@@ -1440,10 +1500,10 @@ mod tests {
             &[],
         );
 
-        assert_eq!(kinds(&heard), ["bind", "notice"]);
-        assert_eq!(heard[0].header["anchors"].as_array().unwrap().len(), 2);
+        assert_eq!(kinds(&heard), ["notice", "bind"]);
+        assert_eq!(heard[1].header["anchors"].as_array().unwrap().len(), 2);
         assert_eq!(
-            heard[1].header["text"],
+            heard[0].header["text"],
             "game.Lighting is not in this place, so it is not synced"
         );
     }
@@ -1466,14 +1526,15 @@ mod tests {
         );
         let payload = binary::write(&dom, dom.root().children(), Packing::Plain).unwrap();
         let storage = window.id("game.ReplicatedStorage");
+        window.says(
+            json!({ "type": "tree", "anchors": [{ "id": storage, "found": true, "roots": [
+                { "name": "Shared", "class": "Folder", "shape": [1, 1, 0] }
+            ] }] }),
+            &[],
+        );
 
         let problem = window
-            .received(
-                json!({ "type": "tree", "anchors": [{ "id": storage, "found": true, "roots": [
-                    { "name": "Shared", "class": "Folder", "shape": [1, 1, 0] }
-                ] }] }),
-                &payload,
-            )
+            .received(json!({ "type": "fetched", "refs": [] }), &payload)
             .err()
             .unwrap();
 
@@ -1483,29 +1544,110 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_built_place_whose_shape_differs_is_asked_for_its_bytes() {
-        let mut window = window(Authority::Studio);
+    fn built(authority: Authority) -> Window {
+        let mut window = window(authority);
         window.built = Some(Built {
             key: "key".to_string(),
             revision: 0,
             claimed: false,
         });
         window.hello();
+        window
+    }
 
-        let heard = window.says(
-            json!({ "type": "tree", "anchors": [
-                { "id": window.id("game"), "found": true, "roots": [] },
-                { "id": window.id("game.ReplicatedStorage"), "found": true, "roots": [
-                    { "name": "Shared", "class": "Folder", "shape": [1, 0] }
-                ] },
-                { "id": window.id("game.Lighting"), "found": true, "roots": [] }
+    fn walked_in(window: &Window, shared: &[u32]) -> Value {
+        json!({ "type": "tree", "anchors": [
+            { "id": window.id("game"), "found": true, "roots": [] },
+            { "id": window.id("game.ReplicatedStorage"), "found": true, "roots": [
+                { "name": "Shared", "class": "Folder", "shape": shared }
+            ] },
+            { "id": window.id("game.Lighting"), "found": true, "roots": [] }
+        ] })
+    }
+
+    #[test]
+    fn a_built_place_whose_shape_differs_sends_only_what_is_below_where_it_differs() {
+        let mut window = built(Authority::Studio);
+
+        let asked = window.says(walked_in(&window, &[1, 0]), &[]);
+
+        assert_eq!(kinds(&asked), ["fetch"]);
+        let storage = window.id("game.ReplicatedStorage");
+        assert_eq!(
+            asked[0].header["wanted"],
+            json!([{ "anchor": storage, "root": 0, "from": 1, "to": 2 }])
+        );
+        let dom = WeakDom::new(
+            InstanceBuilder::new("Folder").with_child(
+                InstanceBuilder::new("ModuleScript")
+                    .with_name("Maths")
+                    .with_property("Source", "return 1"),
+            ),
+        );
+        let payload = binary::write(&dom, dom.root().children(), Packing::Plain).unwrap();
+
+        let heard = window.says(json!({ "type": "fetched", "refs": [] }), &payload);
+
+        assert_eq!(kinds(&heard), ["bind", "patch"]);
+        let maths = window.id(&format!("{SHARED}.Maths"));
+        assert_eq!(
+            heard[0].header["anchors"][1]["roots"],
+            json!([wire::runs(&[window.id(SHARED) as i64, maths as i64])])
+        );
+        let brick = window.id(&format!("{SHARED}.Brick"));
+        assert_eq!(
+            heard[1].header["added"],
+            json!([{ "parent": window.id(SHARED), "ids": [brick, 1] }])
+        );
+    }
+
+    #[test]
+    fn a_reference_out_of_what_studio_sent_points_at_the_instance_matched_by_shape() {
+        let mut window = built(Authority::Studio);
+        window.mode = Mode::Studio;
+        let maths = window.id(&format!("{SHARED}.Maths"));
+        let brick = window.id(&format!("{SHARED}.Brick"));
+
+        window.says(walked_in(&window, &[2, 0, 1, 0]), &[]);
+        let dom = WeakDom::new(
+            InstanceBuilder::new("Folder")
+                .with_child(InstanceBuilder::new("ObjectValue").with_name("Pointer")),
+        );
+        let payload = binary::write(&dom, dom.root().children(), Packing::Plain).unwrap();
+        let storage = window.id("game.ReplicatedStorage");
+        window.says(
+            json!({ "type": "fetched", "refs": [
+                { "at": 0, "property": "Value", "anchor": storage, "root": 0, "place": 1 }
             ] }),
-            &[],
+            &payload,
         );
 
+        let tree = &window.core.tree;
+        let pointer = tree.children(brick)[0];
+        assert_eq!(
+            tree.instance(pointer).unwrap().properties[&Ustr::from("Value")],
+            Variant::Ref(tree.referent(maths).unwrap())
+        );
+    }
+
+    #[test]
+    fn the_files_changing_while_studio_sends_starts_the_join_again() {
+        let mut window = built(Authority::Studio);
+        window.says(walked_in(&window, &[1, 0]), &[]);
+        let brick = window.id(&format!("{SHARED}.Brick"));
+        window.core.accept(
+            Origin::Files,
+            0,
+            Patch {
+                removed: vec![brick],
+                ..Patch::default()
+            },
+            &mut Fragment::empty(),
+        );
+
+        let heard = window.says(json!({ "type": "fetched", "refs": [] }), &[]);
+
         assert_eq!(kinds(&heard), ["pull"]);
-        assert_eq!(heard[0].header["bytes"], true);
     }
 
     #[test]

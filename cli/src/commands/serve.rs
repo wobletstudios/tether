@@ -519,8 +519,9 @@ mod tests {
             json!({ "type": "tree", "anchors": [{ "id": storage, "found": true, "roots": [
                 { "name": "Shared", "class": "Folder", "shape": shape }
             ] }] }),
-            &payload,
+            &[],
         );
+        says(session, json!({ "type": "fetched", "refs": [] }), &payload);
     }
 
     fn shared_in_studio() -> InstanceBuilder {
@@ -556,7 +557,7 @@ mod tests {
             .iter()
             .map(|heard| heard.header["type"].as_str().unwrap().to_string())
             .collect();
-        assert_eq!(kinds, ["welcome", "pull", "bind"]);
+        assert_eq!(kinds, ["welcome", "pull", "fetch", "bind"]);
         assert_eq!(
             fs::read_to_string(folder.path().join("src/Maths.luau")).unwrap(),
             "return 9\n"

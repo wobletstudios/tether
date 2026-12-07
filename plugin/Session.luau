@@ -10,7 +10,7 @@ local frame = require("./Frame")
 local upload = require("./Upload")
 local widget = require("./Widget")
 
-local PROTOCOL: number = 2
+local PROTOCOL: number = 3
 local LAUNCH_KEY_ATTRIBUTE: string = "TetherLaunch"
 local SECONDS_BETWEEN_SWEEPS: number = 3
 local SECONDS_BETWEEN_COUNTS: number = 0.5
@@ -41,6 +41,7 @@ local connection: bridge.Connection? = nil
 local generation: number = 0
 local revision: number = 0
 local walks: upload.Walks = {}
+local refs: { [string]: { string } } = {}
 local anchors: { Instance } = {}
 local reconnectTo: string? = nil
 local launchKey: string = ""
@@ -128,6 +129,7 @@ end
 local handlers: { [string]: (header: any, payload: buffer?) -> () } = {}
 
 function handlers.welcome(header: any): ()
+    refs = header.refs
     view.project = header.project
     view.mode = header.mode
     view.status = "syncing"
@@ -149,7 +151,14 @@ function handlers.pull(header: any): ()
     walks = pulled.walks
     anchors = pulled.anchors
     joinStep("comparing", "tether is comparing the place with the files")
-    send(pulled.header, pulled.payload)
+    send(pulled.header)
+end
+
+function handlers.fetch(header: any): ()
+    joinStep("sending", "Sending what differs from the files")
+    local fetched = upload.fetch(header, walks, refs)
+    joinStep("comparing", "tether is comparing what differs with the files")
+    send(fetched.header, fetched.payload)
 end
 
 function handlers.bind(header: any): ()

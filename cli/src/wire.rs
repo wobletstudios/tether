@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 pub const DESTROY: i64 = 0;
 pub const LEAVE_ALONE: i64 = -1;
@@ -30,6 +30,9 @@ pub enum FromPlugin {
     Tree {
         #[serde(default)]
         anchors: Vec<Uploaded>,
+    },
+    Fetched {
+        refs: Vec<Outward>,
     },
     Change(Change),
     Applied {
@@ -85,8 +88,10 @@ pub enum ToPlugin {
         refs: BTreeMap<&'static str, Vec<&'static str>>,
     },
     Pull {
-        bytes: bool,
         anchors: Vec<Anchor>,
+    },
+    Fetch {
+        wanted: Vec<Wanted>,
     },
     Bind {
         revision: Revision,
@@ -117,6 +122,27 @@ pub struct Anchor {
 pub struct Step {
     pub name: String,
     pub class: String,
+}
+
+/// The places from `from` up to `to` in the plugin's walk of one root under a fixed instance,
+/// counted from zero, which Studio is asked to send while joining.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Wanted {
+    pub anchor: Id,
+    pub root: usize,
+    pub from: usize,
+    pub to: usize,
+}
+
+/// A reference from an instance Studio sent to one it walked but did not send, which the bytes
+/// cannot hold: `at` counts the instances sent, and the target is a place in a walk.
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct Outward {
+    pub at: usize,
+    pub property: String,
+    pub anchor: Id,
+    pub root: usize,
+    pub place: usize,
 }
 
 #[derive(Debug, Serialize, PartialEq)]

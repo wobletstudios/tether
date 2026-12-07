@@ -931,7 +931,7 @@ Rereading a file, the Studio-wins first sync and a live Studio change all hold a
 | --- | --- | --- |
 | `compare(tree, id, fragment, node)` | One tree instance with one fragment node, then everything below both. | `Files::reread` ([Files to Studio](#tether-serve-a-saved-file-reaches-studio)) |
 | `compare_children(tree, parent, children, fragment, nodes)` | A given list of tree children against a given list of fragment nodes, then below. | `compare_anchors` |
-| `compare_anchors(tree, fragment, anchored)` | `compare_children` for each [wire anchor](#wire-anchor), with its loose children and the place's roots under it. Extras under an open node are taken out and returned as `left_alone`. | `Client::uploaded`, the first sync ([First sync](#tether-serve-the-first-sync)); `tether unpack` ([`tether unpack`](#tether-unpack)) |
+| `compare_anchors(tree, fragment, anchored)` | `compare_children` for each instance whose children Studio sent, with its loose children and the roots Studio sent for them: a [wire anchor](#wire-anchor), or an instance whose children differ from the tree's ([Binding by shape](#binding-by-shape)). Extras under an open node are taken out and returned as `left_alone`. | `Client::fetched`, the first sync ([First sync](#tether-serve-the-first-sync)); `tether unpack` ([`tether unpack`](#tether-unpack)) |
 | `compare_alone(tree, pairs, fragment)` | Nothing: takes the pairs as given and compares only their own names and properties. | `server::client::changed`, a live change ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)) |
 
 Each returns a `Difference`:
@@ -2369,7 +2369,8 @@ heard(number, bytes):
 | Message from the plugin | Accepted in state | Handled by | Owned by |
 | --- | --- | --- | --- |
 | `hello` | any | `Client::received` | [First sync](#tether-serve-the-first-sync) |
-| `tree` | `Walking`, `Uploading`; any other state is the error `the plugin sent a tree nobody asked for` | `Client::received`, `Client::uploaded` | [First sync](#tether-serve-the-first-sync) |
+| `tree` | `Walking`; any other state is the error `the plugin sent a tree nobody asked for` | `Client::walked` | [First sync](#tether-serve-the-first-sync) |
+| `fetched` | `Fetching`; any other state is the error `the plugin sent instances nobody asked for` | `Client::fetched` | [First sync](#tether-serve-the-first-sync) |
 | `change` | `Live`, and the mode is not `files`; otherwise dropped without a reply | `server::client::changed` | [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files) |
 | `applied` | any | ignored | [Files to Studio](#tether-serve-a-saved-file-reaches-studio) |
 
@@ -2483,15 +2484,16 @@ The first sync takes one Studio [window](#window) from finding a `tether serve` 
 | 2 | plugin → CLI | `GET /socket` upgrade | `Sec-WebSocket-Key` |
 | 3 | plugin → CLI | [`hello`](#hello) | `protocol`, `launch`, `place` |
 | 4 | CLI → plugin | [`welcome`](#welcome) | `protocol`, `project`, `session`, `mode`, `refs` |
-| 5 | CLI → plugin | [`pull`](#pull) | `bytes`, `anchors` |
-| 6 | plugin → CLI | `tree` | `anchors` (id, found, roots with name, class, shape); [payload](#payload): the serialized roots when `bytes` was true |
-| 5′, 6′ | | `pull` with `bytes: true` and its `tree` again | only when a built place failed to bind by shape |
-| 7 | CLI → plugin | [`bind`](#bind) | `revision`, `anchors` (id, roots as [runs](#runs)) |
-| 8 | CLI → plugin | `patch` (zero or more) | see [Files to Studio](#tether-serve-a-saved-file-reaches-studio) |
-| 9 | CLI → plugin | `notice` (zero or more) | `level`, `text` |
-| 10 | plugin → CLI | `applied`, one per `patch` | `revision`; the CLI ignores it |
+| 5 | CLI → plugin | [`pull`](#pull) | `anchors` |
+| 6 | plugin → CLI | `tree` | `anchors` (id, found, roots with name, class, [shape](#shape)) |
+| 7 | CLI → plugin | [`fetch`](#fetch) (only when the walk does not bind whole) | `wanted`: [spans](#span) of the plugin's walks |
+| 8 | plugin → CLI | `fetched` | `refs`: [outward references](#outward-reference); [payload](#payload): the instances in the spans |
+| 9 | CLI → plugin | [`bind`](#bind) | `revision`, `anchors` (id, roots as [runs](#runs)) |
+| 10 | CLI → plugin | `patch` (zero or more) | see [Files to Studio](#tether-serve-a-saved-file-reaches-studio) |
+| 11 | CLI → plugin | `notice` (zero or more) | `level`, `text` |
+| 12 | plugin → CLI | `applied`, one per `patch` | `revision`; the CLI ignores it |
 
-Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) whose `type` names the message, then the payload.
+Messages 3 to 12 are each one wire [frame](#frame): a JSON [header](#header) whose `type` names the message, then the payload.
 
 #### First sync: walkthrough
 
@@ -2540,22 +2542,22 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
 
    ```text
    on hello { protocol, launch }:
-       if protocol != wire::PROTOCOL (2):
-           fail "the plugin speaks protocol {protocol} and this tether speaks 2; run `tether plugin install`, then restart Studio"
-       send welcome { protocol: 2, project: setting.project, session: self.number,
+       if protocol != wire::PROTOCOL (3):
+           fail "the plugin speaks protocol {protocol} and this tether speaks 3; run `tether plugin install`, then restart Studio"
+       send welcome { protocol: 3, project: setting.project, session: self.number,
                       mode: setting.mode.name(), refs: reflection::classes_with_references() }
        built_at = if launch == setting.built.key and not setting.built.claimed:
                       setting.built.claimed = true
                       setting.built.revision
                   else none
-       pull(tree, bytes: built_at is none)
+       pull(tree)
    ```
 
    - `welcome` carries the project name for the window's header, the client's connection number as `session`, the mode's name, and `refs`: every class in the reflection database that has a reference property scripts can read, mapped to those property names (`Parent` excluded). The plugin does not check `welcome.protocol`; the check is the CLI's alone.
-   - The launch key is claimed at most once per `serve`, by the first window whose `hello` carries it. That window is the place `--open` just built from the tree, so it is asked for [shapes](#shape) without bytes.
+   - The launch key is claimed at most once per `serve`, by the first window whose `hello` carries it. That window is the place `--open` just built from the tree, so what matches the tree's [shape](#shape) is bound without being read ([Binding by shape](#binding-by-shape)).
    - `hello` is not tied to a state: a second `hello` on the same socket starts the first sync again.
 
-6. **Plugin, `handlers.welcome`.** Shows the project and mode, sets status `syncing`, and, unless the mode is `files`, arms [capture](#capture) with `refs`, `send` and the plugin's current [revision](#revision). Armed capture records edits from now on but sends nothing until `bind` ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)).
+6. **Plugin, `handlers.welcome`.** Keeps `refs` for [`fetch`](#fetch), shows the project and mode, sets status `syncing`, and, unless the mode is `files`, arms [capture](#capture) with `refs`, `send` and the plugin's current [revision](#revision). Armed capture records edits from now on but sends nothing until `bind` ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)).
 
 7. **`Client::pull`, `server::client::anchors`.** The pull tells the plugin which parts of the place to walk. Only instances [fixed in place](#fixed-in-place) can be found by a path that means the same in every place, so each of them becomes a wire anchor and the plugin walks the anchor's other children.
 
@@ -2572,10 +2574,10 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
                else: names.push(child.name); terrain |= child.class == "Terrain"
            anchors.push(Anchor { id, path, open: tree.is_open(id), names, terrain })
 
-   pull(tree, bytes):
+   pull(tree):
        asked = [anchor.id for anchor in anchors(tree)]
-       state = if bytes: Uploading else: Walking
-       send pull { bytes, anchors }
+       state = Walking
+       send pull { anchors }
    ```
 
    </details>
@@ -2602,64 +2604,96 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
                        below = walk.of(child, neverSynced.is)
                        listed += { name: child.Name, class: child.ClassName, shape: below.shape }
                        walks[anchor.id] += [below.instances]
-                       roots += child
            anchors_out += { id: anchor.id, found: instance != nil, roots: listed }
-       payload = if asked.bytes and roots not empty: SerializationService:SerializeInstancesAsync(roots)
-       send tree { anchors: anchors_out }, payload
+       send tree { anchors: anchors_out }
    ```
 
    </details>
 
    - `resolved(path)` starts at `game`. Directly under `game` a step is `game:GetService(class)`, falling back to `game:FindFirstChild(name)` if that call fails; below that it is `FindFirstChildOfClass(class)`, else `FindFirstChild(name)`. Any step that finds nothing gives `found: false`.
    - [Never synced](#never-synced): an instance whose `Archivable` is false, whose class is `Terrain`, `StarterPlayerScripts`, `StarterCharacterScripts` or `TouchTransmitter`, or that is `workspace.CurrentCamera`. A never-synced instance is left out with everything below it, except the terrain of an anchor whose `terrain` is true. A service is never walked as a child; the services the tree holds are anchors of their own.
-   - Under an open anchor, a child the tree does not name is not walked, uploaded or touched at all.
+   - Under an open anchor, a child the tree does not name is not walked, sent or touched at all.
    - `Walk.of` lists the root and its kept descendants depth first, parent before children, in `GetChildren` order. The shape is, in that same order, the number of kept children of each instance. The plugin keeps each walk's instance list in `walks`, keyed by anchor id; `bind` will address instances by their position in it.
-   - All roots of all anchors go into one payload, in the order they were listed.
    - The walk calls the [scheduler](#scheduler)'s `breathe` after each instance, so on a large place it spreads across frames instead of running past Studio's script timeout. An edit that changes the place's structure while the walk yields makes the walk disagree with the payload; the CLI then refuses the upload with `Studio serialized …` (step 10) and the plugin disconnects, so it is never bound to the wrong instances.
 
-9. **CLI, a `tree` while `Walking`: a built place.** See [Binding by shape](#binding-by-shape). When every anchor matches, the client sends `bind`, becomes live and catches up; otherwise it pulls again with `bytes: true` and is `Uploading`.
+9. **CLI, a `tree` while `Walking`: `Client::walked`.** Matches the walk with the tree, and binds it when nothing differs; otherwise asks for the parts that do.
 
-10. **CLI, a `tree` while `Uploading`: `Client::uploaded`.** This reads Studio's place into a [fragment](#fragment), pairs it with the tree, and either answers itself (files win) or returns a [proposal](#proposal) (Studio wins).
+   ```text
+   walked(anchors, tree, journal):
+       fail "the plugin sent a part of the place nobody asked for" if an anchor id is not in asked
+       for anchor not found: notice("warn", "{path} is not in this place, so it is not synced")
+       caught_up = journal.since(built_at) if built_at, else none
+       matching = shape::matched(tree, asked, anchors) if caught_up, else shape::unmatched(asked, anchors)
+       if matching.differing is empty:
+           send bind { revision: journal.revision(), anchors: bound(placed(matching), tree, LEAVE_ALONE) }
+           state = Live
+           for entry in caught_up: forward(entry)   # one patch per entry, at its own revision
+           return
+       if caught_up holds entries: matching = shape::unmatched(asked, anchors)
+       send fetch { wanted: [{ anchor, root, from, to } for each span of each differing] }
+       state = Fetching { matching, uploaded: anchors, revision: journal.revision() }
+   ```
 
-    <details>
-    <summary><code>uploaded(anchors, payload, tree, journal, setting):</code></summary>
+   A place tether did not build, or one whose build is older than the journal holds, is left [unmatched](#binding-by-shape): every root of every found anchor is wanted, which is the whole place. So is a built place the files changed since, when its shape differs anywhere: the entries since the build would then also touch what Studio sends.
+
+10. **Plugin, `handlers.fetch`, `Upload.fetch`.** Serializes the instances at the wanted places of its walks.
 
     ```text
-    uploaded(anchors, payload, tree, journal, setting):
+    fetch(asked, walks, refs):
+        sent = [walks[wanted.anchor][wanted.root][from .. to) for wanted in asked.wanted]   # in order
+        roots = [instance in sent whose parent is not in sent]
+        outward = []
+        for at, instance in sent:
+            for property in refs[instance.ClassName]:
+                target = instance[property]
+                if target is an instance, not in sent, and at a place in walks:
+                    outward += { at, property, anchor, root, place of target }
+        send fetched { refs: outward }, SerializationService:SerializeInstancesAsync(roots) if roots
+    ```
+
+    - One call serializes everything sent, since a reference survives serialization only when its target is serialized in the same call. A reference to an instance that was walked but not sent is an [outward reference](#outward-reference), sent by its place instead; the place map is built only when the first one is found.
+    - A wanted span covers whole subtrees, so a root is exactly an instance whose parent is not sent, and the payload's roots come in walk order.
+
+11. **CLI, `fetched` while `Fetching`: `Client::fetched`.** Reads what Studio sent into a [fragment](#fragment), pairs it with the tree's children of each differing instance, and either answers itself (files win) or returns a [proposal](#proposal) (Studio wins).
+
+    <details>
+    <summary><code>fetched(fetching, refs, payload, tree, journal, setting):</code></summary>
+
+    ```text
+    fetched(fetching, refs, payload, tree, journal, setting):
+        if journal.revision() != fetching.revision: pull(tree); return none   # the files changed meanwhile
         fragment = empty, or binary::fragment(binary::read(payload))
-        nodes = fragment.roots()                                  # in upload order
-        anchored = []; walked = Walked { anchors: [], paired: {}, left_alone: {} }
-        for uploaded in anchors:
-            if uploaded.id not in self.asked or not tree.holds(uploaded.id):
-                fail "the plugin sent a part of the place nobody asked for"
+        nodes = fragment.roots()                                  # in the order sent
+        for differing in matching.differing:
             roots = []
-            for listed in uploaded.roots:
-                node = nodes.next() or fail "the plugin listed more instances than it sent"
-                walk = fragment.subtree(node)                     # depth first, like Walk.of
-                if shape of walk != listed.shape:
-                    fail "Studio serialized {listed.name} differently from how the plugin walked it"
-                roots.push(walk)
-            if not uploaded.found:
-                notice("warn", "{tree.path(uploaded.id)} is not in this place, so it is not synced")
-                continue
-            anchored.push(Anchored { id: uploaded.id, roots: [walk[0] for walk in roots] })
-            walked.anchors.push({ id: uploaded.id, roots })
+            for span in differing.spans:
+                for walked in shape::subtrees(Studio's shape of span.root, span):   # one per subtree
+                    node = nodes.next() or fail "the plugin sent fewer instances than it was asked for"
+                    walk = fragment.subtree(node)
+                    if shape of walk != walked: fail "Studio serialized {path}.{where}"
+                    the places of the span, in turn, read walk's nodes
+                    roots.push(node)
+            anchored.push(Anchored { id: differing.id, roots })
+        fail "the plugin sent more instances than it was asked for" if nodes remain
+        for outward in refs: the sent node at outward.at gets property = the tree referent matched at its place
+        walked = Walked { anchors: placed(matching, read), ... }     # each place Matched(id) or Read(node)
         { difference, left_alone } = compare::compare_anchors(tree, fragment, anchored)
         walked.left_alone = fragment.subtree(root) for root in left_alone
         walked.paired = { pair.node -> pair.id for pair in difference.pairs }
-        if files_win(setting, self.built_at): send bind and patch, state = Live, return none   # step 11
+        if files_win(setting, self.built_at): send bind and patch, state = Live, return none   # step 12
         return Proposal { base: journal.revision(), patch: difference.toward_tree(tree, fragment),
-                          fragment, receipt: Receipt::First(walked) }               # step 12
+                          fragment, receipt: Receipt::First(walked) }               # step 13
     ```
 
     </details>
 
+    - Restarting when the files changed keeps the two halves of the walk consistent: places matched by shape were matched against the tree as it stood at `fetch`, and what Studio sent is compared with the tree as it stands now.
     - `binary::fragment` takes the `(class, property)` pairs `binary::read` could not decode ([lost](#lost)) and lists those property names as [unknown properties](#unknown-properties) of every fragment instance of that class, so the comparison skips them.
     - The shape check guards the plugin's positional `walks`: `bind` addresses Studio's instances by position in the plugin's walk, and the CLI computes positions in the deserialized fragment, so the two must have the same structure.
-    - An anchor Studio lacks is warned about and skipped: it is not compared, not bound, and nothing under it in the tree is removed.
-    - [`walked`](#walked) is the [receipt](#receipt) of the walk: per anchor, the fragment nodes of each root in walk order; which fragment node is paired with which id; which nodes to leave alone. The rules of `compare_children` are in [Pairing Studio with the tree](#pairing-studio-with-the-tree).
+    - An anchor Studio lacks was warned about in step 9 and is skipped: it is not compared, not bound, and nothing under it in the tree is removed.
+    - [`walked`](#walked) is the [receipt](#receipt) of the walk: per anchor, each place in walk order, matched or read; which read node is paired with which id; which nodes to leave alone. The rules of `compare_children` are in [Pairing Studio with the tree](#pairing-studio-with-the-tree).
 
-11. **Files win** (still in `Client::uploaded`). The tree is not changed; Studio is made to match it.
+12. **Files win** (still in `Client::fetched`). The tree is not changed; Studio is made to match it.
 
     ```text
     send bind { revision: journal.revision(), anchors: bound(walked, tree, unplaced = DESTROY) }
@@ -2673,7 +2707,7 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
 
     Every Studio node that is neither paired nor left alone is told to be destroyed; every tree instance Studio lacks is sent as an addition with its whole subtree and its own ids; every pair that differs is sent the tree's values. The walk never uploads an anchor's own properties; `of_anchors` sends Studio all of the tree's, for every asked anchor that has any. How `patch` turns this into a message is [Files to Studio](#tether-serve-a-saved-file-reaches-studio). `Session::heard` gets `None` back and only prints `Studio connected.`.
 
-12. **Studio wins** (`Session::heard`, `commands/serve.rs`). The proposal goes through the same steps as a live change, plus the terminal question.
+13. **Studio wins** (`Session::heard`, `commands/serve.rs`). The proposal goes through the same steps as a live change, plus the terminal question.
 
     ```text
     fitted = files.fitted(tree, proposal.patch)
@@ -2708,7 +2742,7 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
       After `accept`, the instances added from the fragment live in the tree under their old [referents](#referent), so `bound` finds their new ids with `tree.id_of(node)`. A node that is in neither the pairing nor the tree (for example, its addition was dropped by `fitted`) is left alone, so Studio keeps it, unbound, and no Studio instance is destroyed by `bind`. What `fitted` or the core rejected is put back in Studio by the patch; an addition `fitted` dropped is not.
     - The fitted notes go to this window only; the terminal does not print them.
 
-13. **Plugin, `handlers.bind`, `Upload.bind`.**
+14. **Plugin, `handlers.bind`, `Upload.bind`.**
 
     <details>
     <summary><code>bind(message, walks):</code></summary>
@@ -2737,13 +2771,13 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
 
     `binding.bind` keeps one instance per id and one id per instance, unbinding whichever was bound before. `binding.settle` records the id of the instance's current parent, which capture later compares against to detect moves. The anchors were bound during `pull`.
 
-14. **The patch after `bind`.** The plugin applies it, sets its revision to the patch's, and answers `applied`, which `Client::received` ignores. See [Files to Studio](#tether-serve-a-saved-file-reaches-studio).
+15. **The patch after `bind`.** The plugin applies it, sets its revision to the patch's, and answers `applied`, which `Client::received` ignores. See [Files to Studio](#tether-serve-a-saved-file-reaches-studio).
 
-15. **`Studio connected.`** `Session::heard` prints it once the client is live and was not before this message.
+16. **`Studio connected.`** `Session::heard` prints it once the client is live and was not before this message.
 
 #### Which side wins
 
-`Client::uploaded` decides once per first sync, in this order:
+`Client::fetched` decides once per first sync, in this order:
 
 ```text
 files_win = match setting.mode:
@@ -2755,7 +2789,7 @@ files_win = match setting.mode:
 ```
 
 1. The mode overrides everything: `--mode files` never takes Studio's place into the tree, and `--mode studio` always does, even when another window is live.
-2. In `two-way` mode, the files win for the window that claimed the built place, which `place::built_to_launch` made from the tree. This path is reached only when [binding by shape](#binding-by-shape) failed.
+2. In `two-way` mode, the files win for the window that claimed the built place, which `place::built_to_launch` made from the tree. This path is reached only when [binding by shape](#binding-by-shape) left something unmatched.
 3. A window joining while another is live is given the tree as it stands, so it does not overwrite what the live window made.
 4. Otherwise `--auth` decides; the default, `studio`, lets Studio win.
 
@@ -2865,15 +2899,16 @@ The loop is blocked while it waits for the answer: no file event, other window o
 
 #### First sync: bind
 
-`bind` tells the plugin, for every Studio instance it walked, which id it is, or what to do with it. It is sent by `server::client::bound` after an upload and by `bound_by_shape` for a built place.
+`bind` tells the plugin, for every Studio instance it walked, which id it is, or what to do with it. `server::client::bound` builds it from [`walked`](#walked), whose places were each matched with the tree by shape or read from what Studio sent.
 
 ```text
 bound(walked, tree, unplaced):
     for anchor in walked.anchors:
-        for walk in anchor.roots:                              # fragment nodes in walk order
-            ids = [ LEAVE_ALONE (-1)            if node in walked.left_alone
-                    walked.paired[node]         if paired
-                    tree.id_of(node)            if the node is now in the tree (Studio won, added)
+        for walk in anchor.roots:                              # places in walk order
+            ids = [ id                          for Matched(id)
+                    LEAVE_ALONE (-1)            for Read(node) with node in walked.left_alone
+                    walked.paired[node]         for Read(node) when paired
+                    tree.id_of(node)            for Read(node) now in the tree (Studio won, added)
                     unplaced                    otherwise ]
             roots.push(wire::runs(ids))
         Bound { id: anchor.id, roots }
@@ -2888,38 +2923,37 @@ bound(walked, tree, unplaced):
 
 #### Binding by shape
 
-A place `serve --open` built holds exactly the tree as of `Built.revision`, so the plugin is asked for shapes only (`pull` with `bytes: false`) and the CLI binds each Studio instance to the id at the same position in the tree.
+A place `serve --open` built holds the tree as of `Built.revision`, so most of it can be bound without being read: each Studio instance takes the id at the same position in the tree. Studio changes some of a place as it loads it, though (it adds a `Weld` to a rig's `Torso` and drops it seconds later, and rebuilds rigs from their `HumanoidDescription`), so a walk rarely has exactly the tree's shape. `server/shape.rs` matches what it can and names only what differs, and the window sends just that.
 
 <details>
-<summary><code>on tree while Walking:</code></summary>
+<summary><code>shape::matched(tree, asked, uploaded):</code></summary>
 
 ```text
-on tree while Walking:
-    caught_up = journal.since(built_at)               # none when the journal no longer holds entries that old
-    bound = bound_by_shape(tree, asked, anchors)
-    if bound and caught_up:
-        send bind { revision: journal.revision(), anchors: bound }
-        state = Live
-        for entry in caught_up: self.forward(entry.applied, entry.revision, tree)   # one patch per entry, at its own revision
-    else:
-        pull(tree, bytes: true)                       # Uploading; built_at stays, so files win in two-way mode
+matched(tree, asked, uploaded):
+    matching = unmatched(asked, uploaded)                 # every found anchor wanted whole
+    for each found anchor:
+        children = for each root Studio listed, the first unclaimed loose child with its name and class
+        if Studio's roots and the tree's differ in number, or one is not found:
+            keep the anchor wanted whole; continue
+        for (root, child) in children:
+            align(tree.subtree(child), the tree's shape of it, listed.shape)
+    return matching
 
-bound_by_shape(tree, asked, uploaded):
-    for anchor in asked:
-        uploaded = the entry for anchor, or fail
-        unclaimed = loose_children(tree, anchor)
-        fail unless uploaded.found and len(uploaded.roots) == len(unclaimed)
-        for listed in uploaded.roots:
-            child = first unclaimed with listed's name and class, or fail; claim it
-            ids = tree.subtree(child)                 # depth first, in child order
-            fail unless shape of ids == listed.shape
-            roots.push(wire::runs(ids))
-        Bound { id: anchor, roots }
+align(t, s):                                              # tree place t, Studio place s
+    places[s] = ids[t]
+    if tree[t] != studio[s]:                              # its children number differently
+        differing += (ids[t], Span { root, from: s + 1, to: end of s's subtree })
+        return past both subtrees
+    for each of the studio[s] children: align the next places
 ```
 
 </details>
 
-Roots are matched by name and class; below a root, only the shape is compared, and the n-th instance of Studio's walk is bound to the n-th id of the tree's subtree. The journal keeps the last 16,384 [entries](#journal-entry) (`MOST_ENTRIES_KEPT`); `since` gives none when `built_at` is older than that. The entries since the build are sent as ordinary patches, so a file saved while Studio was starting arrives after `bind`.
+- Roots are matched by name and class; below a root, only the shape is compared, and the n-th instance of Studio's walk is bound to the n-th id of the tree's subtree.
+- An instance whose children number differently is still matched, by its position; what lies below it is not. Its span is the places of all its descendants in Studio's walk, which Studio sends ([`fetch`](#fetch)) and the CLI pairs with the tree's children of that instance by name and class, as for a whole anchor ([Pairing Studio with the tree](#pairing-studio-with-the-tree)). Only the smallest differing subtree is read: on AnimeExpeditions, where the shape differs only at `Rukia_Bankai.Torso`, that is 21 instances of 300,000, and the join takes 1.2 s rather than 3.8 s.
+- `shape::unmatched` leaves every place unmatched and wants every root of every found anchor, including an anchor with no roots, so the tree's children of it are compared with nothing.
+- Binding by position trusts that the place keeps the order it was built in. Sibling order is not compared ([Pairing Studio with the tree](#pairing-studio-with-the-tree)); a built place that reordered siblings with different child counts would be matched wrongly below them.
+- The journal keeps the last 16,384 [entries](#journal-entry) (`MOST_ENTRIES_KEPT`); `since` gives none when `built_at` is older than that. When the walk binds whole, the entries since the build are sent as patches marked `joining`, so a file saved while Studio was starting arrives after `bind`.
 
 #### State when live
 
@@ -2929,7 +2963,7 @@ Roots are matched by name and class; below a root, only the shape is compared, a
 | --- | --- |
 | `number` | The connection number; the window's origin is `Origin::Client(number)`. |
 | `outbox` | The sender to this socket's writer thread. |
-| `state` | `Live`. The states run `Greeting` → `Walking` (built place) or `Uploading` → `Live`; `Walking` falls back to `Uploading`. |
+| `state` | `Live`. The states run `Greeting` → `Walking` → `Live` when the walk binds whole, or `Walking` → `Fetching` → `Live` (files win) or `Settling` → `Live` (Studio wins, until `Client::settled`). |
 | `asked` | The anchor ids of the last `pull`. |
 | `built_at` | The built revision when this window claimed the launch key, else `None`. |
 
@@ -2948,12 +2982,15 @@ Every failure below drops the window: the CLI prints `error: Studio: {problem}` 
 
 | Problem | Raised in |
 | --- | --- |
-| `the plugin speaks protocol {n} and this tether speaks 2; run `tether plugin install`, then restart Studio` | `hello` |
-| `the plugin sent a tree nobody asked for` | `tree` in state `Greeting` or `Live` |
-| `the plugin sent a part of the place nobody asked for` | `uploaded`: an anchor id not in the last pull, or no longer in the tree |
-| `the plugin listed more instances than it sent` | `uploaded`: fewer roots in the payload than listed |
-| `Studio serialized {name} differently from how the plugin walked it` | `uploaded`: shape mismatch |
-| a `binary::read` error | `uploaded`: the payload does not decode |
+| `the plugin speaks protocol {n} and this tether speaks 3; run `tether plugin install`, then restart Studio` | `hello` |
+| `the plugin sent a tree nobody asked for` | `tree` in any state but `Walking` |
+| `the plugin sent a part of the place nobody asked for` | `walked`: an anchor id not in the last pull |
+| `the plugin sent a walk that is not whole` | `walked`: a root's shape ends before its last subtree does |
+| `the plugin sent instances nobody asked for` | `fetched` in any state but `Fetching` |
+| `the plugin sent fewer instances than it was asked for` | `fetched`: the payload ran out before the spans were filled |
+| `the plugin sent more instances than it was asked for` | `fetched`: roots left after the spans were filled |
+| `Studio serialized {path}.{where} with {n} children where the plugin walked {m}. It serialized: {children}` | `fetched`: a sent subtree's shape differs from the walk, usually because the place changed while the walk yielded |
+| a `binary::read` error | `fetched`: the payload does not decode |
 | a frame or JSON error | `wire::decoded`: the message is cut short or its header does not parse |
 
 An error notice also makes the plugin clear `reconnectTo`. On the plugin's side, a handler that throws leaves with `tether stopped at "{type}": {problem}`; a socket error leaves with the warning `Lost the tether server: {why}`.
@@ -4181,7 +4218,7 @@ In the CLI, `commands::serve::Session`: everything the serve loop owns, which is
 
 #### state
 
-`Client.state`: `Greeting` (nothing heard yet), `Walking` (asked for shapes), `Uploading` (asked for bytes) or `Live`.
+`Client.state`: `Greeting` (nothing heard yet), `Walking` (asked for [shapes](#shape)), `Fetching` (asked for [spans](#span), holding the matching), `Settling` (Studio's place proposed to the core) or `Live`.
 
 #### setting
 
@@ -4203,7 +4240,19 @@ The CLI's answer to the `hello` message: `{ protocol, project, session, mode, re
 
 #### pull
 
-The CLI asking a window to walk its place: the [wire anchors](#wire-anchor) to walk under, and `bytes`, which says whether to upload the instances or only their [shapes](#shape).
+The CLI asking a window to walk its place: the [wire anchors](#wire-anchor) to walk under. The window answers with the [shapes](#shape) of what it walked, never with bytes.
+
+#### fetch
+
+`{ type: "fetch", wanted: [{ anchor, root, from, to }] }`: the CLI asking a joining window to send the instances at some [spans](#span) of its walks. The window answers `fetched`, whose payload holds them and whose `refs` lists their [outward references](#outward-reference).
+
+#### span
+
+The places `from` up to `to` in the plugin's walk of one root under a [wire anchor](#wire-anchor), counted from 0 (`shape::Span`). A span always covers whole subtrees: every root of an anchor, or everything below one instance.
+
+#### outward reference
+
+A reference from an instance a window sent in `fetched` to one it walked but did not send, which the serialized bytes cannot hold: `{ at, property, anchor, root, place }`, where `at` counts the instances sent. The CLI sets the property to the tree instance matched at that place.
 
 #### wire anchor
 
@@ -4219,7 +4268,7 @@ A child Studio always makes under an instance of a class, named for its class, w
 
 #### unrecorded
 
-A tree instance with no source whose parent is stored as a directory (`Files::is_unrecorded`): a [provided](#provided) child nothing has been written to yet. A property edit to it lays it out whole, as an arrival does, so it gets files of its own. A first sync never lets the files win what lies at or below one ([First sync](#tether-serve-the-first-sync), step 11).
+A tree instance with no source whose parent is stored as a directory (`Files::is_unrecorded`): a [provided](#provided) child nothing has been written to yet. A property edit to it lays it out whole, as an arrival does, so it gets files of its own. A first sync never lets the files win what lies at or below one ([First sync](#tether-serve-the-first-sync), step 12).
 
 #### loose child
 
@@ -4227,7 +4276,7 @@ A child of a [wire anchor](#wire-anchor) that is not itself [fixed in place](#fi
 
 #### walked
 
-`Walked { anchors, paired, left_alone }`: what the CLI keeps of a window's upload until the patch is accepted. For each anchor it holds the fragment nodes in walk order, with which nodes were [paired](#pair) with which ids and which are to be left alone.
+`Walked { anchors, paired, left_alone, then_the_files }`: what the CLI keeps of a window's walk until it is bound. For each anchor it holds each place in walk order, as `Place::Matched(id)` (bound by [shape](#shape)) or `Place::Read(node)` (a fragment node Studio sent), with which read nodes were [paired](#pair) with which ids and which are to be left alone.
 
 #### shape
 
