@@ -41,6 +41,9 @@ function terrain.load(live: Terrain, copy: Terrain): ()
             pcall(live.SetMaterialColor, live, material, colour)
         end
     end
+    -- The reflection database marks Decoration unscriptable, so the CLI sends it only on the
+    -- carrier, but a plugin can set it.
+    live.Decoration = copy.Decoration
 end
 
 return terrain

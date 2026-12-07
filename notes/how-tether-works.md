@@ -1690,7 +1690,7 @@ The terrain is synced whenever the tree holds a `Terrain` under an anchor. A `Wo
 
 Voxel edits and material colours raise no signal, which is why the terrain is compared by its bytes. Checks are spaced by the larger of 1 s and 20 times the last serialize, so checking takes at most about 5% of the time.
 
-`load(live, copy)`: `CopyRegion(copy.MaxExtents)` on the carrier, `Clear` on the live terrain, `PasteRegion(region, copy.MaxExtents.Min, true)`, then each material colour copied with `GetMaterialColor` and `SetMaterialColor`. After a load the next check sees new bytes and sends the terrain back once; the CLI finds it equal to the tree, or records what the load did not reproduce.
+`load(live, copy)`: `CopyRegion(copy.MaxExtents)` on the carrier, `Clear` on the live terrain, `PasteRegion(region, copy.MaxExtents.Min, true)`, then each material colour copied with `GetMaterialColor` and `SetMaterialColor`, then `Decoration`, which the reflection database marks unscriptable but a plugin can set. After a load the next check sees new bytes and sends the terrain back once; the CLI finds it equal to the tree, or records what the load did not reproduce.
 
 What the experiments found (Studio 0.749, 2026-12-05 and 06, `harness run terrain` and `harness run voxels` in `spikes/`, on a generated terrain 512 studs wide, 308,436 cells):
 
@@ -1698,7 +1698,7 @@ What the experiments found (Studio 0.749, 2026-12-05 and 06, `harness run terrai
 - A voxel edit raises neither `Terrain.Changed` nor `game.ItemChanged`. Setting `WaterColor` raises both. `SetMaterialColor` raises neither. All three change the bytes.
 - `DeserializeInstancesAsync` returns a `Terrain`; parenting it fails with "Cannot change Parent of type Terrain".
 - The load route reproduced the terrain byte for byte, taking 2 ms to copy and 2 ms to paste.
-- `Destroy` on a deserialized terrain fails with "Cannot Destroy() Terrain".
+- `Destroy` on a deserialized terrain fails with "Cannot Destroy() Terrain". Setting `Decoration` from a plugin works (2026-12-07). With both handled, AnimeExpeditions's `Terrain.rbxm` loaded into an emptied terrain, at a join with `--auth files` and as a file added while serving, and the file stayed byte for byte as it was.
 - rbx_binary warns that `Terrain.VoxelGridAssetContentMap` has unknown type `0x23` and reads the rest. What it writes back loads by the same route to the same terrain.
 
 Not known:
@@ -1706,6 +1706,7 @@ Not known:
 - What serializing AnimeExpeditions's terrain costs. Measure it on its `tether` branch.
 - Whether `VoxelGridAssetContentMap` is ever filled in. It is [lost](#lost): the carrier and `tether build` drop it, `build --strict` fails on it, and a model file keeps it only while it is patched in place. If it matters, send the terrain file's bytes as they are instead of building them from the tree.
 - Whether properties other than `WaterColor`, such as `WaterReflectance` or `Decoration`, raise signals. The byte check catches them either way.
+- Whether a plugin can set `GrassLength`, the other terrain property the reflection database marks unscriptable. A load that does not reproduce it is recorded once by the check that follows.
 - Whether a project can start syncing a terrain it has no file for yet: a `$path` that leads nowhere is a read error.
 
 ## Part 2: The commands
