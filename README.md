@@ -144,7 +144,7 @@ src/Car.rbxm was rewritten without Part.Transparency, which this tether cannot r
 
 ## What does not sync
 
-- Terrain, `Workspace.CurrentCamera`, and instances with `Archivable` off.
+- Terrain, `Workspace.CurrentCamera`, instances with `Archivable` off, and the `TouchInterest` Studio puts under a tool's or accessory's handle, which it never saves.
 - Properties of services and of nodes declared in the project file go files → Studio only.
 - Attributes and tags changed in Studio are picked up when another property of that instance changes, or while it is selected; Studio does not announce them the way it announces properties.
 - `.model.json`, `.rbxmx`, `.txt`, `.csv` and TOML data modules are not read.

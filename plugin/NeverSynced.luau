@@ -5,6 +5,7 @@ local CLASSES_LEFT_OUT: { [string]: boolean } = {
     Terrain = true,
     StarterPlayerScripts = true,
     StarterCharacterScripts = true,
+    TouchTransmitter = true,
 }
 
 local neverSynced = {}

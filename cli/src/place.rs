@@ -15,8 +15,12 @@ const ATTRIBUTES: &str = "Attributes";
 const ARCHIVABLE: &str = "Archivable";
 const WORKSPACE: &str = "Workspace";
 const CURRENT_CAMERA: &str = "CurrentCamera";
-const CLASSES_NEVER_SYNCED_LUAU_LEAVES_OUT: [&str; 3] =
-    ["Terrain", "StarterPlayerScripts", "StarterCharacterScripts"];
+const CLASSES_NEVER_SYNCED_LUAU_LEAVES_OUT: [&str; 4] = [
+    "Terrain",
+    "StarterPlayerScripts",
+    "StarterCharacterScripts",
+    "TouchTransmitter",
+];
 
 pub struct Walk {
     pub anchored: Vec<Anchored>,

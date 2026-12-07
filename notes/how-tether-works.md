@@ -3455,7 +3455,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
    </details>
 
    - `isSynced(i)`: `i` has a parent, the parent is bound, and `i` is a descendant of `game`.
-   - `takesRoot(i, taken)`: false when `i` is [never synced](#never-synced) (`neverSynced.is`: `Archivable` off, class `Terrain`, `StarterPlayerScripts` or `StarterCharacterScripts`, or `Workspace.CurrentCamera`) or [left alone](#leave-alone); false when it has no parent or is outside `game`; when its parent is bound, true unless the parent is left alone; otherwise true only if the parent was taken earlier in this flush. The repeat loop exists because `fresh` is a set with no order: a child can be visited before its parent is taken.
+   - `takesRoot(i, taken)`: false when `i` is [never synced](#never-synced) (`neverSynced.is`: `Archivable` off, class `Terrain`, `StarterPlayerScripts`, `StarterCharacterScripts` or `TouchTransmitter`, or `Workspace.CurrentCamera`) or [left alone](#leave-alone); false when it has no parent or is outside `game`; when its parent is bound, true unless the parent is left alone; otherwise true only if the parent was taken earlier in this flush. The repeat loop exists because `fresh` is a set with no order: a child can be visited before its parent is taken.
    - A fresh instance not taken in the flush it arrived in is dropped from `fresh` and never sent.
    - Removals list only the topmost removed instance of each removed subtree; the CLI removes the subtree.
    - A wire anchor is never removed, moved or copied, so property edits to services and other wire anchors never leave Studio.
@@ -3723,8 +3723,9 @@ Its use is moving a project to tether from files tether cannot read, such as a R
        for step in path: at = the first child of at whose class is step.class,
                               else the first whose name is step.name, else none
 
-   never synced: Archivable is false, the class is Terrain, StarterPlayerScripts or
-                 StarterCharacterScripts (CLASSES_NEVER_SYNCED_LUAU_LEAVES_OUT), or it is the camera
+   never synced: Archivable is false, the class is Terrain, StarterPlayerScripts,
+                 StarterCharacterScripts or TouchTransmitter
+                 (CLASSES_NEVER_SYNCED_LUAU_LEAVES_OUT), or it is the camera
    ```
 
    </details>
@@ -4136,7 +4137,7 @@ Where `--open` writes the place: `<cache>/<project key as 16 hex digits>/<projec
 
 #### never synced
 
-What `NeverSynced.is` excludes on the Studio side: an instance with `Archivable` off, `Terrain`, `StarterPlayerScripts`, `StarterCharacterScripts`, and `Workspace.CurrentCamera`. A never-synced instance is not walked, uploaded or captured.
+What `NeverSynced.is` excludes on the Studio side: an instance with `Archivable` off, `Terrain`, `StarterPlayerScripts`, `StarterCharacterScripts`, `TouchTransmitter`, and `Workspace.CurrentCamera`. A `TouchTransmitter` is the `TouchInterest` Studio creates under the handle of a tool or an accessory; `GetChildren` lists it and `SerializeInstancesAsync` leaves it out, so walking it would make the [shape](#shape) of the walk differ from the bytes. A never-synced instance is not walked, uploaded or captured.
 
 #### capture
 
