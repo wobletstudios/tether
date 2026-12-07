@@ -1,11 +1,15 @@
 local LAUNCH_KEY_ATTRIBUTE: string = "TetherLaunch"
+local MARKER_ATTRIBUTE: string = "HarnessMarker"
 local launchKeyOnFirstLine: string = game:GetService("ServerStorage"):GetAttribute(LAUNCH_KEY_ATTRIBUTE) or ""
 
 local httpService = game:GetService("HttpService")
 local runService = game:GetService("RunService")
 local serverStorage = game:GetService("ServerStorage")
 
+local frames = require("@self/Frames")
 local server = require("@self/Server")
+
+frames.start()
 
 type Experiment = (arguments: { string }, note: (line: string) -> ()) -> ()
 
@@ -18,6 +22,7 @@ local EXPERIMENTS: { [string]: Experiment } = {
     cost = require("@self/Experiments/Cost"),
     drive = require("@self/Experiments/Drive"),
     edit = require("@self/Experiments/Edit"),
+    frames = require("@self/Experiments/Frames"),
     editing = require("@self/Experiments/Editing"),
     http = require("@self/Experiments/Http"),
     load = require("@self/Experiments/Load"),
@@ -27,6 +32,7 @@ local EXPERIMENTS: { [string]: Experiment } = {
     save = require("@self/Experiments/Save"),
     services = require("@self/Experiments/Services"),
     signals = require("@self/Experiments/Signals"),
+    snapshot = require("@self/Experiments/Snapshot"),
     socket = require("@self/Experiments/Socket"),
     splice = require("@self/Experiments/Splice"),
     spliced = require("@self/Experiments/Spliced"),
@@ -108,6 +114,7 @@ end
 while looking do
     local offer: server.Offer? = server.next({
         client = client,
+        marker = tostring(serverStorage:GetAttribute(MARKER_ATTRIBUTE) or ""),
         launchKeyOnFirstLine = launchKeyOnFirstLine,
         launchKey = serverStorage:GetAttribute(LAUNCH_KEY_ATTRIBUTE) or "",
     })

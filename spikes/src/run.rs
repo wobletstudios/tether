@@ -16,6 +16,7 @@ use tiny_http::{Header, Request, Response, Server};
 pub const PORT: u16 = 34890;
 
 const STORE: &str = "out/edit";
+const MARKER_VARIABLE: &str = "HARNESS_MARKER";
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Offer {
@@ -37,6 +38,7 @@ pub struct Reply {
 
 pub struct Session {
     offer: Option<Offer>,
+    marker: Option<String>,
     pub outcome: Option<Outcome>,
     pub launch: Option<Launch>,
 }
@@ -58,6 +60,9 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         experiment: experiment.clone(),
         arguments: arguments.to_vec(),
     });
+    session.marker = std::env::var(MARKER_VARIABLE)
+        .ok()
+        .filter(|marker| !marker.is_empty());
     let server =
         Server::http(("127.0.0.1", PORT)).map_err(|error| format!("port {PORT}: {error}"))?;
     eprintln!("waiting for the harness plugin in an open Studio window");
@@ -106,20 +111,28 @@ impl Session {
     pub fn new(offer: Offer) -> Session {
         Session {
             offer: Some(offer),
+            marker: None,
             outcome: None,
             launch: None,
         }
     }
 
     fn next(&mut self, query: &str) -> Reply {
+        let value = |name: &str| {
+            query
+                .split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .find(|&(key, _)| key == name)
+                .map_or("", |(_, value)| value)
+        };
+        if self
+            .marker
+            .as_ref()
+            .is_some_and(|marker| value("marker") != marker)
+        {
+            return Reply::empty(204);
+        }
         if let Some(launch) = &mut self.launch {
-            let value = |name: &str| {
-                query
-                    .split('&')
-                    .filter_map(|pair| pair.split_once('='))
-                    .find(|&(key, _)| key == name)
-                    .map_or("", |(_, value)| value)
-            };
             if value("now") != launch.key {
                 return Reply::empty(204);
             }

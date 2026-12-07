@@ -9,6 +9,7 @@ mod plugin;
 mod reflection;
 mod report;
 mod run;
+mod snapshot;
 mod socket;
 mod splice;
 mod store;
@@ -49,6 +50,9 @@ Commands:
   plugin uninstall                   Remove that model
   places <first> <second>            Compare two place files instance by instance: instances only one
                                      holds, properties that differ, and children in another order
+  snapshot <model> <place> <Service=count>...
+                                     Assemble the services' children the snapshot experiment stored,
+                                     in order, into one place, to compare with what tether builds
 
 Options:
   -h, --help                         Print this help
@@ -78,6 +82,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
         "launch" => launch::run(rest),
         "plugin" => plugin::run(rest),
         "places" => places::run(rest),
+        "snapshot" => snapshot::run(rest),
         "-h" | "--help" => {
             print!("{HELP}");
             Ok(())

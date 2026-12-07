@@ -4,7 +4,7 @@
 
 use rbx_dom_weak::types::{Attributes, CFrame, Ref, Variant};
 use rbx_dom_weak::{Instance, WeakDom};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 
 const EXAMPLES_KEPT: usize = 3;
@@ -115,7 +115,20 @@ fn pair(first: &Place, second: &Place, a: Ref, b: Ref, tally: &mut Tally) {
     let mut matched = Vec::new();
     for child in one.children() {
         let key = identity(&first.dom, *child);
-        match unmatched.get_mut(&key).and_then(Vec::pop) {
+        let closest = unmatched.get_mut(&key).and_then(|candidates| {
+            let shape = shape(&first.dom, *child);
+            let (index, _) = candidates
+                .iter()
+                .enumerate()
+                .rev()
+                .min_by_key(|(_, candidate)| {
+                    shape
+                        .symmetric_difference(&self::shape(&second.dom, **candidate))
+                        .count()
+                })?;
+            Some(candidates.remove(index))
+        });
+        match closest {
             Some(counterpart) => {
                 first_order.push(*child);
                 matched.push((*child, counterpart));
@@ -162,6 +175,26 @@ fn pair(first: &Place, second: &Place, a: Ref, b: Ref, tally: &mut Tally) {
     for (child, counterpart) in matched {
         pair(first, second, child, counterpart, tally);
     }
+}
+
+/// Describes an instance's subtree as lines of relative path, property and value, leaving out
+/// references and Rojo's link attributes, so that two copies can be told apart by content.
+fn shape(dom: &WeakDom, root: Ref) -> BTreeSet<String> {
+    let mut lines = BTreeSet::new();
+    let mut waiting = vec![(root, String::new())];
+    while let Some((referent, path)) = waiting.pop() {
+        let instance = dom.get_by_ref(referent).expect("an instance is in the dom");
+        for (property, value) in &instance.properties {
+            if !matches!(value, Variant::Ref(_)) {
+                lines.insert(format!("{path}.{property}={:?}", without_rojo_links(value)));
+            }
+        }
+        for child in instance.children() {
+            let name = &dom.get_by_ref(*child).expect("a child is in the dom").name;
+            waiting.push((*child, format!("{path}/{name}")));
+        }
+    }
+    lines
 }
 
 /// Notes each property the two instances do not hold alike.

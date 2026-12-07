@@ -7,6 +7,7 @@ export type Offer = {
 
 export type Window = {
     client: string,
+    marker: string,
     launchKeyOnFirstLine: string,
     launchKey: string,
 }
@@ -37,7 +38,7 @@ end
 local server = {}
 
 function server.next(window: Window): Offer?
-    local url: string = `{ROOT}/next?launch={window.launchKeyOnFirstLine}&now={window.launchKey}&client={window.client}`
+    local url: string = `{ROOT}/next?launch={window.launchKeyOnFirstLine}&now={window.launchKey}&client={window.client}&marker={window.marker}`
     local answered: boolean, response: any = pcall(function(): any
         return httpService:RequestAsync({ Url = url, Method = "GET" })
     end)
