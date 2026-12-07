@@ -91,6 +91,54 @@ All **reported**, except the last, which is **read**.
 - When `$path` names a single file, only that file is watched, so a meta file beside it is never noticed.
 - After a case-only rename from Studio, `Files::as_spelled_on_disk` recognises the watcher's report of the old spelling only when tether's recorded paths are canonical. A `$path` that goes through a symlink is not, and there the old spelling reads as a new file.
 
+## Large places
+
+Measured on AnimeExpeditions: 300,892 instances, 17,045 files.
+
+### 9. Reconnecting runs the whole first sync again
+
+**Read.** When the socket closes, the plugin's `forget` (`plugin/Session.luau`) clears every binding and stops capture, and the CLI drops the client. Reconnecting is a new first sync: the plugin walks the place, serializes every synced root in one `SerializeInstancesAsync` call and uploads it, and the CLI compares all of it with the tree. Binding by shape skips the upload only for a place `--open` built. Edits made in Studio while disconnected are found by that comparison, so nothing is lost; the cost is time. A disconnect happens when Studio or the laptop sleeps, when the socket drops, and whenever `serve` is restarted.
+
+1. Measure the first sync on AnimeExpeditions before choosing. If it takes a few seconds, keep it as it is (recommended first step).
+2. Resume a dropped socket. The CLI keeps a closed client's ids and revision for a while, keyed by a session token sent in `welcome`. The plugin keeps its bindings and leaves capture armed while offline. On reconnect it sends `hello` with the token and its revision. When the journal still reaches back to that revision, the CLI sends the patches since then and the plugin sends what it captured, so nothing is walked or uploaded. Otherwise it falls back to a first sync. This covers sleep and dropped sockets. A restarted `serve` gives every instance new ids, so it still needs a first sync.
+3. Make the first sync cheaper instead: upload only roots whose shape differs from the tree, and bind the rest by shape as `--open` does. This also helps a restarted `serve`. It trusts the shape alone for every root whose structure matches, so property edits made while disconnected would be missed unless the plugin also sends a cheap fingerprint of each root.
+
+### 10. The sourcemap lists every instance, including the inside of model files
+
+**Read and measured.** `sourcemap::written` (`cli/src/sourcemap.rs`) writes every instance in the tree. On AnimeExpeditions that is 17 MB and 300,892 nodes. Rojo's `sourcemap`, which AnimeExpeditions runs today, lists only scripts and their ancestors unless given `--include-non-scripts`. The same filter on tether's tree gives 1.3 MB and 8,330 nodes. Leaving out only the inside of model files gives 2.9 MB and 18,920 nodes.
+
+The size matters twice. luau-lsp reloads the whole file each time it changes. And `serve --sourcemap` rebuilds the whole text on the loop thread after every addition, removal, move or rename, including one inside a model file, so a large map holds up the loop that applies edits.
+
+1. List scripts and their ancestors by default, with `--include-non-scripts` for the full tree, as Rojo does. Also mark the map stale only when a change touches a script or an ancestor of one (recommended: it is what luau-lsp users already have, and most Studio edits then cost nothing).
+2. List every instance outside model files. This keeps completion for folders and models a project stores as files, at about twice the size of option 1.
+3. Keep the full tree and build it off the loop thread. This keeps every instance for completion, but luau-lsp still reloads 17 MB.
+
+## Windows
+
+tether has never run on Windows. These come from reading the code against how Windows behaves.
+
+### 11. Numbered siblings can collide with NTFS short names
+
+**Read, not reproduced.** NTFS gives a file or folder whose name does not fit the old 8.3 format a short alias such as `FLOWER~2`. Short names are created by default on the system drive, where most clones live. Windows matches a path against both the long names and these aliases. tether numbers same-named siblings `Name~2`, `Name~3` (`names::among`, `cli/src/files/names.rs`), and a folder or a file with a three-letter ending named that way has the same shape as an alias.
+
+Example: a folder holds folders `FlowerAEL1` and `FlowerAEL2` (aliases `FLOWER~1` and `FLOWER~2`) and two folders named `Flower`. tether writes the second `Flower` as `Flower~2`. Windows resolves that path to `FlowerAEL2`, so `create_dir_all` succeeds without creating anything, and the second `Flower`'s files are written into `FlowerAEL2`. Folders are the exposed case: a `.luau` or `.rbxm` name never fits 8.3 because the ending is four letters, so it cannot equal an alias, and the new `.txt` form is exposed in the same way as folders. AnimeExpeditions has 34 numbered folders, 10 of them eight characters or shorter, like `Model~5`. Rojo+ moved off `~N` for this reason in `7.7.1-horse.2.15`.
+
+Any number marker without `~` is safe, because every generated alias contains one.
+
+1. Number with `.__2`, `.__3`, as Rojo+ does (recommended). A project moved from Rojo+ keeps its file names, and `Name.__2` cannot read as a script or model ending. `names::stem` would turn a real name ending in `.__` and digits into `_` and digits, as it does with `~` today.
+2. Number with `__2` and no dot. This is shorter, but `_` is also the stand-in for refused characters, so `Part_2` and `Part__2` would be hard to tell apart.
+3. Keep `~N` and on Windows ask `GetShortPathNameW` whether a candidate is an alias. That is Windows-only code, and it still breaks when another program later creates a file whose alias is taken.
+
+With options 1 and 2 the reader should keep reading `~N`, so existing files load in order; a stem stays until its instance is renamed, so old names change only as instances are touched.
+
+### 12. Other Windows risks
+
+**Read.**
+
+- **Lost watcher events.** `notify` watches with `ReadDirectoryChangesW` and a 16 KB buffer per folder. A branch switch or a large `unpack` can overflow it. Windows then reports no paths for that batch, or fails the read, and `notify` stops watching that folder with only a log line. `watch.rs` drops `notify`'s errors and never checks `need_rescan`, so tether keeps running with files it did not reread. The fix is to rescan the folder, or the project, when an event batch is lost.
+- **A failed write is not retried.** `Files::write` (`cli/src/files/write.rs`) writes with `fs::write` and only notes an error. On Windows, an editor, antivirus or the search indexer holding the file open makes a write or rename fail for a moment. The file then stays stale until that instance changes again. The fix is a short retry, then a note in the terminal.
+- **Path length.** Under `Source/DataModel`, AnimeExpeditions has 144 paths longer than 200 characters, and the longest is 223. With a usual clone folder such as `C:\Users\name\Documents\GitHub\AnimeExpeditions\` in front, the longest pass 260. Rust's standard library handles long paths itself, but git needs `core.longpaths` and some editors and tools still stop at 260. `syncbackRules.models` keeps a deep subtree in one file; the README should name the git setting.
+
 ## Not knowable until the plugin runs in Studio
 
 - The format of Studio's `.lock` file. `studio::holds_open` assumes the first number in it is a process id.
