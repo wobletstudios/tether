@@ -247,14 +247,6 @@ function apply.patch(header: any, payload: buffer?): Outcome
         scheduler.breathe()
     end
 
-    for index, root in roots do
-        -- Studio refuses to destroy a Terrain, even one outside the place.
-        if root.Parent == nil and binding.id(root) == nil and not root:IsA("Terrain") then
-            root:Destroy()
-        end
-        roots[index] = nil
-    end
-
     return { failed = failed, sources = sources }
 end
 
