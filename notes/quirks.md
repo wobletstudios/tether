@@ -1,0 +1,92 @@
+# Quirks
+
+Engine behaviour that forced tether's design into a particular shape. Each entry says what Studio does, what tether does about it, and where. Read an entry before changing the code it names: the obvious simpler version is usually the one the quirk rules out.
+
+How each was established:
+
+- **Seen**: observed in Studio through the spikes harness (`spikes/`), on the test place or on AnimeExpeditions.
+- **Read**: taken from the code or the reflection database, not observed.
+
+## Watching Studio
+
+### One `ItemChanged` instead of a connection per instance
+
+**Seen.** `game.ItemChanged` fires for the same property changes as each instance's `Changed`, for every instance in the place, so capture (`plugin/Capture.luau`) holds one connection however big the place is.
+
+Per-instance connections were measured as the alternative (Rojo's `InstanceMap` connects `Changed`, `AttributeChanged` and `ChildAdded` on every instance). On 50,000 instances, `Changed` and `AttributeChanged` took 43 ms to connect, 13.7 MB of Lua heap and 75 MB of process memory; AnimeExpeditions has about 300,000. A handler on `ItemChanged` costs about 0.22 µs per event. Moving the camera raises about 7 events a frame and an idle window about 20 every 2 s, which capture drops.
+
+### What `ItemChanged` does not report
+
+**Seen.**
+
+1. **An instance outside the place.** `ItemChanged` fires only for instances in the `DataModel`. An instance leaving (`Parent = nil`, `Destroy`) raises no `Parent` event, so leaving is taken from `DescendantRemoving`.
+2. **Moves inside the place.** A move raises no `DescendantAdded` or `DescendantRemoving` on `game`, because the instance never leaves it. Only `ItemChanged`'s `Parent` reports it, so `Capture.reparented` treats a bound instance's new parent as a leave plus an arrival, and an unbound one, with its unbound descendants, as fresh.
+3. **Attributes and tags.** Neither `Changed` nor `ItemChanged` reports them. An attribute or tag changed on an instance that nothing else touches is not captured. Open: per-instance `AttributeChanged` is the chosen direction for attributes; for tags, `CollectionService.TagAdded` plus each tag's `GetInstanceAddedSignal` and `GetInstanceRemovedSignal`.
+4. **`Model.Scale`.** `ScaleTo` changes the parts' `Size` and `CFrame` but raises nothing for the model, and `GetPropertyChangedSignal("Scale")` errors with "not a scriptable property". There is no signal to listen to. Open: on flush, compare `GetScale()` of the models above changed parts with the last value.
+5. **Terrain voxels.** Not reported by any signal.
+
+### Tags: the first instance with a new tag name
+
+**Seen.** `CollectionService.TagAdded` fires when a tag name first appears in the place, and the instance that introduced it raises no `GetInstanceAddedSignal(tag)` event, since that signal had no listener yet. A tag watcher has to call `GetTagged(tag)` when it connects a new tag's signals. The per-tag signals also fire when a tagged instance leaves or re-enters the place, which capture's move handling already absorbs.
+
+## Reading and writing places
+
+### References survive only within one serialization call
+
+**Seen.** `SerializationService:SerializeInstancesAsync` keeps a reference only when its target is serialized in the same call. `Upload.fetch` therefore serializes every span it was asked for in one call. For each reference whose target was not sent, it reports the target's place in the walk (`Outward`), and the CLI points the reference at the tree instance matched there (`Client::fetched`).
+
+### Only references Studio saves are synced
+
+**Read.** `AssemblyRootPart`, `Humanoid.RootPart` and `Workspace.Terrain` are reference properties the engine derives, and Studio does not save them. Syncing them made churn on every physics step. `reflection::reference_properties` keeps only canonical properties that serialize.
+
+### A service's folder keeps the class its name gives it
+
+**Read.** A project node like `"Lighting": { "$path": "lighting" }` gets its class from its name and its parent's class. Reading that folder again after a change looked it up without the parent, so it became a `Folder`. `rooted_under` (`cli/src/files/read.rs`) carries each parent's class down the search.
+
+### Properties Studio fills that tether never compares
+
+**Read.** `reflection::is_compared` skips properties Studio writes for its own bookkeeping (`ScriptGuid`, `SerializedOverrides`, `UniqueId`, `HistoryId`, `ExplorerIconContent`), and `is_filled_by_the_engine` skips `Model.WorldPivotData` when either side leaves it out, because Studio fills it at load. The reflection database does not tell bookkeeping from content (`SmoothGrid` and `PhysicsData` are tagged like `ScriptGuid`), so the list is kept by hand.
+
+## Joining
+
+### Matching a built place by shape
+
+A window joining a place tether built holds the same instances in the same order, so the plugin sends only shapes: each instance's number of children, in pre-order. `shape::matched` binds by position. Where an instance's children number differently, the instance stays matched and only what lies below it is fetched. Names cannot be used to match, because siblings may share a name.
+
+This holds only for a place tether built. When the journal has entries since the build, or the window is not the one `--open` launched, the tree no longer has the built shape and everything is fetched (`shape::unmatched`). When the files change while Studio is sending, the positions no longer refer to the current tree, so the join starts again (`Client::fetched`).
+
+### The launch key is removed once read
+
+**Seen.** `serve --open` passes the launch key in a `TetherLaunch` attribute on `ServerStorage`, the only channel into a place Studio opens. Left in place, the next files-win join replaced `ServerStorage`'s attributes with the files', removing it, and that removal was the join's only visible change. `Session.start` removes the attribute right after reading it.
+
+### Studio changes the place while loading it
+
+**Seen.** On AnimeExpeditions, opening the built place:
+
+- adds `RBX_OriginalTechnologyOnFileLoad` and `RBX_LightingTechnologyUnifiedMigration` to `Lighting` and turns `LightingStyle` from `Realistic` to `Soft`;
+- makes a `Weld` in `Rukia_Bankai.Torso` and drops it about 3 s later;
+- recolours the `IchigoDripSkin` arms and moves `Rukia_Bankai.HumanoidRootPart` a few seconds after a join that set them back to the files' values.
+
+A files-win join puts the files' values back. The first two land in the join's undo step; the last are captured as edits and written to the files. Open: whether tether should keep what the engine imposes at load.
+
+## Undo
+
+### The join is one step, and undoing it disconnects
+
+**Seen.** Cmd+Z on "Sync with tether" undoes everything the join changed and leaves, so the undone changes never reach the files (`plugin/History.luau`). The pieces each answer a quirk of `ChangeHistoryService`:
+
+1. **A recording cannot nest.** `TryBeginRecording` returns nil while another is open. The join opens its recording at `bind` and commits it at `joined`, and `History.recorded` applies patches inside it without recording them separately.
+2. **Unrecorded changes fold into the next recording.** What Studio and other plugins change while a place loads would otherwise become part of the join's step. `History.beginJoin` first commits an empty recording, which takes them as a step of its own ("Before syncing with tether"). An empty recording with nothing pending makes no step.
+3. **`Destroy` cannot be undone.** Every removal tether makes (`bind`'s destroy, a patch's removals, `replace`) sets `Parent = nil` instead.
+4. **Script sources are not in the undo history.** Neither a `Source` write nor `UpdateSourceAsync` makes an undo step. `Apply.patch` reports each source it overwrote with its value before; undoing the join writes back each one whose source is still what the join wrote.
+5. **`OnUndo` fires after the undone changes and before capture's next flush.** The session leaves there and clears `reconnectTo`, so the undone changes are dropped with the binding and the sweep does not join again.
+
+Undoing a files-win join does not touch the files; a studio-wins join changed the files, and undoing it in Studio does not change them back.
+
+### Writes that change nothing are skipped
+
+**Seen.** `Apply`'s `set` reads the property first and writes only when the value differs. A write of an equal value still enters the open recording and raises `ItemChanged`. Skipping it keeps the join's undo step to what actually changed and spares capture an echo.
+
+### Undoing a live patch undoes it in the files
+
+**Seen.** Each live patch from the files is one "tether" step. Undoing a removal puts the instance back, capture sends it as an addition, and the file is written again, byte for byte the same on both the test place and AnimeExpeditions. That is intended: an undo in Studio is an edit in Studio.
