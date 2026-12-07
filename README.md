@@ -30,7 +30,7 @@ Without `--open`, open any place in Studio and press Connect in the Tether windo
 | `tether build --output game.rbxl` | Writes the place (or `.rbxm` for a project whose root is not a `DataModel`). |
 | `tether unpack --input game.rbxl` | Writes a place into the project's files, as a first sync that Studio wins would. |
 | `tether sourcemap [--output FILE] [--watch]` | Writes a Rojo-format sourcemap for `luau-lsp`. |
-| `tether plugin install` / `uninstall` | Adds or removes the Studio plugin. |
+| `tether plugin install` / `uninstall` | Adds or removes the Studio plugin. `install --output FILE` writes it to FILE instead, for a setup script that places plugins itself. |
 
 | Option | Applies to | Meaning |
 | --- | --- | --- |

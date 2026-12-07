@@ -15,7 +15,7 @@ Usage:
   tether build     [--project FILE] --output FILE [--strict]
   tether unpack    [--project FILE] --input FILE [--yes]
   tether sourcemap [--project FILE] [--output FILE] [--watch]
-  tether plugin    install | uninstall
+  tether plugin    install [--output FILE] | uninstall
   tether help
 
 Options:
@@ -34,7 +34,9 @@ Options:
                     input closes, as when the program that started it exits.
                     Needs --yes.
   --input FILE      The place `unpack` writes into the project's files.
-  --output FILE     Where to write. `sourcemap` prints when it is left out.
+  --output FILE     Where to write. `sourcemap` prints when it is left out;
+                    `plugin install` writes there instead of Studio's plugins
+                    folder.
   --watch           `sourcemap` keeps --output up to date until stopped.
   --strict          `build` fails when a model file was not fully read.
 ";
@@ -75,8 +77,13 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
         "plugin" => {
             return match rest {
                 [action] if action == "install" => Ok(Command::Plugin(Plugin::Install)),
+                [action, option, file] if action == "install" && option == "--output" => {
+                    Ok(Command::Plugin(Plugin::WriteTo(file.into())))
+                }
                 [action] if action == "uninstall" => Ok(Command::Plugin(Plugin::Uninstall)),
-                _ => Err("`tether plugin` takes `install` or `uninstall`".to_string()),
+                _ => Err(
+                    "`tether plugin` takes `install [--output FILE]` or `uninstall`".to_string(),
+                ),
             };
         }
         "serve" => &[
@@ -295,9 +302,13 @@ mod tests {
             parsed(&["plugin", "uninstall"]),
             Ok(Command::Plugin(Plugin::Uninstall))
         ));
+        assert!(matches!(
+            parsed(&["plugin", "install", "--output", "Build/Tether.rbxm"]),
+            Ok(Command::Plugin(Plugin::WriteTo(file))) if file == std::path::Path::new("Build/Tether.rbxm")
+        ));
         assert_eq!(
             parsed(&["plugin"]).err().unwrap(),
-            "`tether plugin` takes `install` or `uninstall`"
+            "`tether plugin` takes `install [--output FILE]` or `uninstall`"
         );
     }
 

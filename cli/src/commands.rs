@@ -26,6 +26,7 @@ pub struct Sourcemap {
 
 pub enum Plugin {
     Install,
+    WriteTo(PathBuf),
     Uninstall,
 }
 
@@ -68,16 +69,19 @@ pub fn sourcemap(arguments: &Sourcemap) -> Result<(), String> {
 }
 
 pub fn plugin(action: &Plugin) -> Result<(), String> {
-    let folder = studio::plugins_folder()?;
     match action {
+        Plugin::WriteTo(file) => {
+            plugin::written(file)?;
+            println!("Wrote the Studio plugin to {}.", file.display());
+        }
         Plugin::Install => {
-            let installed = plugin::install(&folder)?;
+            let installed = plugin::install(&studio::plugins_folder()?)?;
             println!(
                 "Installed the Studio plugin at {}. Restart Studio to load it.",
                 installed.display()
             );
         }
-        Plugin::Uninstall => match plugin::uninstall(&folder)? {
+        Plugin::Uninstall => match plugin::uninstall(&studio::plugins_folder()?)? {
             Some(removed) => println!("Removed {}.", removed.display()),
             None => println!("The Studio plugin was not installed."),
         },

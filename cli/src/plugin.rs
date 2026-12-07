@@ -10,11 +10,17 @@ pub const FILE_NAME: &str = "Tether.rbxm";
 const PACKED_PLUGIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/Tether.rbxm"));
 
 pub fn install(plugins_folder: &Path) -> Result<PathBuf, String> {
-    fs::create_dir_all(plugins_folder)
-        .map_err(|error| format!("{}: {error}", plugins_folder.display()))?;
     let file = plugins_folder.join(FILE_NAME);
-    fs::write(&file, PACKED_PLUGIN).map_err(|error| format!("{}: {error}", file.display()))?;
+    written(&file)?;
     Ok(file)
+}
+
+/// Writes the packed plugin to a file, making the folders it needs.
+pub fn written(file: &Path) -> Result<(), String> {
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+    }
+    fs::write(file, PACKED_PLUGIN).map_err(|error| format!("{}: {error}", file.display()))
 }
 
 pub fn uninstall(plugins_folder: &Path) -> Result<Option<PathBuf>, String> {

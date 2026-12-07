@@ -1940,15 +1940,16 @@ A batch closes after 30 ms without a new path, or once 250 ms have passed since 
 
 ### `tether plugin`
 
-Puts the Studio plugin where Studio loads plugins from, or takes it away. The plugin is not downloaded or found on disk: the `plugin/` folder is packed into a `.rbxm` when the CLI is compiled and embedded in the binary, so `install` always writes the plugin that matches the CLI. `install` leaves `Tether.rbxm` in the [plugins folder](#plugins-folder); `uninstall` removes it.
+Puts the Studio plugin where Studio loads plugins from, or takes it away. The plugin is not downloaded or found on disk: the `plugin/` folder is packed into a `.rbxm` when the CLI is compiled and embedded in the binary, so `install` always writes the plugin that matches the CLI. `install` leaves `Tether.rbxm` in the [plugins folder](#plugins-folder), or writes it to `--output FILE` for a tool that places plugins itself; `uninstall` removes it.
 
 #### `tether plugin`: in and out
 
-- Arguments: exactly one of `install` or `uninstall`.
-- Read: the environment variable `HOME` (macOS) or `LOCALAPPDATA` (Windows). Nothing else; the plugin's bytes are inside the binary.
-- Written: `install` creates the plugins folder if needed and writes `<plugins folder>/Tether.rbxm`, replacing any file there. `uninstall` deletes that file.
+- Arguments: exactly one of `install`, `install --output FILE` or `uninstall`.
+- Read: with `--output`, nothing. Otherwise the environment variable `HOME` (macOS) or `LOCALAPPDATA` (Windows). Nothing else; the plugin's bytes are inside the binary.
+- Written: `install` creates the plugins folder if needed and writes `<plugins folder>/Tether.rbxm`, replacing any file there. `install --output FILE` creates FILE's folders and writes FILE. `uninstall` deletes `<plugins folder>/Tether.rbxm`.
 - Ends:
   - `install`: `Installed the Studio plugin at <file>. Restart Studio to load it.` on stdout, exit code 0.
+  - `install --output FILE`: `Wrote the Studio plugin to <FILE>.` on stdout, exit code 0.
   - `uninstall`: `Removed <file>.` or `The Studio plugin was not installed.` on stdout, exit code 0.
   - Failure: `error: <problem>` on stderr, exit code 1.
 
