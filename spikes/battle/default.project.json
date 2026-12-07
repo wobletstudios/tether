@@ -1,0 +1,13 @@
+{
+    "name": "battle",
+    "tree": {
+        "$className": "DataModel",
+        "ReplicatedStorage": { "$path": "src/ReplicatedStorage" },
+        "ServerScriptService": { "$path": "src/ServerScriptService" },
+        "ServerStorage": { "$path": "src/ServerStorage" },
+        "Workspace": { "$path": "src/Workspace" },
+        "MaterialService": { "$path": "src/MaterialService" },
+        "Lighting": { "$path": "src/Lighting" },
+        "StarterPlayer": { "$path": "src/StarterPlayer" }
+    }
+}
