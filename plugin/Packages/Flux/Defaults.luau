@@ -40,7 +40,7 @@ defaults.ImageLabel = tableUtils.merge(defaults.GuiObject, {
 
 defaults.TextLabel = tableUtils.merge(defaults.GuiObject, {
     Text = "TEXT",
-    TextScaled = true,
+    TextScaled = false,
     TextStrokeTransparency = 1,
     TextXAlignment = Enum.TextXAlignment.Center,
     TextYAlignment = Enum.TextYAlignment.Center,
@@ -54,7 +54,7 @@ defaults.GuiButton = tableUtils.merge(defaults.GuiObject, {
 
 defaults.TextButton = tableUtils.merge(defaults.GuiButton, {
     Text = "",
-    TextScaled = true,
+    TextScaled = false,
     TextStrokeTransparency = 1,
     TextXAlignment = Enum.TextXAlignment.Center,
     TextYAlignment = Enum.TextYAlignment.Top,

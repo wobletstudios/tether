@@ -21,7 +21,6 @@ local function wrappedText(scope: flux.Scope, props: Props): TextLabel
         Size = UDim2.fromScale(1, 0),
 
         Text = props.text,
-        TextScaled = false,
         TextSize = props.size,
         FontFace = props.font,
         TextColor3 = props.color,

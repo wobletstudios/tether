@@ -89,7 +89,6 @@ local function textButton(scope: flux.Scope, props: Props): TextButton
             Size = UDim2.fromScale(0, 1),
 
             Text = props.text,
-            TextScaled = false,
             TextSize = theme.mediumTextSize,
             FontFace = theme.mainFont,
             TextColor3 = if solid then theme.onBrand else colors.buttonText,

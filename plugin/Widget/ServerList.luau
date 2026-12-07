@@ -37,7 +37,6 @@ local function serverList(scope: flux.Scope, props: Props): Frame
             Size = UDim2.new(1, 0, 0, size + LINE_GAP * 2),
 
             Text = text,
-            TextScaled = false,
             TextSize = size,
             FontFace = font,
             TextColor3 = color,
@@ -124,7 +123,6 @@ local function serverList(scope: flux.Scope, props: Props): Frame
                     BackgroundTransparency = 0,
 
                     Text = COMMAND,
-                    TextScaled = false,
                     TextSize = theme.smallTextSize,
                     FontFace = theme.codeFont,
                     TextColor3 = colors.brightText,

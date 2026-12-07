@@ -22,7 +22,6 @@ local function label(scope: flux.Scope, props: Props): TextLabel
         Size = if truncated then UDim2.fromScale(0, 1) else UDim2.new(),
 
         Text = props.text,
-        TextScaled = false,
         TextSize = props.size,
         FontFace = props.font,
         TextColor3 = props.color,
