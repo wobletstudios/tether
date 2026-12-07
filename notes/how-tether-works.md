@@ -1122,6 +1122,8 @@ write(tree, revision):
             if p.id not in queue.touched and p.id not in queue.renamed
                and carry(was[p.id], p.source): continue                  # only its path changed
             put(tree, p, queue.edits_alone(p.id, p.id in same))
+                or (a file tether does not know is in the way):
+                   forget(p.id); claim(was[p.id]); record(p.id, was[p.id], revision)   # keeps its old files
 
     for id in queue.alone:                                     # set order: unspecified
         if id is an outermost anchor or inside one, or tree lacks id: continue
@@ -1130,6 +1132,7 @@ write(tree, revision):
         edits = queue.edits_alone(id, was == source)
         stale += was; claim(source); record(id, source, revision)
         put(tree, Placed { id, source }, edits)
+            or (a file tether does not know is in the way): forget(id); claim(was); record(id, was, revision)
 
     while target = newly_linked.pop():                         # targets that just got a link id
         o = owner(target); put(tree, Placed { o, sources[o] }, None)
@@ -1366,7 +1369,7 @@ model part of wanted(placed, edits):
 1. It deletes a file only when the path is in `seen`: a file it read or wrote during this run. Both `put` (for a `None`) and the stale sweep check this, and remove the path from `seen` as they go.
 2. It never deletes a path another placed source claims in the same write.
 3. It removes a folder only with `remove_dir`, which fails on a folder that is not empty, and only when no placed source claims that folder.
-4. It never overwrites an existing file absent from `seen`; it notes `<path> is not a file tether reads, so it was left as it is` and moves on (silently for a `.gitkeep`). A file excluded by `globIgnorePaths` is never read, so it is never in `seen` (the unit test `a_file_tether_does_not_read_is_never_overwritten`).
+4. It never overwrites an existing file absent from `seen`; it notes `<path> is not a file tether reads, so it was left as it is` and moves on (silently for a `.gitkeep`). `put` then answers false, and `write` gives the instance back the files it had, so they are not deleted as stale (the unit test `a_rename_onto_a_file_tether_does_not_read_keeps_the_old_file`). A file excluded by `globIgnorePaths` is never read, so it is never in `seen` (the unit test `a_file_tether_does_not_read_is_never_overwritten`).
 5. It does not rewrite a file whose new bytes hash to what `seen` holds for it.
 
 ### Patching a model in place

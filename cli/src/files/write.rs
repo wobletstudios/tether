@@ -316,7 +316,13 @@ impl Files<'_> {
                     continue;
                 }
                 let edits = queue.edits_alone(placed.id, is_in_the_same_file);
-                self.put(tree, placed, edits, &mut written);
+                if !self.put(tree, placed, edits, &mut written)
+                    && let Some(was) = was.get(&placed.id)
+                {
+                    self.forget(placed.id);
+                    claim(was, &mut wanted, &mut folders);
+                    self.record(placed.id, was.clone(), revision);
+                }
             }
         }
 
@@ -332,10 +338,16 @@ impl Files<'_> {
             };
             let was = self.forget(id);
             let edits = queue.edits_alone(id, was.as_ref() == Some(&source));
-            stale.extend(was);
+            stale.extend(was.clone());
             claim(&source, &mut wanted, &mut folders);
             self.record(id, source.clone(), revision);
-            self.put(tree, &Placed { id, source }, edits, &mut written);
+            if !self.put(tree, &Placed { id, source }, edits, &mut written)
+                && let Some(was) = was
+            {
+                self.forget(id);
+                claim(&was, &mut wanted, &mut folders);
+                self.record(id, was, revision);
+            }
         }
 
         while let Some(target) = self.newly_linked.pop() {
@@ -611,22 +623,25 @@ impl Files<'_> {
         true
     }
 
+    /// Writes an instance's files, and answers false when a file tether does not know stands in
+    /// the way, so that the instance can keep the files it had.
     fn put(
         &mut self,
         tree: &Tree,
         placed: &Placed,
         edits: Option<&[Edited]>,
         written: &mut Written,
-    ) {
+    ) -> bool {
         let wanted = match self.wanted(tree, placed, edits, &mut written.notes) {
             Ok(wanted) => wanted,
             Err(problem) => {
                 written
                     .notes
                     .push(format!("{}: {problem}", placed.source.path.display()));
-                return;
+                return true;
             }
         };
+        let mut is_unblocked = true;
         for (path, bytes) in wanted {
             let Some(bytes) = bytes else {
                 if self.seen.remove(&path).is_some() && fs::remove_file(&path).is_ok() {
@@ -646,6 +661,7 @@ impl Files<'_> {
                         "{} is not a file tether reads, so it was left as it is",
                         path.display()
                     ));
+                    is_unblocked = false;
                 }
                 continue;
             }
@@ -661,6 +677,7 @@ impl Files<'_> {
                 Err(error) => written.notes.push(format!("{}: {error}", path.display())),
             }
         }
+        is_unblocked
     }
 
     fn wanted(
@@ -1865,6 +1882,35 @@ mod tests {
         assert_eq!(
             fs::read_to_string(folder.path().join("src/Notes.luau")).unwrap(),
             "mine"
+        );
+    }
+
+    #[test]
+    fn a_rename_onto_a_file_tether_does_not_read_keeps_the_old_file() {
+        let folder = fixture();
+        fs::write(folder.path().join("src/Notes.luau"), "mine").unwrap();
+        let ignoring = PROJECT.replacen('{', "{ \"globIgnorePaths\": [\"**/Notes.luau\"],", 1);
+        let project = project(&folder, &ignoring);
+        let mut synced = started(&project);
+        let maths = named(&synced.core.tree, &format!("{SHARED}.Maths"));
+
+        let written = renamed(&mut synced, &format!("{SHARED}.Maths"), "Notes");
+        let set_later = from_studio(
+            &mut synced,
+            set(maths, "Source", Variant::String("return 3\n".into())),
+            Fragment::empty(),
+        );
+
+        assert_eq!(written.notes.len(), 1);
+        assert_eq!(written.deleted, Vec::<PathBuf>::new());
+        assert_eq!(
+            fs::read_to_string(folder.path().join("src/Notes.luau")).unwrap(),
+            "mine"
+        );
+        assert_eq!(set_later.notes, Vec::<String>::new());
+        assert_eq!(
+            fs::read_to_string(folder.path().join("src/Maths.luau")).unwrap(),
+            "return 3\n"
         );
     }
 

@@ -25,13 +25,6 @@ Fix: `Files::renamed` marks the instance touched. `Files::respelled` already doe
 1. A window's patch never carries the open mark, since Studio has no way to express it (recommended: it makes the mistake impossible).
 2. `Client` copies the tree's open marks onto the paired fragment nodes before comparing.
 
-### 5. A rename onto the name of a file tether does not know leaves the instance without a file
-
-**Read.** `Files::put` refuses to overwrite an existing file that is not in `seen`, and prints that it left the file alone. The stale sweep in `Files::write` then deletes the instance's old file anyway. The instance stays in the tree with no file. A file tether does not know is one excluded by `globIgnorePaths`, or created while `--mode studio` runs without a watcher.
-
-1. When a write is refused, keep the old source and its file, and put the rename back in Studio (recommended).
-2. Give the instance the next free numbered stem (`name~2`).
-
 ### 7. A case-only rename made by hand adds a second instance
 
 **Read, not reproduced.** On a filesystem that ignores case, renaming `Maths.luau` to `maths.luau` in Finder or an editor makes the watcher report both spellings. `Files::changed` (`cli/src/files.rs`) reads the new spelling as a new file, and never removes the old instance, because its path still opens. The tree ends with `Maths` and `maths` backed by one file.
