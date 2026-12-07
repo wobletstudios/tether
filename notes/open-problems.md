@@ -12,12 +12,6 @@ Nothing here was observed in Studio, because the plugin has not been run there y
 
 ## Files or data can be lost or changed
 
-### 1. A rename in Studio to a name with the same file name is not written
-
-**Reproduced.** Renaming `a/b` to `a?b` leaves `a_b.meta.json` saying `"name": "a/b"`, so the next read brings the old name back. Both names give the stem `a_b`, so the instance keeps its file, and `Files::write` skips an instance that keeps its file unless it is touched. `Files::renamed` (`cli/src/files/write.rs`) queues the instance for a layout but does not mark it touched.
-
-Fix: `Files::renamed` marks the instance touched. `Files::respelled` already does this for a rename that only changes case, and that marking would then be redundant.
-
 ### 2. A Studio-wins first sync forgets `ignoreUnknownInstances`
 
 **Read.** After the default first sync, instances Studio adds under an open node below a service start being saved, and the setting is dropped from a meta file the next time tether rewrites it. Studio's upload never fills `fragment.open`, so `Difference::toward_tree` (`cli/src/core/compare.rs`) sets `open = Some(false)` on every paired node.

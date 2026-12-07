@@ -1062,7 +1062,7 @@ owner(id):       id itself or the nearest ancestor that has a source
 anchor(id):      climb from id; stop at a pinned instance, at the root, or at an instance
                  whose parent's source is Directory or Project
 rewrite(id, ps): o = owner(id); queue.touched += o; queue.alone += o; queue.set[o] += Edited { id, p } for p in ps
-renamed(id):     if id has a source: queue.renamed += id; arrived(id)
+renamed(id):     if id has a source: queue.renamed += id; queue.touched += id; queue.set[id] += Edited { id, "Name" }; arrived(id)
                  else: rewrite(id, ["Name"])
 arrived(id):     match form of sources[parent(id)]:
                      Project   -> queue.whole += id
@@ -1110,8 +1110,7 @@ write(tree, revision):
     for anchor in outermost:
         placed = layout(tree, queue.renamed).standing(anchor)
                  or note "<path> has no folder to be saved in"; continue
-        for id in respelled(placed, stale):                    # see "A new name that is the old one respelled"
-            queue.touched += id; queue.set[id] += Edited { id, "Name" }
+        respelled(placed, stale)                               # see "A new name that is the old one respelled"
         before = [(id, sources[id]) for id in tree.subtree(anchor) if it has a source]
         same = { p.id for p in placed if sources[p.id] == p.source }
         was = before as a map from id to source
@@ -1163,26 +1162,23 @@ On a filesystem that ignores case, `Maths.luau` and `maths.luau` are one file. W
 
 ```text
 respelled(placed, stale):                                  # layout order: a folder before what it holds
-    renamed = []
     for p in placed with a recorded source r = sources[p.id]:
-        if respell(r.path, p.source.path): renamed += p.id
+        respell(r.path, p.source.path)
         if neither r nor p.source has a folder: respell(r.meta(), p.source.meta())
-    return renamed
 
 respell(old, new):
-    if old == new: return false
-    if fs::canonicalize(old) != fs::canonicalize(new), or either fails: return false   # is_one_entry
-    if fs::rename(old, new) fails: return false
+    if old == new: return
+    if fs::canonicalize(old) != fs::canonicalize(new), or either fails: return   # is_one_entry
+    if fs::rename(old, new) fails: return
     in seen, by_path, sources, lost and stale: replace the prefix `old` with `new` in every path at or under it
     written.respelled += new
-    return true
 ```
 
 </details>
 
 - `fs::canonicalize` gives a path as the folders on the way store it, so two spellings are one entry exactly when both resolve to the same result. On a filesystem that tells case apart the new spelling does not exist, the check fails, and the rename goes the ordinary way.
 - Renaming a folder carries everything in it, and the records of everything below follow by prefix. By the time the loop reaches those instances their recorded sources equal their placed ones, so they count as being in the same file and are not written.
-- The renamed instance itself is marked [touched](#touched) with a `Name` edit, so `put` still runs for it. That refreshes a name kept outside the file name: the `name` in a [meta file](#meta-file), or the name stored in a model file, which goes through the [in-place patch](#in-place-patch) when the model holds [unknown properties](#unknown-properties).
+- The renamed instance itself was marked [touched](#touched) with a `Name` edit by `Files::renamed`, so `put` still runs for it. That refreshes a name kept outside the file name: the `name` in a [meta file](#meta-file), or the name stored in a model file, which goes through the [in-place patch](#in-place-patch) when the model holds [unknown properties](#unknown-properties).
 
 ##### `put`
 
@@ -1289,7 +1285,7 @@ alone(id):                                     # an alone owner
 - A kept stem: an instance keeps its recorded stem when its recorded source is not `Form::Project`, lies directly in the folder being laid out, is not in `queue.renamed`, and is not pinned. So a file keeps its name until its instance is renamed or moves to another folder, even if its name would now give another stem.
 - A new stem is `names::stem(name)` (the stand-in rules, in [Reading the project](#names-and-stems): characters a filesystem refuses become `_`, names that would read as an ending or as `init` have their dots replaced, Windows reserved names and trailing dots get `_` appended), then numbered by `names::among(stem, taken)` (cli/src/files/names.rs): the stem itself if no taken stem equals it ignoring ASCII case, otherwise the first of `stem~2`, `stem~3`, … that is free. `names::stem` turns every `~` in a name into `_`, so a `~N` suffix only ever comes from numbering.
 - Kept stems are claimed first, so a new sibling never takes an existing file's name.
-- A renamed instance whose new name gives the same stem keeps the same source. It is not touched by a rename (`Files::renamed` only queues it as a whole anchor), so the whole re-layout skips it and its files are not rewritten: the new name reaches neither a meta file's `name` nor a model file's stored name.
+- A renamed instance whose new name gives the same stem keeps the same source. `Files::renamed` marks it [touched](#touched) with a `Name` edit, so its files are still written: the new name reaches a meta file's `name` and a model file's stored name.
 
 #### What each form writes
 

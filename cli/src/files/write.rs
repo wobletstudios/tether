@@ -276,13 +276,7 @@ impl Files<'_> {
                 ));
                 continue;
             };
-            for id in self.respelled(&placed, &mut stale, &mut written) {
-                queue.touched.insert(id);
-                queue.set.entry(id).or_default().push(Edited {
-                    id,
-                    property: NAME.into(),
-                });
-            }
+            self.respelled(&placed, &mut stale, &mut written);
             let before: Vec<(Id, Source)> = tree
                 .subtree(anchor)
                 .into_iter()
@@ -454,6 +448,11 @@ impl Files<'_> {
     fn renamed(&mut self, tree: &Tree, id: Id) {
         if self.sources.contains_key(&id) {
             self.queue.renamed.insert(id);
+            self.queue.touched.insert(id);
+            self.queue.set.entry(id).or_default().push(Edited {
+                id,
+                property: NAME.into(),
+            });
             self.arrived(tree, id);
         } else {
             self.rewrite(tree, id, &[NAME.into()]);
@@ -519,38 +518,23 @@ impl Files<'_> {
         }
     }
 
-    fn respelled(
-        &mut self,
-        placed: &[Placed],
-        stale: &mut [Source],
-        written: &mut Written,
-    ) -> Vec<Id> {
-        let mut renamed = Vec::new();
+    fn respelled(&mut self, placed: &[Placed], stale: &mut [Source], written: &mut Written) {
         for placed in placed {
             let Some(recorded) = self.sources.get(&placed.id).cloned() else {
                 continue;
             };
             let is_a_file = recorded.folder().is_none() && placed.source.folder().is_none();
             let beside = is_a_file.then(|| (recorded.meta(), placed.source.meta()));
-            if self.respell(&recorded.path, &placed.source.path, stale, written) {
-                renamed.push(placed.id);
-            }
+            self.respell(&recorded.path, &placed.source.path, stale, written);
             if let Some((old, new)) = beside {
                 self.respell(&old, &new, stale, written);
             }
         }
-        renamed
     }
 
-    fn respell(
-        &mut self,
-        old: &Path,
-        new: &Path,
-        stale: &mut [Source],
-        written: &mut Written,
-    ) -> bool {
+    fn respell(&mut self, old: &Path, new: &Path, stale: &mut [Source], written: &mut Written) {
         if old == new || !is_one_entry(old, new) || fs::rename(old, new).is_err() {
-            return false;
+            return;
         }
         let moved = |path: &Path| {
             let below = path.strip_prefix(old).ok()?;
@@ -579,7 +563,6 @@ impl Files<'_> {
             }
         }
         written.respelled.push(new.to_path_buf());
-        true
     }
 
     /// Moves the files of an instance whose only change is where its files go, so that a model
@@ -1277,6 +1260,22 @@ mod tests {
                 "src/Sums_.meta.json"
             ]
         );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+    }
+
+    #[test]
+    fn a_rename_to_a_name_with_the_same_file_name_reaches_the_meta_file() {
+        let folder = laid_out(&[
+            ("src/a_b.luau", b"return 1\n"),
+            ("src/a_b.meta.json", br#"{ "name": "a/b" }"#),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        renamed(&mut synced, &format!("{SHARED}.a/b"), "a?b");
+
+        let meta = fs::read_to_string(folder.path().join("src/a_b.meta.json")).unwrap();
+        assert!(meta.contains("a?b"), "{meta}");
         assert_the_files_read_back_as_the_tree(&synced, &project);
     }
 
