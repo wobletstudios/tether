@@ -177,6 +177,9 @@ impl Client {
                             &[],
                         );
                         self.state = State::Live;
+                        for missing in anchors.iter().filter(|anchor| !anchor.found) {
+                            self.warn_it_is_not_synced(missing.id, tree);
+                        }
                         for entry in entries {
                             self.forward(&entry.applied, entry.revision, tree);
                         }
@@ -320,22 +323,16 @@ impl Client {
                     .next()
                     .ok_or("the plugin listed more instances than it sent")?;
                 let walk = fragment.subtree(node);
-                if shape_of_fragment(&fragment, &walk) != listed.shape {
+                if let Some(difference) = serialized_differently(&fragment, &walk, &listed.shape) {
                     return Err(format!(
-                        "Studio serialized {} differently from how the plugin walked it",
-                        listed.name
+                        "Studio serialized {}.{difference}",
+                        tree.path(uploaded.id)
                     ));
                 }
                 roots.push(walk);
             }
             if !uploaded.found {
-                self.notice(
-                    "warn",
-                    format!(
-                        "{} is not in this place, so it is not synced",
-                        tree.path(uploaded.id)
-                    ),
-                );
+                self.warn_it_is_not_synced(uploaded.id, tree);
                 continue;
             }
             anchored.push(Anchored {
@@ -400,6 +397,17 @@ impl Client {
             fragment,
             receipt: Receipt::First(walked),
         }))
+    }
+
+    /// Tells the window that a fixed instance the project names has no instance in its place.
+    fn warn_it_is_not_synced(&self, anchor: Id, tree: &Tree) {
+        self.notice(
+            "warn",
+            format!(
+                "{} is not in this place, so it is not synced",
+                tree.path(anchor)
+            ),
+        );
     }
 
     fn patch(&self, sent: &Sent, revision: Revision, tree: &Tree) {
@@ -482,6 +490,64 @@ fn shape_of_fragment(fragment: &Fragment, walk: &[Ref]) -> Vec<u32> {
         .collect()
 }
 
+/// Names the first instance where Studio's serialized subtree and the plugin's walk of it disagree
+/// on the number of children, or gives none when the two have the same shape.
+fn serialized_differently(fragment: &Fragment, walk: &[Ref], walked: &[u32]) -> Option<String> {
+    const MOST_CHILDREN_NAMED: usize = 12;
+
+    let serialized = shape_of_fragment(fragment, walk);
+    if serialized == walked {
+        return None;
+    }
+    let named = |node: Ref| {
+        fragment
+            .dom
+            .get_by_ref(node)
+            .map(|instance| format!("{} ({})", instance.name, instance.class))
+            .unwrap_or_default()
+    };
+    let Some(at) = serialized
+        .iter()
+        .zip(walked)
+        .position(|(serialized, walked)| serialized != walked)
+    else {
+        return Some(format!(
+            "{} as {} instances where the plugin walked {}",
+            named(walk[0]),
+            serialized.len(),
+            walked.len()
+        ));
+    };
+    let mut names: Vec<&str> = fragment
+        .dom
+        .ancestors_of(walk[at])
+        .filter(|instance| instance.referent() != fragment.dom.root_ref())
+        .map(|instance| instance.name.as_str())
+        .collect();
+    names.reverse();
+    let instance = fragment.dom.get_by_ref(walk[at])?;
+    let children: Vec<String> = instance
+        .children()
+        .iter()
+        .take(MOST_CHILDREN_NAMED)
+        .map(|&child| named(child))
+        .collect();
+    let more = instance.children().len().saturating_sub(children.len());
+    Some(format!(
+        "{} ({}) with {} children where the plugin walked {}. It serialized: {}{}",
+        names.join("."),
+        instance.class,
+        serialized[at],
+        walked[at],
+        children.join(", "),
+        if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        }
+    ))
+}
+
 fn bound_by_shape(
     tree: &Tree,
     asked: &[Id],
@@ -490,8 +556,11 @@ fn bound_by_shape(
     let mut bound = Vec::new();
     for &anchor in asked {
         let uploaded = uploaded.iter().find(|uploaded| uploaded.id == anchor)?;
+        if !uploaded.found {
+            continue;
+        }
         let mut unclaimed = loose_children(tree, anchor);
-        if !uploaded.found || uploaded.roots.len() != unclaimed.len() {
+        if uploaded.roots.len() != unclaimed.len() {
             return None;
         }
         let mut roots = Vec::new();
@@ -860,7 +929,7 @@ mod tests {
     }
 
     impl Window {
-        fn says(&mut self, header: Value, payload: &[u8]) -> Vec<Heard> {
+        fn received(&mut self, header: Value, payload: &[u8]) -> Result<Option<Proposal>, String> {
             let setting = Setting {
                 project: "game",
                 mode: self.mode,
@@ -868,15 +937,16 @@ mod tests {
                 built: self.built.as_mut(),
                 another_is_live: self.another_is_live,
             };
-            let proposal = self
-                .client
-                .received(
-                    &wire::encoded(&header, payload),
-                    &self.core.tree,
-                    &self.core.journal,
-                    setting,
-                )
-                .unwrap();
+            self.client.received(
+                &wire::encoded(&header, payload),
+                &self.core.tree,
+                &self.core.journal,
+                setting,
+            )
+        }
+
+        fn says(&mut self, header: Value, payload: &[u8]) -> Vec<Heard> {
+            let proposal = self.received(header, payload).unwrap();
             if let Some(mut proposal) = proposal {
                 let accepted = self.core.accept(
                     self.client.origin(),
@@ -1145,6 +1215,70 @@ mod tests {
             json!([{ "id": brick, "values": { "Size": { "Vector3": [1.0, 2.0, 3.0] } } }])
         );
         assert!(window.built.as_ref().unwrap().claimed);
+    }
+
+    #[test]
+    fn a_built_place_is_bound_without_what_studio_does_not_have() {
+        let mut window = window(Authority::Studio);
+        window.built = Some(Built {
+            key: "key".to_string(),
+            revision: 0,
+            claimed: false,
+        });
+        window.hello();
+
+        let heard = window.says(
+            json!({ "type": "tree", "anchors": [
+                { "id": window.id("game"), "found": true, "roots": [] },
+                { "id": window.id("game.ReplicatedStorage"), "found": true, "roots": [
+                    { "name": "Shared", "class": "Folder", "shape": [2, 0, 0] }
+                ] },
+                { "id": window.id("game.Lighting"), "found": false, "roots": [] }
+            ] }),
+            &[],
+        );
+
+        assert_eq!(kinds(&heard), ["bind", "notice"]);
+        assert_eq!(heard[0].header["anchors"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            heard[1].header["text"],
+            "game.Lighting is not in this place, so it is not synced"
+        );
+    }
+
+    #[test]
+    fn an_upload_studio_serialized_differently_names_the_instance_that_differs() {
+        let mut window = window(Authority::Studio);
+        window.hello();
+        let dom = WeakDom::new(
+            InstanceBuilder::new("Folder").with_child(
+                InstanceBuilder::new("Folder")
+                    .with_name("Shared")
+                    .with_child(
+                        InstanceBuilder::new("Model")
+                            .with_name("Car")
+                            .with_child(InstanceBuilder::new("Part").with_name("Wheel"))
+                            .with_child(InstanceBuilder::new("Humanoid").with_name("Driver")),
+                    ),
+            ),
+        );
+        let payload = binary::write(&dom, dom.root().children(), Packing::Plain).unwrap();
+        let storage = window.id("game.ReplicatedStorage");
+
+        let problem = window
+            .received(
+                json!({ "type": "tree", "anchors": [{ "id": storage, "found": true, "roots": [
+                    { "name": "Shared", "class": "Folder", "shape": [1, 1, 0] }
+                ] }] }),
+                &payload,
+            )
+            .err()
+            .unwrap();
+
+        assert_eq!(
+            problem,
+            "Studio serialized game.ReplicatedStorage.Shared.Car (Model) with 2 children where the plugin walked 1. It serialized: Wheel (Part), Driver (Humanoid)"
+        );
     }
 
     #[test]
