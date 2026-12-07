@@ -1,3 +1,5 @@
+//! Watches the project's files and reports what changed in batches.
+
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -11,18 +13,18 @@ pub struct Watch {
     _watcher: RecommendedWatcher,
 }
 
+/// Watches the roots and reports the paths that changed in batches, each sent once changes
+/// have been quiet for a moment. When the system says events were lost, every watched folder
+/// is reported, so that it is read again whole.
 pub fn start(
     roots: &[PathBuf],
     mut report: impl FnMut(Vec<PathBuf>) + Send + 'static,
 ) -> Result<Watch, String> {
     let (seen, events) = mpsc::channel::<PathBuf>();
+    let folders: Vec<PathBuf> = roots.iter().filter(|root| root.is_dir()).cloned().collect();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = event
-            && !event.kind.is_access()
-        {
-            for path in event.paths {
-                let _ = seen.send(path);
-            }
+        for path in changed(event, &folders) {
+            let _ = seen.send(path);
         }
     })
     .map_err(|error| error.to_string())?;
@@ -54,6 +56,17 @@ pub fn start(
         }
     });
     Ok(Watch { _watcher: watcher })
+}
+
+/// Gives the paths one event from the system names, or every watched folder when the event
+/// says events were lost or the watch failed.
+fn changed(event: notify::Result<notify::Event>, folders: &[PathBuf]) -> Vec<PathBuf> {
+    match event {
+        Ok(event) if event.need_rescan() => folders.to_vec(),
+        Ok(event) if event.kind.is_access() => Vec::new(),
+        Ok(event) => event.paths,
+        Err(_) => folders.to_vec(),
+    }
 }
 
 pub fn covering(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
@@ -103,6 +116,31 @@ mod tests {
         }
         assert!(seen.contains(&root.join("a.luau")), "{seen:?}");
         assert!(seen.contains(&root.join("b.luau")), "{seen:?}");
+    }
+
+    #[test]
+    fn lost_events_report_every_watched_folder() {
+        let folders = [PathBuf::from("/p/src"), PathBuf::from("/p/assets")];
+        let lost =
+            notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan);
+
+        assert_eq!(changed(Ok(lost), &folders), folders);
+        assert_eq!(
+            changed(Err(notify::Error::generic("watch failed")), &folders),
+            folders
+        );
+    }
+
+    #[test]
+    fn an_event_reports_its_own_paths() {
+        let folders = [PathBuf::from("/p/src")];
+        let edited = notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
+            .add_path(PathBuf::from("/p/src/a.luau"));
+
+        assert_eq!(
+            changed(Ok(edited), &folders),
+            [PathBuf::from("/p/src/a.luau")]
+        );
     }
 
     #[test]

@@ -623,6 +623,48 @@ pub mod tests {
     }
 
     #[test]
+    fn rereading_every_watched_folder_takes_only_what_changed() {
+        let folder = laid_out(&[
+            ("src/Maths.luau", b"return 1"),
+            ("src/Lib/init.luau", b"return {}"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let folders: Vec<PathBuf> = synced
+            .files
+            .watched()
+            .into_iter()
+            .filter(|root| root.is_dir())
+            .collect();
+
+        let untouched =
+            synced
+                .files
+                .changed(&folders, &synced.core.tree, synced.core.journal.revision());
+        assert!(untouched.notes.is_empty(), "{:?}", untouched.notes);
+        let applied: Vec<Applied> = untouched
+            .changes
+            .into_iter()
+            .map(|change| synced.accept(change))
+            .filter(|applied| !applied.is_empty())
+            .collect();
+        assert!(applied.is_empty());
+
+        write(&folder, "src/Maths.luau", b"return 2");
+        let changes =
+            synced
+                .files
+                .changed(&folders, &synced.core.tree, synced.core.journal.revision());
+        for change in changes.changes {
+            synced.accept(change);
+        }
+        assert_eq!(
+            synced.property(&format!("{SHARED}.Maths"), "Source"),
+            Some(Variant::String("return 2".to_string()))
+        );
+    }
+
+    #[test]
     fn after_the_first_read_each_instance_knows_its_files() {
         let folder = laid_out(&[
             ("src/Maths.luau", b"return 1"),
