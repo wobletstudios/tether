@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 base64 = "0.22"
+ctrlc = { version = "3", features = ["termination"] }
 globset = "0.4"
 lz4_flex = "0.13"
 notify = "8"

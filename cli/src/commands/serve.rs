@@ -8,8 +8,10 @@ use crate::server::client::{Built, Client, Mode, Receipt, Setting};
 use crate::server::endpoint::{self, Event, Identity};
 use crate::{place, plugin, sourcemap, studio};
 use std::collections::HashMap;
+use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const IDLE: Duration = Duration::from_secs(3600);
@@ -23,6 +25,7 @@ pub struct Serve {
     pub open: bool,
     pub sourcemap: Option<PathBuf>,
     pub yes: bool,
+    pub until_stdin_closes: bool,
 }
 
 pub struct Watched {
@@ -33,6 +36,7 @@ pub struct Watched {
 enum Happened {
     Files(Vec<PathBuf>),
     Studio(Event),
+    Stop,
 }
 
 struct Session<'a> {
@@ -64,6 +68,18 @@ pub fn serve(arguments: &Serve) -> Result<(), String> {
     warn_of_what_was_lost(&project, &files);
 
     let (report, inbox) = mpsc::channel();
+    let stop = report.clone();
+    ctrlc::set_handler(move || {
+        let _ = stop.send(Happened::Stop);
+    })
+    .map_err(|error| format!("cannot catch Ctrl+C: {error}"))?;
+    if arguments.until_stdin_closes {
+        let stop = report.clone();
+        thread::spawn(move || {
+            let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+            let _ = stop.send(Happened::Stop);
+        });
+    }
     let _watch = match arguments.mode {
         Mode::Studio => None,
         Mode::TwoWay | Mode::Files => {
@@ -114,6 +130,12 @@ pub fn serve(arguments: &Serve) -> Result<(), String> {
         match inbox.recv_timeout(wait) {
             Ok(Happened::Files(paths)) => session.files_changed(&paths),
             Ok(Happened::Studio(event)) => session.studio(event),
+            Ok(Happened::Stop) => {
+                session.write_what_is_waiting();
+                session.keep_the_sourcemap();
+                println!("Stopped.");
+                return Ok(());
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 return Err("tether stopped listening".to_string());
@@ -342,12 +364,20 @@ impl Session<'_> {
         }
     }
 
+    /// Writes the files whose wait is over.
     fn write_what_is_due(&mut self) {
         if self
             .files
             .next_write()
-            .is_none_or(|due| due > Instant::now())
+            .is_some_and(|due| due <= Instant::now())
         {
+            self.write_what_is_waiting();
+        }
+    }
+
+    /// Writes every file waiting to be written, due or not.
+    fn write_what_is_waiting(&mut self) {
+        if self.files.next_write().is_none() {
             return;
         }
         let written = self
@@ -572,6 +602,54 @@ mod tests {
             brick.properties.get(&"Anchored".into()),
             Some(&Variant::Bool(true))
         );
+    }
+
+    #[test]
+    fn stopping_writes_what_studio_changed_before_its_wait_is_over() {
+        let folder = laid_out(&[("src/Maths.luau", b"return 9\n")]);
+        let project = project(&folder, PROJECT);
+        let mut session = session(&project, Authority::Studio);
+        let sent = opened(&mut session);
+        says(
+            &mut session,
+            json!({ "type": "hello", "protocol": wire::PROTOCOL }),
+            &[],
+        );
+        uploads(&mut session, shared_in_studio());
+        session
+            .files
+            .write(&session.core.tree, session.core.journal.revision());
+        heard(&sent);
+        let brick = named(&session.core.tree, &format!("{SHARED}.Brick"));
+        let file = folder.path().join("src/Brick.rbxm");
+        let anchored = || {
+            let written = binary::read(&fs::read(&file).unwrap()).unwrap().dom;
+            let brick = written.get_by_ref(written.root().children()[0]).unwrap();
+            brick.properties.get(&"Anchored".into()).cloned()
+        };
+        let before = anchored();
+
+        let copy = WeakDom::new(
+            InstanceBuilder::new("Part")
+                .with_name("Brick")
+                .with_property("Anchored", true),
+        );
+        let base = session.core.journal.revision();
+        says(
+            &mut session,
+            json!({
+                "type": "change", "base": base, "seq": 1,
+                "copies": [{ "id": brick, "refs": [] }]
+            }),
+            &binary::write(&copy, &[copy.root_ref()], Packing::Plain).unwrap(),
+        );
+        session.write_what_is_due();
+        let while_waiting = anchored();
+        session.write_what_is_waiting();
+
+        assert_eq!(while_waiting, before);
+        assert_eq!(anchored(), Some(Variant::Bool(true)));
+        assert!(session.files.next_write().is_none());
     }
 
     #[test]

@@ -32,12 +32,6 @@ Fix: `Files::renamed` marks the instance touched. `Files::respelled` already doe
 1. Send the other attributes in the binary payload, on the carrier instance, the way non-JSON properties already travel (recommended; needs designing).
 2. The plugin clears only attributes the CLI lists as removed. Nothing is deleted, but those types still do not sync.
 
-### 4. Ctrl+C drops writes that are still waiting
-
-**Read.** Studio edits from the last second, five at most, never reach their files when `serve` is stopped. They remain in Studio. `serve` has no signal handling, and `Files::write` runs only from the loop's timer.
-
-Fix: catch the signal and write what is queued before exiting. The standard library cannot catch signals, so this needs a dependency such as `ctrlc`.
-
 ### 5. A rename onto the name of a file tether does not know leaves the instance without a file
 
 **Read.** `Files::put` refuses to overwrite an existing file that is not in `seen`, and prints that it left the file alone. The stale sweep in `Files::write` then deletes the instance's old file anyway. The instance stays in the tree with no file. A file tether does not know is one excluded by `globIgnorePaths`, or created while `--mode studio` runs without a watcher.

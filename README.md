@@ -40,6 +40,7 @@ Without `--open`, open any place in Studio and press Connect in the Tether windo
 | `--open` | `serve` | Builds the place into tether's cache folder and opens it in Studio. Skipped when Studio already has that place open. |
 | `--sourcemap FILE` | `serve` | Keeps a sourcemap at `FILE` up to date while serving. |
 | `--yes` | `serve`, `unpack` | Does not ask before a first sync deletes files or overwrites model files. |
+| `--until-stdin-closes` | `serve` | Stops, after writing what is waiting, when standard input closes, as when the program that started it exits. |
 | `--input FILE` | `unpack` | The place to write into the files. |
 | `--strict` | `build` | Fails when a model file was not fully read. |
 
@@ -78,7 +79,7 @@ A place opened by `--open` was built from the files moments earlier, so it uploa
 - Several Studio windows can connect to one `serve`. In two-way mode, a window that connects while another is live takes the tree as it stands, as if files had won, whatever `--auth` says.
 - Each project gets its own port in 34900–34915, so up to 16 projects serve at once.
 - Changing the project file while serving asks for a restart.
-- Stopping `serve` with Ctrl+C does not write what is still waiting. Studio edits from the last second, five at most, may not have reached their files; they are still in Studio, and the next first sync brings them over.
+- Stopping `serve` with Ctrl+C writes what is still waiting before it exits. A program that starts `serve` can stop it the same way by closing its input, with `--until-stdin-closes`.
 
 ### What tether will not do to your files
 

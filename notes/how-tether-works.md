@@ -2074,10 +2074,10 @@ The rules differ from the CLI's file reader ([Reading the project](#what-each-fi
 
 | | |
 | --- | --- |
-| Arguments | `--project FILE`, `--mode MODE`, `--auth SIDE`, `--open`, `--sourcemap FILE`, `--yes` (see step 2) |
+| Arguments | `--project FILE`, `--mode MODE`, `--auth SIDE`, `--open`, `--sourcemap FILE`, `--yes`, `--until-stdin-closes` (see step 2) |
 | Reads | The project file and every file it names, once at start-up. File-system events under the watched roots. HTTP requests and WebSocket messages on `127.0.0.1`, one port in 34900–34915. Standard input, only to ask the first-sync question. |
 | Writes | Project files (queued writes and deletions), the sourcemap file, the cached place, messages to each window, lines on stdout and stderr. |
-| Ends | Never on its own. Ctrl+C ends the process. A failure during start-up prints `error: <problem>` on stderr and exits with `ExitCode::FAILURE`. |
+| Ends | Never on its own. Ctrl+C or a termination signal, or standard input closing under `--until-stdin-closes`, writes every queued file, prints `Stopped.` and exits with success. A failure during start-up prints `error: <problem>` on stderr and exits with `ExitCode::FAILURE`. |
 
 Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confirmation-in-the-terminal); loading warnings are in [Reading the project](#reading-the-project)):
 
@@ -2138,6 +2138,9 @@ Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confi
        warn_of_what_was_lost(project, files)                  # Reading the project
 
        (report, inbox) = channel of Happened
+       on Ctrl+C or a termination signal: report.send(Happened::Stop)    # the ctrlc crate
+       if arguments.until_stdin_closes:
+           thread: read standard input to its end; report.send(Happened::Stop)
        _watch = if mode == Studio: none
                 else watch::start(files.watched(), paths -> report.send(Happened::Files(paths)))
        built  = if arguments.open: opened(project, core)      # step 4; may be none
@@ -2195,6 +2198,8 @@ Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confi
        match inbox.recv_timeout(wait):
            Happened::Files(paths)  -> session.files_changed(paths)
            Happened::Studio(event) -> session.studio(event)
+           Happened::Stop          -> session.write_what_is_waiting()     # due or not
+                                      session.keep_the_sourcemap(); print "Stopped."; return
            timeout                 -> nothing
            disconnected            -> fail "tether stopped listening"
        session.write_what_is_due()

@@ -11,7 +11,7 @@ tether keeps a Roblox project's files and a Studio place in step.
 
 Usage:
   tether serve     [--project FILE] [--mode MODE] [--auth SIDE] [--open]
-                   [--sourcemap FILE] [--yes]
+                   [--sourcemap FILE] [--yes] [--until-stdin-closes]
   tether build     [--project FILE] --output FILE [--strict]
   tether unpack    [--project FILE] --input FILE [--yes]
   tether sourcemap [--project FILE] [--output FILE] [--watch]
@@ -29,6 +29,9 @@ Options:
   --sourcemap FILE  `serve` keeps a sourcemap at FILE up to date.
   --yes             `serve` and `unpack` do not ask before deleting files or
                     overwriting model files.
+  --until-stdin-closes
+                    `serve` stops, after writing what is waiting, once its
+                    input closes, as when the program that started it exits.
   --input FILE      The place `unpack` writes into the project's files.
   --output FILE     Where to write. `sourcemap` prints when it is left out.
   --watch           `sourcemap` keeps --output up to date until stopped.
@@ -58,6 +61,7 @@ struct Given {
     open: bool,
     yes: bool,
     watch: bool,
+    until_stdin_closes: bool,
 }
 
 pub fn parse(arguments: &[String]) -> Result<Command, String> {
@@ -81,6 +85,7 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             "--open",
             "--sourcemap",
             "--yes",
+            "--until-stdin-closes",
         ],
         "build" => &["--project", "--output", "--strict"],
         "unpack" => &["--project", "--input", "--yes"],
@@ -110,6 +115,7 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             "--open" => given.open = true,
             "--yes" => given.yes = true,
             "--watch" => given.watch = true,
+            "--until-stdin-closes" => given.until_stdin_closes = true,
             _ => {}
         }
     }
@@ -140,6 +146,7 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             open: given.open,
             sourcemap: given.sourcemap,
             yes: given.yes,
+            until_stdin_closes: given.until_stdin_closes,
         }),
         "build" => Command::Build(Build {
             project,
@@ -233,6 +240,7 @@ mod tests {
             "--yes",
             "--sourcemap",
             "map.json",
+            "--until-stdin-closes",
         ]) else {
             panic!("not a serve");
         };
@@ -240,6 +248,7 @@ mod tests {
         assert_eq!(plain.mode, Mode::TwoWay);
         assert_eq!(plain.authority, Authority::Studio);
         assert!(!plain.open && !plain.yes && plain.sourcemap.is_none());
+        assert!(!plain.until_stdin_closes && told.until_stdin_closes);
         assert_eq!(told.mode, Mode::Files);
         assert_eq!(told.authority, Authority::Files);
         assert!(told.open && told.yes);
