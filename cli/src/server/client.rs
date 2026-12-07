@@ -289,7 +289,7 @@ impl Client {
                     restored.updated.extend(files.updated);
                 }
                 self.patch(&restored, now, tree);
-                self.state = State::Live;
+                self.joined();
             }
             Receipt::Live(proposed) => {
                 // The window finds what it added by provisional id only until `settled` arrives.
@@ -396,7 +396,7 @@ impl Client {
             for entry in caught_up.unwrap_or_default() {
                 self.forward(&entry.applied, entry.revision, tree);
             }
-            self.state = State::Live;
+            self.joined();
             return Ok(());
         }
         if caught_up.is_some_and(|entries| !entries.is_empty()) {
@@ -583,7 +583,7 @@ impl Client {
             updated.append(&mut sent.updated);
             sent.updated = updated;
             self.patch(&sent, journal.revision(), tree);
-            self.state = State::Live;
+            self.joined();
             return Ok(None);
         }
 
@@ -593,6 +593,13 @@ impl Client {
             fragment,
             receipt: Receipt::First(walked),
         }))
+    }
+
+    /// Ends the window's join and makes it live. Everything the join sent since `bind` is one
+    /// step in the window's undo history, and undoing it disconnects the window.
+    fn joined(&mut self) {
+        self.state = State::Live;
+        self.send(&ToPlugin::Joined, &[]);
     }
 
     /// Tells the window that a fixed instance the project names has no instance in its place.
@@ -1272,7 +1279,7 @@ mod tests {
 
         let heard = window.uploads(vec![shared()]);
 
-        assert_eq!(kinds(&heard), ["bind", "patch"]);
+        assert_eq!(kinds(&heard), ["bind", "patch", "joined"]);
         let shared = window.id(SHARED) as i64;
         assert_eq!(heard[0].header["anchors"][0]["roots"], json!([[shared, 3]]));
         assert_eq!(heard[1].header["added"], json!([]));
@@ -1342,7 +1349,7 @@ mod tests {
 
         let heard = studio_holds_more_in(&mut window);
 
-        assert_eq!(kinds(&heard), ["bind", "patch"]);
+        assert_eq!(kinds(&heard), ["bind", "patch", "joined"]);
         let stray = window.id(&format!("{SHARED}.Stray"));
         let maths = window.id(&format!("{SHARED}.Maths"));
         assert_eq!(
@@ -1402,7 +1409,7 @@ mod tests {
                 ),
         ]);
 
-        assert_eq!(kinds(&heard), ["bind", "patch"]);
+        assert_eq!(kinds(&heard), ["bind", "patch", "joined"]);
         let stray = window.id(&format!("{SHARED}.Stray"));
         let maths = window.id(&format!("{SHARED}.Maths"));
         assert_eq!(
@@ -1467,7 +1474,7 @@ mod tests {
         };
         let heard = window.says(walked(&window), &[]);
 
-        assert_eq!(kinds(&heard), ["bind", "patch"]);
+        assert_eq!(kinds(&heard), ["bind", "patch", "joined"]);
         assert_eq!(
             heard[0].header["anchors"][1]["roots"],
             json!([[window.id(SHARED), 3]])
@@ -1500,7 +1507,7 @@ mod tests {
             &[],
         );
 
-        assert_eq!(kinds(&heard), ["notice", "bind"]);
+        assert_eq!(kinds(&heard), ["notice", "bind", "joined"]);
         assert_eq!(heard[1].header["anchors"].as_array().unwrap().len(), 2);
         assert_eq!(
             heard[0].header["text"],
@@ -1588,7 +1595,7 @@ mod tests {
 
         let heard = window.says(json!({ "type": "fetched", "refs": [] }), &payload);
 
-        assert_eq!(kinds(&heard), ["bind", "patch"]);
+        assert_eq!(kinds(&heard), ["bind", "patch", "joined"]);
         let maths = window.id(&format!("{SHARED}.Maths"));
         assert_eq!(
             heard[0].header["anchors"][1]["roots"],

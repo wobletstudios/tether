@@ -168,9 +168,9 @@ function upload.bind(message: any, walks: Walks): ()
                 if id > 0 then
                     binding.bind(id, instance)
                 elseif id == DESTROY then
-                    if instance.Parent ~= nil then
-                        pcall(instance.Destroy, instance)
-                    end
+                    pcall(function(): ()
+                        instance.Parent = nil
+                    end)
                 else
                     binding.leaveAlone(instance)
                 end

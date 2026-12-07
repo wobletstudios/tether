@@ -2491,9 +2491,10 @@ The first sync takes one Studio [window](#window) from finding a `tether serve` 
 | 9 | CLI → plugin | [`bind`](#bind) | `revision`, `anchors` (id, roots as [runs](#runs)) |
 | 10 | CLI → plugin | `patch` (zero or more) | see [Files to Studio](#tether-serve-a-saved-file-reaches-studio) |
 | 11 | CLI → plugin | `notice` (zero or more) | `level`, `text` |
-| 12 | plugin → CLI | `applied`, one per `patch` | `revision`; the CLI ignores it |
+| 12 | CLI → plugin | [`joined`](#joined) | nothing: the join is over |
+| 13 | plugin → CLI | `applied`, one per `patch` | `revision`; the CLI ignores it |
 
-Messages 3 to 12 are each one wire [frame](#frame): a JSON [header](#header) whose `type` names the message, then the payload.
+Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) whose `type` names the message, then the payload.
 
 #### First sync: walkthrough
 
@@ -2542,9 +2543,9 @@ Messages 3 to 12 are each one wire [frame](#frame): a JSON [header](#header) who
 
    ```text
    on hello { protocol, launch }:
-       if protocol != wire::PROTOCOL (3):
-           fail "the plugin speaks protocol {protocol} and this tether speaks 3; run `tether plugin install`, then restart Studio"
-       send welcome { protocol: 3, project: setting.project, session: self.number,
+       if protocol != wire::PROTOCOL (4):
+           fail "the plugin speaks protocol {protocol} and this tether speaks 4; run `tether plugin install`, then restart Studio"
+       send welcome { protocol: 4, project: setting.project, session: self.number,
                       mode: setting.mode.name(), refs: reflection::classes_with_references() }
        built_at = if launch == setting.built.key and not setting.built.claimed:
                       setting.built.claimed = true
@@ -2626,8 +2627,8 @@ Messages 3 to 12 are each one wire [frame](#frame): a JSON [header](#header) who
        matching = shape::matched(tree, asked, anchors) if caught_up, else shape::unmatched(asked, anchors)
        if matching.differing is empty:
            send bind { revision: journal.revision(), anchors: bound(placed(matching), tree, LEAVE_ALONE) }
-           state = Live
            for entry in caught_up: forward(entry)   # one patch per entry, at its own revision
+           joined()                                # state = Live; send joined
            return
        if caught_up holds entries: matching = shape::unmatched(asked, anchors)
        send fetch { wanted: [{ anchor, root, from, to } for each span of each differing] }
@@ -2697,10 +2698,10 @@ Messages 3 to 12 are each one wire [frame](#frame): a JSON [header](#header) who
 
     ```text
     send bind { revision: journal.revision(), anchors: bound(walked, tree, unplaced = DESTROY) }
-    state = Live
     patch(Sent { added: difference.missing,
                  updated: of_anchors(tree, asked) + [{ id, renamed: name, properties } for differing] },
           journal.revision(), tree)
+    joined()                                                   # state = Live; send joined
     ```
 
     First `unrecorded_part` takes out of the difference what lies at or below an [unrecorded](#unrecorded) instance (`Setting::unrecorded`, from `Files::is_unrecorded`): the missing instances inside one, the extras whose parent is inside one, and the differing pairs inside one. Studio holds the only copy of those, so the files never win them. With `--mode files`, which never writes files, the extras are [left alone](#leave-alone) and the rest is dropped. Otherwise, when the part is not empty, the files' side is kept in `walked.then_the_files` and the part goes to step 12 as a Studio-wins proposal; `settled` then binds with `unplaced = DESTROY` and sends `then_the_files` after the anchors' properties.
@@ -2734,15 +2735,15 @@ Messages 3 to 12 are each one wire [frame](#frame): a JSON [header](#header) who
           Move { id }          -> moved (id, its parent in the tree)
           Missing              -> nothing
       send bind { revision: now, anchors: bound(walked, tree, unplaced = LEAVE_ALONE) }
-      state = Live
       restored.updated += of_anchors(tree, asked)
       patch(restored, now, tree)                               # sent only when not empty
+      joined()                                                 # state = Live; send joined
       ```
 
       After `accept`, the instances added from the fragment live in the tree under their old [referents](#referent), so `bound` finds their new ids with `tree.id_of(node)`. A node that is in neither the pairing nor the tree (for example, its addition was dropped by `fitted`) is left alone, so Studio keeps it, unbound, and no Studio instance is destroyed by `bind`. What `fitted` or the core rejected is put back in Studio by the patch; an addition `fitted` dropped is not.
     - The fitted notes go to this window only; the terminal does not print them.
 
-14. **Plugin, `handlers.bind`, `Upload.bind`.**
+14. **Plugin, `handlers.bind`, `Upload.bind`.** `History.beginJoin` opens the join's recording first; see step 15.
 
     <details>
     <summary><code>bind(message, walks):</code></summary>
@@ -2756,7 +2757,7 @@ Messages 3 to 12 are each one wire [frame](#frame): a JSON [header](#header) who
                 for position, id in ids:
                     instance = instances[position], or skip
                     id > 0       -> binding.bind(id, instance)
-                    id == 0      -> instance:Destroy() under pcall, if it still has a parent      # destroy
+                    id == 0      -> instance.Parent = nil under pcall, so undo can put it back      # destroy
                     id == -1     -> binding.leaveAlone(instance)                                  # leave alone
                 for position, id in ids where id > 0: binding.settle(instances[position])          # records the parent's id
         walks = {}
@@ -2771,9 +2772,20 @@ Messages 3 to 12 are each one wire [frame](#frame): a JSON [header](#header) who
 
     `binding.bind` keeps one instance per id and one id per instance, unbinding whichever was bound before. `binding.settle` records the id of the instance's current parent, which capture later compares against to detect moves. The anchors were bound during `pull`.
 
-15. **The patch after `bind`.** The plugin applies it, sets its revision to the patch's, and answers `applied`, which `Client::received` ignores. See [Files to Studio](#tether-serve-a-saved-file-reaches-studio).
+15. **The patches after `bind`, then `joined`.** The plugin applies each patch, sets its revision to the patch's, and answers `applied`, which `Client::received` ignores. See [Files to Studio](#tether-serve-a-saved-file-reaches-studio). `joined` ends the join: `History.endJoin` commits one recording named `tether join {n}`, shown as "Sync with tether", holding everything `bind` and the patches changed, and the plugin prints its timing summary. See [Undoing a join](#undoing-a-join).
 
 16. **`Studio connected.`** `Session::heard` prints it once the client is live and was not before this message.
+
+#### Undoing a join
+
+Cmd+Z on the join's step undoes everything the join changed in Studio and disconnects the window, so the undone changes never reach the files. The pieces, all in the plugin (`plugin/History.luau`, `Session.luau`):
+
+1. **One recording.** `bind` opens a recording and `joined` commits it. `History.recorded` applies a patch inside the open join instead of recording it as its own `tether` step, because Studio refuses a recording begun while another is open.
+2. **Undoable removals.** `bind`'s destroy and a patch's removals set `Parent = nil` rather than calling `Destroy`, which Studio cannot undo. So does `replace` for the instance it replaces.
+3. **Sources.** Studio's undo history does not hold script sources: neither a `Source` write nor `UpdateSourceAsync` makes an undo step. `Apply.patch` reports each source it overwrote with what it held before; while joining, `History.overwrote` keeps them, and undoing the join writes back each one the user has not edited since.
+4. **Leaving.** `ChangeHistoryService.OnUndo` passes the undone step's name. When it is the latest join's, the session clears `reconnectTo`, so the sweep does not join again, leaves, and notes `You undid the sync with tether, so tether disconnected. Connect again to sync.` `OnUndo` fires after the undone changes and before capture's next flush, so leaving clears them before they are sent.
+
+Redo after that puts the join's instance changes back in a window that is no longer synced, without its sources; connecting again joins afresh. A join whose files lost (Studio wins) changed the files, not Studio, and undoing it in Studio does not change the files back. A `--open` join records its step even when nothing visibly changed, because it writes the services' own properties.
 
 #### Which side wins
 
@@ -2916,7 +2928,7 @@ bound(walked, tree, unplaced):
 
 | Sentinel | Value | Plugin does | Used for |
 | --- | --- | --- | --- |
-| [destroy](#destroy) | `0` (`wire::DESTROY`) | destroys the instance if it still has a parent | unplaced nodes when files win |
+| [destroy](#destroy) | `0` (`wire::DESTROY`) | sets its `Parent` to nil, so undoing the join puts it back | unplaced nodes when files win |
 | [leave alone](#leave-alone) | `-1` (`wire::LEAVE_ALONE`) | marks it left alone and does not bind it | extras under an open node (both paths); unplaced nodes when Studio wins |
 
 `wire::runs` folds the list into pairs `[start, count]`: a positive start counts up (`[5, 3]` is 5, 6, 7), and a sentinel repeats (`[0, 3]` is 0, 0, 0). Ids from one subtree are consecutive because the tree numbers a new subtree depth first as it adds it, so a root that matches usually folds to one pair. `Runs.expand` in the plugin unfolds it. The plugin applies the ids by position in its own walk, which is why the CLI checked shapes.
@@ -2982,7 +2994,7 @@ Every failure below drops the window: the CLI prints `error: Studio: {problem}` 
 
 | Problem | Raised in |
 | --- | --- |
-| `the plugin speaks protocol {n} and this tether speaks 3; run `tether plugin install`, then restart Studio` | `hello` |
+| `the plugin speaks protocol {n} and this tether speaks 4; run `tether plugin install`, then restart Studio` | `hello` |
 | `the plugin sent a tree nobody asked for` | `tree` in any state but `Walking` |
 | `the plugin sent a part of the place nobody asked for` | `walked`: an anchor id not in the last pull |
 | `the plugin sent a walk that is not whole` | `walked`: a root's shape ends before its last subtree does |
@@ -3283,7 +3295,6 @@ While `tether serve` runs, a file saved under the project is reread, turned into
     Apply.patch(header, payload):
         roots = SerializationService:DeserializeInstancesAsync(payload) if payload, else {}
         Scheduler.begin()
-        recording = ChangeHistoryService:TryBeginRecording("tether", "tether")
 
         # 1. bind every added instance to its id, still without a parent
         for index, added in header.added:
@@ -3334,15 +3345,16 @@ While `tether serve` runs, a file saved under the project is reread, turned into
 
         # 6. removals
         for id in header.removed:
-            if bound: unbind it and everything below it; pcall(instance.Destroy)
+            if bound: unbind it and everything below it; instance.Parent = nil under pcall
             Scheduler.breathe()
 
-        if recording: ChangeHistoryService:FinishRecording(recording, Commit)
         for root in roots: if root has no parent and no binding: root:Destroy()   # unused carriers, orphaned additions
-        return { failed }
+        return { failed, sources }                             # sources: each script's source before and after
     ```
 
     </details>
+
+    `Session` runs `Apply.patch` inside `History.recorded`, which records it as one `tether` step, or as part of the join while one is open ([Undoing a join](#undoing-a-join)). Removals set `Parent = nil` so that Cmd+Z can put them back.
 
     Binding first means a move into an instance added by the same patch finds its new parent, and every reference target exists before references are set. Each added subtree is bound before it is parented, so [capture](#capture) sees known instances arrive rather than new ones (see [Keeping tether's own writes out of capture](#keeping-tethers-own-writes-out-of-capture)). Moves run before removals, as in the tree, so an instance moved out of a removed subtree survives. Updates can run before the additions are parented because `outgoing` never sends an update for an instance inside an added subtree.
 
@@ -3453,7 +3465,7 @@ Capture asks `explains` when `ItemChanged` fires for any property but `Parent`, 
 | a move | the `Parent` expectation, and `Binding.settle`, so the bound parent id matches the live parent |
 | parenting an added subtree | every instance is bound before it is parented, and settled after |
 | `replace` | `Parent` expectations for the children; the new instance is bound before it is parented |
-| a removal | the subtree is unbound before `Destroy`, and Capture ignores unbound instances leaving |
+| a removal | the subtree is unbound before its `Parent` is set to nil, and Capture ignores unbound instances leaving |
 | `setTags`, `setAttributes` | nothing |
 
 #### Putting a rejected file change back
@@ -3490,7 +3502,7 @@ restore(tree, rejected, now):
 4. A file rename, and a change of class, are a removal plus an addition, so the instance gets new ids. They are accepted as one patch for a class change and as two for a rename, but in both cases each step is settled on its own: under `studio` authority, when a window touched the old instance after `base`, the removal is rejected and restored while the addition is applied, and the tree then holds both instances.
 5. An `UpdatedOut` whose properties were all skipped (no value and no default) is still sent as `{ "id": n }`, and the plugin does nothing with it.
 6. A reference whose target id is not bound in the window is set to nil by step 5 of `Apply.patch`.
-7. If a handler raises partway through `Apply.patch`, the recording begun with `TryBeginRecording` is not finished, and the connection is dropped (step 12).
+7. If a handler raises partway through `Apply.patch`, the recording `History.recorded` began is not finished, and the connection is dropped (step 12).
 8. Capture keeps flushing while `Apply.patch` yields; a change flushed then carries the previous patch's revision as its base.
 9. An expectation that no event consumes (a write that left the value as it was) stays until the instance is collected or an event on that property consumes it; a later user edit that sets exactly the expected value is then not captured.
 10. If `binary::write` fails on the payload, `outgoing` returns `None` and the window is sent nothing for that journal entry, without a note.
@@ -4242,6 +4254,10 @@ The CLI's answer to the `hello` message: `{ protocol, project, session, mode, re
 
 The CLI asking a window to walk its place: the [wire anchors](#wire-anchor) to walk under. The window answers with the [shapes](#shape) of what it walked, never with bytes.
 
+#### joined
+
+`{ type: "joined" }`: the CLI telling a window its join is over, after `bind` and every patch the join sent. The plugin commits the join's undo step ([Undoing a join](#undoing-a-join)). The CLI's client is `Live` from then on.
+
 #### fetch
 
 `{ type: "fetch", wanted: [{ anchor, root, from, to }] }`: the CLI asking a joining window to send the instances at some [spans](#span) of its walks. The window answers `fetched`, whose payload holds them and whose `refs` lists their [outward references](#outward-reference).
@@ -4300,7 +4316,7 @@ A list of ids packed as `[start, count, start, count, ...]` (`wire::runs`, `Runs
 
 #### destroy
 
-The sentinel `0` in a [bind](#bind): the plugin destroys that instance. Sent for Studio instances the tree does not have when files win.
+The sentinel `0` in a [bind](#bind): the plugin removes that instance, setting its `Parent` to nil so that undoing the join puts it back. Sent for Studio instances the tree does not have when files win.
 
 #### leave alone
 

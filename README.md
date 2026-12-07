@@ -70,6 +70,8 @@ Studio makes some instances itself under the services: `StarterPlayerScripts` an
 
 A place opened by `--open` was built from the files moments earlier, so its instances are matched to the tree by position, without uploading them. Where Studio changed the place while loading it, only what lies below each instance whose children differ is uploaded and compared, and the files win it in two-way mode.
 
+Whatever a first sync changes in Studio is one step in Studio's undo history, "Sync with tether". Undoing it puts the place back as it was before the sync, script sources included, and disconnects the window, so the files are left as they are. Later patches from the files are recorded one by one, so undoing one in Studio undoes it in the files too.
+
 ### While serving
 
 - A saved file reaches Studio about 30 ms after the last write of a burst.

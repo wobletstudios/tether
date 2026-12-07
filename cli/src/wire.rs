@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 pub const DESTROY: i64 = 0;
 pub const LEAVE_ALONE: i64 = -1;
@@ -98,6 +98,7 @@ pub enum ToPlugin {
         anchors: Vec<Bound>,
     },
     Patch(Patch),
+    Joined,
     Settled {
         seq: u64,
         ids: Vec<(i64, Id)>,

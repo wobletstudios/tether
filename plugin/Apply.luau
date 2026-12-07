@@ -1,5 +1,4 @@
 --!strict
-local changeHistoryService = game:GetService("ChangeHistoryService")
 local scriptEditorService = game:GetService("ScriptEditorService")
 local serializationService = game:GetService("SerializationService")
 
@@ -11,14 +10,16 @@ local terrain = require("./Terrain")
 local values = require("./Values")
 local walk = require("./Walk")
 
-local RECORDING: string = "tether"
 local SOURCE: string = "Source"
 local PARENT: string = "Parent"
 local NAME: string = "Name"
 local ATTRIBUTES: string = "Attributes"
 
+export type Overwritten = { before: string, after: string }
+
 export type Outcome = {
     failed: { string },
+    sources: { [LuaSourceContainer]: Overwritten },
 }
 
 local apply = {}
@@ -104,7 +105,7 @@ local function replace(old: Instance, new: Instance, id: number): ()
     binding.bind(id, new)
     new.Parent = old.Parent
     binding.settle(new)
-    old:Destroy()
+    old.Parent = nil
 end
 
 local function unbindBelow(instance: Instance): ()
@@ -116,9 +117,9 @@ end
 
 function apply.patch(header: any, payload: buffer?): Outcome
     local failed: { string } = {}
+    local sources: { [LuaSourceContainer]: Overwritten } = {}
     local roots: { Instance } = if payload then serializationService:DeserializeInstancesAsync(payload) else {}
     scheduler.begin()
-    local recording: string? = changeHistoryService:TryBeginRecording(RECORDING, RECORDING)
 
     local waitingForAParent: { { root: Instance, parent: number, instances: { Instance } } } = {}
     for index, added in header.added do
@@ -182,6 +183,12 @@ function apply.patch(header: any, payload: buffer?): Outcome
             end
         end
         if updated.source ~= nil then
+            local script: LuaSourceContainer = instance :: LuaSourceContainer
+            local earlier: Overwritten? = sources[script]
+            sources[script] = {
+                before = if earlier ~= nil then earlier.before else (script :: any).Source,
+                after = updated.source,
+            }
             setSource(instance, updated.source, failed)
         end
         if updated.tags ~= nil then
@@ -227,14 +234,13 @@ function apply.patch(header: any, payload: buffer?): Outcome
         local instance: Instance? = binding.instance(id)
         if instance ~= nil then
             unbindBelow(instance)
-            pcall(instance.Destroy, instance)
+            pcall(function(): ()
+                instance.Parent = nil
+            end)
         end
         scheduler.breathe()
     end
 
-    if recording ~= nil then
-        changeHistoryService:FinishRecording(recording, Enum.FinishRecordingOperation.Commit)
-    end
     for index, root in roots do
         if root.Parent == nil and binding.id(root) == nil then
             root:Destroy()
@@ -242,7 +248,7 @@ function apply.patch(header: any, payload: buffer?): Outcome
         roots[index] = nil
     end
 
-    return { failed = failed }
+    return { failed = failed, sources = sources }
 end
 
 return apply

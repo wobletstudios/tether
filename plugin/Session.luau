@@ -7,10 +7,11 @@ local binding = require("./Binding")
 local bridge = require("./Bridge")
 local capture = require("./Capture")
 local frame = require("./Frame")
+local history = require("./History")
 local upload = require("./Upload")
 local widget = require("./Widget")
 
-local PROTOCOL: number = 3
+local PROTOCOL: number = 4
 local LAUNCH_KEY_ATTRIBUTE: string = "TetherLaunch"
 local SECONDS_BETWEEN_SWEEPS: number = 3
 local SECONDS_BETWEEN_COUNTS: number = 0.5
@@ -104,6 +105,7 @@ local function joined(): ()
 end
 
 local function forget(): ()
+    history.endJoin()
     join = nil
     view.joining = nil
     capture.stop()
@@ -163,6 +165,7 @@ end
 
 function handlers.bind(header: any): ()
     joinStep("binding", "Matching the place's instances to the files")
+    history.beginJoin()
     upload.bind(header, walks)
     walks = {}
     revision = header.revision
@@ -172,11 +175,21 @@ function handlers.bind(header: any): ()
     view.status = "live"
     view.bound = binding.count()
     render()
+end
+
+function handlers.joined(): ()
+    history.endJoin()
     joined()
 end
 
 function handlers.patch(header: any, payload: buffer?): ()
-    local outcome = apply.patch(header, payload)
+    if join ~= nil then
+        joinStep("applying", "Applying the files' changes")
+    end
+    local outcome: apply.Outcome = history.recorded(function(): apply.Outcome
+        return apply.patch(header, payload)
+    end)
+    history.overwrote(outcome.sources)
     revision = header.revision
     send({ type = "applied", revision = header.revision })
     for _, failed in outcome.failed do
@@ -302,8 +315,18 @@ function session.start(plugin: Plugin): ()
     })
     render()
 
+    local joinUndone: RBXScriptConnection = history.whenJoinIsUndone(function(): ()
+        if connection == nil then
+            return
+        end
+        reconnectTo = nil
+        leave()
+        note("info", "You undid the sync with tether, so tether disconnected. Connect again to sync.")
+    end)
+
     local running: boolean = true
     plugin.Unloading:Connect(function(): ()
+        joinUndone:Disconnect()
         running = false
         reconnectTo = nil
         leave()
