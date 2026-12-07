@@ -47,6 +47,10 @@ Per-instance connections were measured as the alternative (Rojo's `InstanceMap` 
 
 **Read.** `reflection::is_compared` skips properties Studio writes for its own bookkeeping (`ScriptGuid`, `SerializedOverrides`, `UniqueId`, `HistoryId`, `ExplorerIconContent`), and `is_filled_by_the_engine` skips `Model.WorldPivotData` when either side leaves it out, because Studio fills it at load. The reflection database does not tell bookkeeping from content (`SmoothGrid` and `PhysicsData` are tagged like `ScriptGuid`), so the list is kept by hand.
 
+### Duplicate siblings are numbered `.__N`, never `~N`
+
+**Read.** NTFS gives a file or folder whose name does not fit the 8.3 format a short alias such as `FLOWER~2`, on the system drive by default, and Windows matches a path against those aliases as well as long names. A folder `Model~2` could resolve to a sibling whose alias is `MODEL~2`, and its instance's files would land in that sibling. Every alias contains `~`, so `names::among` numbers with `.__2`, `.__3`, the form Rojo+ moved to for the same reason; AnimeExpeditions' Rojo+ files already use it. `names::stem` turns a real name ending in `.__` and digits into `___` and digits, so numbering is never misread.
+
 ## Joining
 
 ### Matching a built place by shape

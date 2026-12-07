@@ -555,10 +555,10 @@ pub mod tests {
     fn numbered_siblings_are_read_in_the_order_of_their_numbers() {
         let (dom, _) = read(&[
             ("src/Part.luau", b"return 1"),
-            ("src/Part~2.luau", b"return 2"),
-            ("src/Part~3/init.luau", b"return 3"),
-            ("src/Part~10.luau", b"return 10"),
-            ("src/Part~11.luau", b"return 11"),
+            ("src/Part.__2.luau", b"return 2"),
+            ("src/Part.__3/init.luau", b"return 3"),
+            ("src/Part.__10.luau", b"return 10"),
+            ("src/Part.__11.luau", b"return 11"),
         ]);
 
         let sources: Vec<Option<&Variant>> = at(&dom, "ReplicatedStorage/Shared")

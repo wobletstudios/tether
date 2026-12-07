@@ -416,7 +416,7 @@ mod tests {
                 "Things",
                 "Things/a_b.luau",
                 "Things/Maths.luau",
-                "Things/maths~2.rbxm"
+                "Things/maths.__2.rbxm"
             ]
         );
     }

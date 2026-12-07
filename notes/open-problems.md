@@ -117,20 +117,6 @@ The size matters twice. luau-lsp reloads the whole file each time it changes. An
 
 tether has never run on Windows. These come from reading the code against how Windows behaves.
 
-### 11. Numbered siblings can collide with NTFS short names
-
-**Read, not reproduced.** NTFS gives a file or folder whose name does not fit the old 8.3 format a short alias such as `FLOWER~2`. Short names are created by default on the system drive, where most clones live. Windows matches a path against both the long names and these aliases. tether numbers same-named siblings `Name~2`, `Name~3` (`names::among`, `cli/src/files/names.rs`), and a folder or a file with a three-letter ending named that way has the same shape as an alias.
-
-Example: a folder holds folders `FlowerAEL1` and `FlowerAEL2` (aliases `FLOWER~1` and `FLOWER~2`) and two folders named `Flower`. tether writes the second `Flower` as `Flower~2`. Windows resolves that path to `FlowerAEL2`, so `create_dir_all` succeeds without creating anything, and the second `Flower`'s files are written into `FlowerAEL2`. Folders are the exposed case: a `.luau` or `.rbxm` name never fits 8.3 because the ending is four letters, so it cannot equal an alias, and the new `.txt` form is exposed in the same way as folders. AnimeExpeditions has 34 numbered folders, 10 of them eight characters or shorter, like `Model~5`. Rojo+ moved off `~N` for this reason in `7.7.1-horse.2.15`.
-
-Any number marker without `~` is safe, because every generated alias contains one.
-
-1. Number with `.__2`, `.__3`, as Rojo+ does (recommended). A project moved from Rojo+ keeps its file names, and `Name.__2` cannot read as a script or model ending. `names::stem` would turn a real name ending in `.__` and digits into `_` and digits, as it does with `~` today.
-2. Number with `__2` and no dot. This is shorter, but `_` is also the stand-in for refused characters, so `Part_2` and `Part__2` would be hard to tell apart.
-3. Keep `~N` and on Windows ask `GetShortPathNameW` whether a candidate is an alias. That is Windows-only code, and it still breaks when another program later creates a file whose alias is taken.
-
-With options 1 and 2 the reader should keep reading `~N`, so existing files load in order; a stem stays until its instance is renamed, so old names change only as instances are touched.
-
 ### 12. Other Windows risks
 
 **Read.**

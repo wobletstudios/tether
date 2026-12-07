@@ -285,7 +285,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
 
    </details>
 
-   An [init file](#init-file) turns its folder into that instance: the folder's entries become its children. The init file and `init.meta.json` are skipped when the folder's entries are read (step 5 returns `None` for stem `init`). Entries are sorted by `names::in_numbered_order` on their [stems](#stem) (a folder's whole name is its stem), then by full path: by stem without its `~N`, the stem without a number first and the numbered ones by number. So children read from a folder come in file-name order, except that `Part~2` comes before `Part~10`: siblings that share a name are read in the order the writer numbered them, which is the order a comparison pairs them in ([Accepting a patch](#accepting-a-patch)).
+   An [init file](#init-file) turns its folder into that instance: the folder's entries become its children. The init file and `init.meta.json` are skipped when the folder's entries are read (step 5 returns `None` for stem `init`). Entries are sorted by `names::in_numbered_order` on their [stems](#stem) (a folder's whole name is its stem), then by full path: by stem without its `.__N`, the stem without a number first and the numbered ones by number. So children read from a folder come in file-name order, except that `Part.__2` comes before `Part.__10`: siblings that share a name are read in the order the writer numbered them, which is the order a comparison pairs them in ([Accepting a patch](#accepting-a-patch)).
 
 7. **Apply a meta file.** `Reader::with_meta(described, path, may_set_class)` reads the [meta file](#meta-file) for the root, if there is one.
 
@@ -440,16 +440,16 @@ Where an instance's name comes from, later steps winning:
 2. The meta file's `name`, applied by `meta::apply`.
 3. For a `$path` root or a node without `$path`: the node's key in the project file. For the tree's root: the project's `name`.
 
-A model file keeps the name stored inside it when `names::stem(stored name) == names::unnumbered(file stem)`, and otherwise takes the file stem. The writer names files with `names::stem` and numbers clashes with `~N`, so a file whose stem is only the safe, possibly numbered, spelling of the stored name keeps the real name (`a/b` stored in `a_b~2.rbxm` stays `a/b`), while a file renamed on disk renames its instance.
+A model file keeps the name stored inside it when `names::stem(stored name) == names::unnumbered(file stem)`, and otherwise takes the file stem. The writer names files with `names::stem` and numbers clashes with `.__N`, so a file whose stem is only the safe, possibly numbered, spelling of the stored name keeps the real name (`a/b` stored in `a_b.__2.rbxm` stays `a/b`), while a file renamed on disk renames its instance.
 
 `names::stem(name)` (`cli/src/files/names.rs`):
 
 1. Each of `< > : " / \ | ? *` and each control character becomes `_`.
 2. If the result ends with `.server`, `.client`, `.plugin`, `.local`, `.legacy`, `.meta`, `.model` or `.project`, or is `init`, starts with `init.`, or starts with `.`, every `.` becomes `_`.
-3. Every `~` becomes `_`.
+3. If the result ends with `.__` and digits, that `.` becomes `_`, so a real name never reads as numbered.
 4. If the part before the first `.` is a Windows reserved name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, any case), or the result is empty, is `init`, or ends with `.` or a space, `_` is appended.
 
-`names::unnumbered(stem)` removes a final `~` followed by one or more digits, and nothing else. `names::in_numbered_order` compares two stems by that and then by the number, a stem without one first.
+`names::unnumbered(stem)` removes a final `.__` followed by one or more digits, and nothing else. `names::in_numbered_order` compares two stems by that and then by the number, a stem without one first.
 
 #### Property values from JSON
 
@@ -587,7 +587,7 @@ requires::with_aliases(source, aliases):
 </details>
 
 - **Which requires.** `requires::required` reads the source as tokens, skipping comments, quoted text, long brackets and the text of an interpolated string, and takes a `require` that is not a field or a method (`loader.require`, `loader:require`), followed by one quoted string with no escapes, alone in its parentheses or with no parentheses. Anything else, such as `require("@packages/" .. name)`, is left as written.
-- **Which alias.** Luau reads the nearest `.luaurc` that defines the name, so a Wally package whose own `.luaurc` sets `packages` to `./` has `@packages/Promise` respelled to the package's own folder in `_Index`. Only what follows `@name` is copied, name for name, so it is right wherever file names are instance names: not below a name written with `_` or `~2` (see [Names and stems](#names-and-stems)).
+- **Which alias.** Luau reads the nearest `.luaurc` that defines the name, so a Wally package whose own `.luaurc` sets `packages` to `./` has `@packages/Promise` respelled to the package's own folder in `_Index`. Only what follows `@name` is copied, name for name, so it is right wherever file names are instance names: not below a name written with `_` or `.__2` (see [Names and stems](#names-and-stems)).
 - **Left alone.** `./` and `../` requires and `@self`, which mean the same on both sides; an alias whose folder is not in the tree (`@lune`); a `@game` path no alias covers.
 - **Writing.** `Files::wanted` passes a script's `Source` through `requires::with_aliases` with the aliases seen from its file, each placed by `tree.names_below_root(by_path[alias.folder])`. A `@game` path a person typed into a file is therefore written back as the alias once the script is written, and a path two aliases cover is written with the deeper one. Reading that file again gives the same `Source`.
 - **A changed `.luaurc`.** The aliases are read once per folder and kept. `Files::changed` answers a `.luaurc` path with the note `<path> changed; restart tether to use it`, and `Files::watched` adds every `.luaurc` that was read to the watched paths.
@@ -1289,7 +1289,7 @@ alone(id):                                     # an alone owner
 
 - `stem_of(source)`: the folder name for a source with a folder; otherwise the file name without its ending (`forms::named`), or the whole file name when no ending matches.
 - A kept stem: an instance keeps its recorded stem when its recorded source is not `Form::Project`, lies directly in the folder being laid out, is not in `queue.renamed`, and is not pinned. So a file keeps its name until its instance is renamed or moves to another folder, even if its name would now give another stem.
-- A new stem is `names::stem(name)` (the stand-in rules, in [Reading the project](#names-and-stems): characters a filesystem refuses become `_`, names that would read as an ending or as `init` have their dots replaced, Windows reserved names and trailing dots get `_` appended), then numbered by `names::among(stem, taken)` (cli/src/files/names.rs): the stem itself if no taken stem equals it ignoring ASCII case, otherwise the first of `stem~2`, `stem~3`, … that is free. `names::stem` turns every `~` in a name into `_`, so a `~N` suffix only ever comes from numbering.
+- A new stem is `names::stem(name)` (the stand-in rules, in [Reading the project](#names-and-stems): characters a filesystem refuses become `_`, names that would read as an ending or as `init` have their dots replaced, Windows reserved names and trailing dots get `_` appended), then numbered by `names::among(stem, taken)` (cli/src/files/names.rs): the stem itself if no taken stem equals it ignoring ASCII case, otherwise the first of `stem.__2`, `stem.__3`, … that is free. `names::stem` turns a final `.__N` in a name into `___N`, so a `.__N` suffix only ever comes from numbering.
 - Kept stems are claimed first, so a new sibling never takes an existing file's name.
 - A renamed instance whose new name gives the same stem keeps the same source. `Files::renamed` marks it [touched](#touched) with a `Name` edit, so its files are still written: the new name reaches a meta file's `name` and a model file's stored name.
 

@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 const REFUSED_BY_AN_OS: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
 const STAND_IN: char = '_';
-const NUMBERED: char = '~';
+const NUMBERED: &str = ".__";
 
 const RESERVED_ON_WINDOWS: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
@@ -30,8 +30,9 @@ pub fn stem(name: &str) -> String {
     if reads_as_a_rule || stem == INIT || stem.starts_with("init.") || stem.starts_with('.') {
         stem = stem.replace('.', "_");
     }
-    if stem.contains(NUMBERED) {
-        stem = stem.replace(NUMBERED, "_");
+    if let Some(digits) = digits(&stem) {
+        let marker = stem.len() - digits.len() - NUMBERED.len();
+        stem.replace_range(marker..marker + 1, "_");
     }
     let bare = stem.split('.').next().unwrap_or_default();
     let reserved = RESERVED_ON_WINDOWS
@@ -60,7 +61,7 @@ pub fn among(stem: &str, taken: &[String]) -> String {
 
 pub fn unnumbered(stem: &str) -> &str {
     match digits(stem) {
-        Some(digits) => &stem[..stem.len() - digits.len() - NUMBERED.len_utf8()],
+        Some(digits) => &stem[..stem.len() - digits.len() - NUMBERED.len()],
         None => stem,
     }
 }
@@ -105,31 +106,33 @@ mod tests {
         assert_eq!(stem("init"), "init_");
         assert_eq!(stem("init.client"), "init_client");
         assert_eq!(stem(".hidden"), "_hidden");
-        assert_eq!(stem("Part~2"), "Part_2");
+        assert_eq!(stem("Part.__2"), "Part___2");
+        assert_eq!(stem("Part~2"), "Part~2");
     }
 
     #[test]
     fn a_stem_already_taken_is_numbered_whatever_its_case() {
-        let taken = ["Part".to_string(), "part~2".to_string()];
+        let taken = ["Part".to_string(), "part.__2".to_string()];
 
         assert_eq!(among("Door", &taken), "Door");
-        assert_eq!(among("part", &taken), "part~3");
+        assert_eq!(among("part", &taken), "part.__3");
     }
 
     #[test]
     fn numbered_stems_sort_by_their_number_after_the_one_without() {
-        let mut stems = ["Part~10", "Part~2", "Door", "Part", "Part~3"];
+        let mut stems = ["Part.__10", "Part.__2", "Door", "Part", "Part.__3"];
 
         stems.sort_by(|one, other| in_numbered_order(one, other));
 
-        assert_eq!(stems, ["Door", "Part", "Part~2", "Part~3", "Part~10"]);
+        assert_eq!(stems, ["Door", "Part", "Part.__2", "Part.__3", "Part.__10"]);
     }
 
     #[test]
     fn the_number_comes_back_off() {
-        assert_eq!(unnumbered("Part~2"), "Part");
+        assert_eq!(unnumbered("Part.__2"), "Part");
         assert_eq!(unnumbered("Part"), "Part");
-        assert_eq!(unnumbered("Part~"), "Part~");
-        assert_eq!(unnumbered("Part~two"), "Part~two");
+        assert_eq!(unnumbered("Part.__"), "Part.__");
+        assert_eq!(unnumbered("Part.__two"), "Part.__two");
+        assert_eq!(unnumbered("Part~2"), "Part~2");
     }
 }

@@ -131,7 +131,7 @@ mod tests {
         let dom = WeakDom::new(InstanceBuilder::new("Model").with_name("a/b"));
 
         let escaped = read(&bytes(&dom), "a_b").unwrap();
-        let numbered = read(&bytes(&dom), "a_b~2").unwrap();
+        let numbered = read(&bytes(&dom), "a_b.__2").unwrap();
 
         assert_eq!(WeakDom::new(escaped.root).root().name, "a/b");
         assert_eq!(WeakDom::new(numbered.root).root().name, "a/b");
