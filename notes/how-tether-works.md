@@ -18,6 +18,7 @@ tether, explained for someone about to read or change its code: first the system
   - [Accepting a patch](#accepting-a-patch)
   - [Writing files](#writing-files)
   - [Patching a model in place](#patching-a-model-in-place)
+  - [Syncing the terrain](#syncing-the-terrain)
 - [Part 2: The commands](#part-2-the-commands)
   - [`tether build`](#tether-build)
   - [`tether sourcemap`](#tether-sourcemap)
@@ -1664,6 +1665,41 @@ Type ids are printed with `{:#04x}`, as in `0x01`.
 5. Every value in a replaced column other than the edited ones is re-encoded, and the replacement is refused unless re-encoding the unedited column reproduces the stored bytes exactly.
 6. The result is returned only after it reads back as the original dom with the edits applied and with the same losses.
 
+### Syncing the terrain
+
+The terrain is synced only when the project names a `Terrain` under an anchor, normally `Workspace`, with `$path` to a model file:
+
+```json
+"Workspace": { "$className": "Workspace", "Terrain": { "$path": "Workspace/Terrain.rbxm" } }
+```
+
+Without such a node the terrain stays [never synced](#never-synced): it is not walked, written or touched in Studio. The wire anchor's `terrain` flag carries the choice to the plugin's walk and to `tether unpack`'s. The terrain is otherwise an ordinary [loose child](#loose-child) of its anchor: it gets an id, is compared property by property, and conflicts per property like any instance. Voxels are not merged.
+
+| Part | Where | What it does |
+| --- | --- | --- |
+| Stored | its model file | The properties Studio serializes (`SmoothGrid`, `PhysicsGrid`, `Materials`, `MaterialColors`, `WaterColor` and the rest), as rbx_binary reads and writes them. |
+| Studio to files | `Terrain.changed`, called from `Capture.flush` | Serializes the bound terrain and compares the bytes with the last ones. The first check after `go` always reports a change, so the CLI compares the terrain once per session. A change marks the terrain dirty, and `copy` serializes the terrain itself, since a copy is not known to keep its voxels. |
+| Files to Studio | `outgoing`, then `Terrain.load`, called from `Apply` | Voxel properties cannot be written by a script, so the update gets `replace` and a [carrier](#carrier). Studio cannot make or reparent a terrain, so `Apply` loads the carrier into the live terrain instead of swapping it, then sets the update's `values` and `carried` as usual. |
+
+Voxel edits and material colours raise no signal, which is why the terrain is compared by its bytes. Checks are spaced by the larger of 1 s and 20 times the last serialize, so checking takes at most about 5% of the time.
+
+`load(live, copy)`: `CopyRegion(copy.MaxExtents)` on the carrier, `Clear` on the live terrain, `PasteRegion(region, copy.MaxExtents.Min, true)`, then each material colour copied with `GetMaterialColor` and `SetMaterialColor`. After a load the next check sees new bytes and sends the terrain back once; the CLI finds it equal to the tree, or records what the load did not reproduce.
+
+What the experiments found (Studio 0.749, 2026-12-05 and 06, `harness run terrain` and `harness run voxels` in `spikes/`, on a generated terrain 512 studs wide, 308,436 cells):
+
+- It serialized to 9,659 bytes, the same bytes on each of five runs, in 26.6 ms on average and 57.9 ms at most. Comparing two serializations took under 0.1 ms.
+- A voxel edit raises neither `Terrain.Changed` nor `game.ItemChanged`. Setting `WaterColor` raises both. `SetMaterialColor` raises neither. All three change the bytes.
+- `DeserializeInstancesAsync` returns a `Terrain`; parenting it fails with "Cannot change Parent of type Terrain".
+- The load route reproduced the terrain byte for byte, taking 2 ms to copy and 2 ms to paste.
+- rbx_binary warns that `Terrain.VoxelGridAssetContentMap` has unknown type `0x23` and reads the rest. What it writes back loads by the same route to the same terrain.
+
+Not known:
+
+- What serializing AnimeExpeditions's terrain costs. Measure it on its `tether` branch.
+- Whether `VoxelGridAssetContentMap` is ever filled in. It is [lost](#lost): the carrier and `tether build` drop it, `build --strict` fails on it, and a model file keeps it only while it is patched in place. If it matters, send the terrain file's bytes as they are instead of building them from the tree.
+- Whether properties other than `WaterColor`, such as `WaterReflectance` or `Decoration`, raise signals. The byte check catches them either way.
+- Whether a project can start syncing a terrain it has no file for yet: a `$path` that leads nowhere is a read error.
+
 ## Part 2: The commands
 
 Each command, followed through the code in the order things run. `tether serve` takes four sections: the command itself, then one for each thing that happens while it runs.
@@ -2215,7 +2251,7 @@ answer(stream, port, hello, client, report):
 The [hello](#hello) text is built once in `endpoint::start` and is the same for every request:
 
 ```text
-{ "tether": "<crate version>", "protocol": 1, "project": "<project name>",
+{ "tether": "<crate version>", "protocol": 2, "project": "<project name>",
   "key": "<project key, 16 lower-case hex digits>", "launch": "<launch key>" or null }
 ```
 
@@ -2484,7 +2520,7 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
 
 3. **`Session.connect`, `Bridge.connect`.** `connect` first calls `leave()`, which closes any current connection and bumps `generation`; every callback of the new connection checks it still has the current [generation](#generation), so a late message from an old [socket](#socket) is ignored. It sets `reconnectTo = server.key`, status `connecting`, and opens a WebSocket to `ws://127.0.0.1:{port}/socket` with `HttpService:CreateWebStreamClient`. On the CLI, the upgrade posts `Event::Opened`, and `Session::studio` adds a `Client` in state `Greeting` ([`tether serve`](#the-endpoint)).
 
-4. **`hello`.** When the socket opens, the plugin sends `{ type: "hello", protocol: 1, launch: launchKey, place: game.Name }`. `launch` is sent even when empty or spent. The CLI reads `place` but does nothing with it.
+4. **`hello`.** When the socket opens, the plugin sends `{ type: "hello", protocol: 2, launch: launchKey, place: game.Name }`. `launch` is sent even when empty or spent. The CLI reads `place` but does nothing with it.
 
    Incoming messages are queued in `inbox` and handled one at a time, in order. A handler that throws notes `tether stopped at "{type}": {problem}` as an error, clears `reconnectTo` and leaves. A message whose `type` has no handler is ignored.
 
@@ -2492,9 +2528,9 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
 
    ```text
    on hello { protocol, launch }:
-       if protocol != wire::PROTOCOL (1):
-           fail "the plugin speaks protocol {protocol} and this tether speaks 1; run `tether plugin install`, then restart Studio"
-       send welcome { protocol: 1, project: setting.project, session: self.number,
+       if protocol != wire::PROTOCOL (2):
+           fail "the plugin speaks protocol {protocol} and this tether speaks 2; run `tether plugin install`, then restart Studio"
+       send welcome { protocol: 2, project: setting.project, session: self.number,
                       mode: setting.mode.name(), refs: reflection::classes_with_references() }
        built_at = if launch == setting.built.key and not setting.built.claimed:
                       setting.built.claimed = true
@@ -2518,11 +2554,11 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
    anchors(tree):
        waiting = [(root, path [])] if the root is fixed in place, else []
        while (id, path) = waiting.pop():                        # depth first, in child order
-           names = []
+           names = []; terrain = false
            for child in tree.children(id):
                if child is fixed in place: waiting.push((child, path + [{ name, class }]))
-               else: names.push(child.name)
-           anchors.push(Anchor { id, path, open: tree.is_open(id), names })
+               else: names.push(child.name); terrain |= child.class == "Terrain"
+           anchors.push(Anchor { id, path, open: tree.is_open(id), names, terrain })
 
    pull(tree, bytes):
        asked = [anchor.id for anchor in anchors(tree)]
@@ -2532,7 +2568,7 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
 
    </details>
 
-   A class is fixed in place when the reflection database tags it a service, or it is `DataModel`, `StarterPlayerScripts` or `StarterCharacterScripts`. The root `DataModel` is the anchor with the empty path; each service in the tree is an anchor whose path is one step. `names` lists the anchor's [loose children](#loose-child). `open` is whether the anchor is an [open node](#open-node).
+   A class is fixed in place when the reflection database tags it a service, or it is `DataModel`, `StarterPlayerScripts` or `StarterCharacterScripts`. The root `DataModel` is the anchor with the empty path; each service in the tree is an anchor whose path is one step. `names` lists the anchor's [loose children](#loose-child). `open` is whether the anchor is an [open node](#open-node). `terrain` is whether one of them is a `Terrain`, which is the only way a terrain is walked ([Syncing the terrain](#syncing-the-terrain)).
 
 8. **Plugin, `handlers.pull`, `Upload.pull`** (`plugin/Upload.luau`, `Walk.luau`, `NeverSynced.luau`).
 
@@ -2546,7 +2582,8 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
            if instance:
                binding.bind(anchor.id, instance)                  # anchors are bound now, before bind
                for child in instance:GetChildren():
-                   leftOut = neverSynced.is(child)
+                   isSyncedTerrain = anchor.terrain and child:IsA("Terrain")
+                   leftOut = (neverSynced.is(child) and not isSyncedTerrain)
                              or neverSynced.isService(child)
                              or (anchor.open and child.Name not in anchor.names)
                    if not leftOut:
@@ -2562,7 +2599,7 @@ Messages 3 to 10 are each one wire [frame](#frame): a JSON [header](#header) who
    </details>
 
    - `resolved(path)` starts at `game`. Directly under `game` a step is `game:GetService(class)`, falling back to `game:FindFirstChild(name)` if that call fails; below that it is `FindFirstChildOfClass(class)`, else `FindFirstChild(name)`. Any step that finds nothing gives `found: false`.
-   - [Never synced](#never-synced): an instance whose `Archivable` is false, whose class is `Terrain`, `StarterPlayerScripts` or `StarterCharacterScripts`, or that is `workspace.CurrentCamera`. A never-synced instance is left out with everything below it. A service is never walked as a child; the services the tree holds are anchors of their own.
+   - [Never synced](#never-synced): an instance whose `Archivable` is false, whose class is `Terrain`, `StarterPlayerScripts`, `StarterCharacterScripts` or `TouchTransmitter`, or that is `workspace.CurrentCamera`. A never-synced instance is left out with everything below it, except the terrain of an anchor whose `terrain` is true. A service is never walked as a child; the services the tree holds are anchors of their own.
    - Under an open anchor, a child the tree does not name is not walked, uploaded or touched at all.
    - `Walk.of` lists the root and its kept descendants depth first, parent before children, in `GetChildren` order. The shape is, in that same order, the number of kept children of each instance. The plugin keeps each walk's instance list in `walks`, keyed by anchor id; `bind` will address instances by their position in it.
    - All roots of all anchors go into one payload, in the order they were listed.
@@ -2894,7 +2931,7 @@ Every failure below drops the window: the CLI prints `error: Studio: {problem}` 
 
 | Problem | Raised in |
 | --- | --- |
-| `the plugin speaks protocol {n} and this tether speaks 1; run `tether plugin install`, then restart Studio` | `hello` |
+| `the plugin speaks protocol {n} and this tether speaks 2; run `tether plugin install`, then restart Studio` | `hello` |
 | `the plugin sent a tree nobody asked for` | `tree` in state `Greeting` or `Live` |
 | `the plugin sent a part of the place nobody asked for` | `uploaded`: an anchor id not in the last pull, or no longer in the tree |
 | `the plugin listed more instances than it sent` | `uploaded`: fewer roots in the payload than listed |
@@ -3203,7 +3240,9 @@ While `tether serve` runs, a file saved under the project is reread, turned into
         for updated in header.updated:
             instance = Binding.instance(updated.id); skip if not bound
             carrier  = roots[updated.carrier + 1] if updated.carrier is set
-            if updated.replace and carrier: replace(instance, carrier, updated.id); continue
+            if updated.replace and carrier:
+                if instance and carrier are both Terrain: Terrain.load(instance, carrier)   # then go on below
+                else: replace(instance, carrier, updated.id); continue
             if updated.name:        set(instance, "Name", updated.name)
             for property, tagged in updated.values:
                 decoded = Values.decode(tagged)
@@ -3426,7 +3465,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
 
    ```text
    arm(setting):
-       stop()                                   # disconnect, clear every set, generation += 1
+       stop()                                   # disconnect, clear every set, forget the terrain's bytes, generation += 1
        generation += 1; armed = generation
        game.ItemChanged(instance, property):
            if property == "Parent" or expect.explains(instance, property, current value): ignore
@@ -3466,6 +3505,9 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
    ```text
    flush():
        if setting == nil or not live or awaiting != nil: return
+       if workspace.Terrain is bound and Terrain.changed(it):  # serializes, at most once per interval
+           return if capture was stopped meanwhile
+           dirty[workspace.Terrain] = true
        for instance, watching in watched:                      # selected, bound
            if tagsOf(instance) != watching.tags: watching.tags = it; dirty[instance] = true
        if dirty, fresh, leaving and arriving are all empty: return
@@ -3528,8 +3570,9 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
 
    ```text
    copy(instance, parentId):
-       made = shallowCopy(instance) or return          # a failed copy is skipped without a word
-       copies += made
+       copied = instance if it is a Terrain             # serialized as it is, children and all
+                else shallowCopy(instance) or return   # a failed copy is skipped without a word
+       copies += copied                                # only shallow copies are destroyed after sending
        listed += { id = binding.id(instance), parent = parentId, refs = refsOf(instance) }
        scheduler.breathe()
 
@@ -3548,7 +3591,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
 
    </details>
 
-   A copy carries the instance's own properties, name, `Source`, attributes and tags, never its children: `Source`, attributes and tags are set on it by hand after `Instance.fromExisting`. References are sent beside it as ids, because each copy is serialized without the instances it points at; `0` means "points at nothing, or at something unbound".
+   A copy carries the instance's own properties, name, `Source`, attributes and tags, never its children (the terrain, serialized as it is, carries them too, and the CLI ignores them): `Source`, attributes and tags are set on it by hand after `Instance.fromExisting`. References are sent beside it as ids, because each copy is serialized without the instances it points at; `0` means "points at nothing, or at something unbound".
 
 5. **`send(header, payload)`** (Session.luau) encodes the frame with `frame.encode` (plugin/Frame.luau): a 4-byte little-endian length of the JSON header, the header from `HttpService:JSONEncode`, then the payload bytes. The fields are listed in [The `change` message](#the-change-message).
 
@@ -3778,7 +3821,7 @@ Its use is moving a project to tether from files tether cannot read, such as a R
            roots = children of found, without:
                a service, when found is the place's root
                a child whose name anchor.names lacks, when anchor.open
-               a never-synced child
+               a never-synced child, unless it is a Terrain and anchor.terrain
            prune(root) for each root                         # destroys never-synced descendants
            anchored += Anchored { id: anchor.id, roots }
 
@@ -4205,7 +4248,7 @@ Where `--open` writes the place: `<cache>/<project key as 16 hex digits>/<projec
 
 #### never synced
 
-What `NeverSynced.is` excludes on the Studio side: an instance with `Archivable` off, `Terrain`, `StarterPlayerScripts`, `StarterCharacterScripts`, `TouchTransmitter`, and `Workspace.CurrentCamera`. A `TouchTransmitter` is the `TouchInterest` Studio creates under the handle of a tool or an accessory; `GetChildren` lists it and `SerializeInstancesAsync` leaves it out, so walking it would make the [shape](#shape) of the walk differ from the bytes. A never-synced instance is not walked, uploaded or captured.
+What `NeverSynced.is` excludes on the Studio side: an instance with `Archivable` off, `Terrain`, `StarterPlayerScripts`, `StarterCharacterScripts`, `TouchTransmitter`, and `Workspace.CurrentCamera`. A `TouchTransmitter` is the `TouchInterest` Studio creates under the handle of a tool or an accessory; `GetChildren` lists it and `SerializeInstancesAsync` leaves it out, so walking it would make the [shape](#shape) of the walk differ from the bytes. A never-synced instance is not walked, uploaded or captured. The one exception is a terrain the project names under an anchor ([Syncing the terrain](#syncing-the-terrain)).
 
 #### capture
 
