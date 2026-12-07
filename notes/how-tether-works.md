@@ -319,13 +319,14 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
 
    The model's root gets the only [source](#source); the instances inside the file have none. The name rule is in [Names](#names-and-stems).
 
-10. **Turn the description into a [fragment](#fragment).** `Files::first` calls `Files::taken(described, tree: none)`:
+10. **Turn the description into a [fragment](#fragment).** `Files::first` calls `Files::taken(described, standing: none)`:
 
     ```text
-    Files::taken(described, tree):
+    Files::taken(described, standing):                 # standing: none, or Standing { tree, under }
         fragment = Fragment::empty()                   # a WeakDom whose root is a holder Folder
         root = fragment.add(described.root)            # referents from the builders are kept
-        links = links::resolved(fragment.dom, elsewhere: id -> tree?.referent(linked[id]))
+        each script's Source = requires::with_game_paths(...)?    # see "Require aliases"
+        links = links::resolved(fragment.dom, elsewhere: id -> standing?.tree.referent(linked[id]))
         fragment.unknown = described.unknown           # referent -> [property]
         fragment.open    = described.open              # referents
         self.seen  += described.seen
@@ -334,7 +335,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
         return Taken { fragment, root, arriving: Arriving { sources: described.sources, links } }
     ```
 
-    On the first read `tree` is none, so `elsewhere` finds nothing and every [link](#link) resolves inside the project or stays an attribute (see [Links](#links)).
+    On the first read `standing` is none, so `elsewhere` finds nothing and every [link](#link) resolves inside the project or stays an attribute (see [Links](#links)).
 
 11. **Wrap it as a change.** `Files::first` returns a [change](#change):
 
@@ -535,6 +536,54 @@ nearest(from, holders):
 An id that several instances carry comes from copying: a model copied in Studio under a tool that leaves the attributes there, or a folder copied on disk. `nearest` gives each pointer the holder in the smallest subtree around it, so a copy's references stay inside the copy, as a duplicate made in Studio keeps them. When that subtree holds more than one holder, nothing says which was meant: the reference is left unresolved and `elsewhere` is not asked.
 
 Text is a `String`, or a `BinaryString` that is valid UTF-8. A reference left unresolved keeps its `Rojo_Target_` attribute; `Files::taken` does nothing more with `unresolved`, and `unpack` removes those attributes ([`tether unpack`](#tether-unpack), step 3). Because the whole project is one fragment, a reference between any two files of the project resolves on the first read. The returned links travel in `arriving` and `Files::settled` records them, so a later reread of one file can resolve `elsewhere` through `linked` and the tree.
+
+#### Require aliases
+
+Studio resolves `@game` and `@self` in a string require and no alias a project defines, so a script file's `require("@packages/Signal")` cannot run there as written. The files view (`cli/src/files/requires.rs`) respells such a require each time a script crosses between a file and the [tree](#tree): the tree, every window and a built place hold `@game` paths, and script files hold [aliases](#alias). Scripts inside a model file are not files, so they keep `@game` paths.
+
+<details>
+<summary><code>Files::taken, for each (referent, source) in described.sources whose form is Script:</code></summary>
+
+```text
+Files::taken, for each (referent, source) in described.sources whose form is Script:
+    aliases = self.aliases.in_game(source.file(), game_path)   # a .luaurc that is not JSON: Err "<file>: <problem>"
+    Source  = requires::with_game_paths(Source, aliases), when that changes it
+
+Aliases::in_game(file, game_path):
+    for alias in seen_from(the folder of file):                # nearest .luaurc first, each name once
+        kept as InGame { name, path: game_path(alias.folder) } when there is a path
+
+Aliases::seen_from(folder):                                    # remembered per folder
+    own = the "aliases" of folder/.luaurc, each Alias { name, folder: normalized(folder/value) },
+          without `game` and `self`; the file is added to Aliases.files
+    return own + seen_from(the parent of folder), leaving out names own already has (case ignored)
+
+game_path(folder), while reading:
+    folder is a source or a nested project's entry in this read ->
+        the names from that instance up to the fragment's root
+        the fragment is the whole place: without the root's own name
+        otherwise: the names below the root of the instance it goes under, then these
+    else, when there is a tree -> tree.names_below_root(by_path[folder])
+    requires::game_path joins the names with "/"; none when there are no names or a name holds "/"
+
+requires::with_game_paths(source, aliases):
+    for each require of "@name" or "@name/rest" whose name is an alias's (case ignored):
+        the text becomes "@game/<alias.path>" or "@game/<alias.path>/rest"
+
+requires::with_aliases(source, aliases):
+    for each require of "@game/<path>":
+        alias = the alias whose path is <path> or a prefix of it that ends at a "/":
+                the longest, and of equals the nearest
+        the text becomes "@<alias.name>" and what follows the prefix
+```
+
+</details>
+
+- **Which requires.** `requires::required` reads the source as tokens, skipping comments, quoted text, long brackets and the text of an interpolated string, and takes a `require` that is not a field or a method (`loader.require`, `loader:require`), followed by one quoted string with no escapes, alone in its parentheses or with no parentheses. Anything else, such as `require("@packages/" .. name)`, is left as written.
+- **Which alias.** Luau reads the nearest `.luaurc` that defines the name, so a Wally package whose own `.luaurc` sets `packages` to `./` has `@packages/Promise` respelled to the package's own folder in `_Index`. Only what follows `@name` is copied, name for name, so it is right wherever file names are instance names: not below a name written with `_` or `~2` (see [Names and stems](#names-and-stems)).
+- **Left alone.** `./` and `../` requires and `@self`, which mean the same on both sides; an alias whose folder is not in the tree (`@lune`); a `@game` path no alias covers.
+- **Writing.** `Files::wanted` passes a script's `Source` through `requires::with_aliases` with the aliases seen from its file, each placed by `tree.names_below_root(by_path[alias.folder])`. A `@game` path a person typed into a file is therefore written back as the alias once the script is written, and a path two aliases cover is written with the deeper one. Reading that file again gives the same `Source`.
+- **A changed `.luaurc`.** The aliases are read once per folder and kept. `Files::changed` answers a `.luaurc` path with the note `<path> changed; restart tether to use it`, and `Files::watched` adds every `.luaurc` that was read to the watched paths.
 
 #### Failures
 
@@ -1239,7 +1288,7 @@ alone(id):                                     # an alone owner
 | --- | --- |
 | `Project` | Nothing. |
 | `Directory` | Its meta file `folder/init.meta.json`, with `className` unless the class is `Folder` or the project node gives a `$className` (a service the project only gives a `$path` has its class written, although reading could infer it from the name); and `folder/.gitkeep` (empty) only when there is no meta file and the instance has no children, else `None` for it. |
-| `Script(kind)` | The file, from `Source` (empty when absent), through `script::written`: if the file on disk has any `\r\n`, every line ending is written as `\r\n`, else the text as it is. And the meta file, leaving out `Source`, and `RunContext` when it equals what the ending implies. |
+| `Script(kind)` | The file, from `Source` (empty when absent) with its `@game` requires written as aliases (see [Require aliases](#require-aliases)), through `script::written`: if the file on disk has any `\r\n`, every line ending is written as `\r\n`, else the text as it is. And the meta file, leaving out `Source`, and `RunContext` when it equals what the ending implies. |
 | `Model` | The model file, and for a nested model a meta file. See [Model files](#writing-files-model-files). |
 
 ##### Writing files: meta files
@@ -1723,7 +1772,8 @@ Writes a [sourcemap](#sourcemap): the [project](#project)'s [tree](#tree) as JSO
 
    ```text
    Files::watched():
-       roots = [project.file] + the path of every source whose form is not Project
+       roots = [project.file] + every .luaurc that was read
+               + the path of every source whose form is not Project
        return watch::covering(roots)        # sorted, without duplicates,
                                             # dropping any path inside another kept path
    ```
@@ -2060,7 +2110,7 @@ Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confi
 
    </details>
 
-   `files.watched()` is the project file plus the path of every [source](#source) whose [form](#form) is not `Project`, reduced by `watch::covering` to the paths no other listed path contains. Directories are watched recursively. The roots are fixed here; `files_changed` never adds one. `watch::start` gathers raw events (ignoring access events) into batches: a batch closes after 30 ms without a new path or 250 ms after its first path, and is sorted and de-duplicated before it is posted. Any error from `watch::start` ends start-up.
+   `files.watched()` is the project file, every `.luaurc` that was read, and the path of every [source](#source) whose [form](#form) is not `Project`, reduced by `watch::covering` to the paths no other listed path contains. Directories are watched recursively. The roots are fixed here; `files_changed` never adds one. `watch::start` gathers raw events (ignoring access events) into batches: a batch closes after 30 ms without a new path or 250 ms after its first path, and is sorted and de-duplicated before it is posted. Any error from `watch::start` ends start-up.
 
 4. **`commands::serve::opened`** builds the place with a [launch key](#launch-key) and opens it in Studio, so that the window it opens connects by itself and can skip the upload ([binding by shape](#binding-by-shape)).
 
@@ -2915,6 +2965,8 @@ While `tether serve` runs, a file saved under the project is reread, turned into
        entries = []
        for path in paths:
            path = as_spelled_on_disk(path)
+           if path is named .luaurc:
+               notes += "<path> changed; restart tether to use it", once; skip
            now = hash of the file's bytes, or None when it cannot be read (gone, a directory)
            was = seen[path]
            if path is a file and now == was: skip              # contents unchanged
@@ -2984,10 +3036,10 @@ While `tether serve` runs, a file saved under the project is reread, turned into
        (Some(id), None)    -> Change { base, patch: removed = [id] }
        (None, Some(d))     ->
            parent = by_path[parent folder of entry], else Ok(None)
-           taken  = taken(d, tree)
+           taken  = taken(d, Standing { tree, under: parent })?
            Change { base, patch: added = [{ parent, root: taken.root }], taken.fragment, taken.arriving }
        (Some(id), Some(d)) ->
-           taken = taken(d, tree)
+           taken = taken(d, Standing { tree, under: the parent of id, none when id is the root })?
            difference = compare(tree, id, taken.fragment, taken.root)
            for (referent, source) in taken.arriving.sources:
                paired node -> record(its id, source, base)     # already in the tree: record now
@@ -3806,6 +3858,10 @@ A file whose [stem](#stem) is `init` and whose [kind](#kind) is a script or a mo
 #### stem
 
 A file name without its [ending](#ending); for a [nested](#nested) instance, the folder's name. Reading takes the instance's name from the stem unless a [meta file](#meta-file) gives a `name`. Writing goes the other way: `names::stem` turns a name into a stem every filesystem accepts.
+
+#### alias
+
+A name a `.luaurc` file gives a folder under `aliases`, used in a string require as `@name/...`. `requires::Aliases` reads them; an alias whose folder is in the tree is an `InGame { name, path }`, the path being the instance's names below the root joined with `/`. See [Require aliases](#require-aliases).
 
 #### meta file
 

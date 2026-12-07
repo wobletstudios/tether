@@ -184,6 +184,16 @@ impl Tree {
         names.join(".")
     }
 
+    pub fn names_below_root(&self, id: Id) -> Vec<&str> {
+        let mut names: Vec<&str> = std::iter::successors(Some(id), |&at| self.parent(at))
+            .filter(|&at| Some(at) != self.root())
+            .filter_map(|at| self.instance(at))
+            .map(|instance| instance.name.as_str())
+            .collect();
+        names.reverse();
+        names
+    }
+
     pub fn apply(&mut self, patch: Patch, fragment: &mut Fragment) -> Applied {
         let mut applied = Applied::default();
         for added in patch.added {

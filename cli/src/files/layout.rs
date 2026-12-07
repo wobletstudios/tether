@@ -182,13 +182,8 @@ impl Layout<'_> {
     }
 
     fn is_one_model(&self, id: Id) -> bool {
-        let mut names: Vec<&str> = std::iter::successors(Some(id), |&at| self.tree.parent(at))
-            .filter(|&at| Some(at) != self.tree.root())
-            .filter_map(|at| self.tree.instance(at))
-            .map(|instance| instance.name.as_str())
-            .collect();
-        names.reverse();
-        self.project.is_one_model(&names.join("/"))
+        self.project
+            .is_one_model(&self.tree.names_below_root(id).join("/"))
     }
 
     fn holds_a_script(&self, id: Id) -> bool {

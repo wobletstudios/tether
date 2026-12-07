@@ -4,6 +4,7 @@ pub mod layout;
 pub mod links;
 pub mod names;
 pub mod read;
+pub mod requires;
 pub mod watch;
 pub mod write;
 
@@ -12,8 +13,9 @@ use crate::core::compare::compare;
 use crate::core::journal::Revision;
 use crate::core::tree::{Added, Applied, Fragment, HOLDER, Id, Patch, Tree};
 use crate::project::Project;
+use forms::script::SOURCE;
 use forms::{Form, Kind, Source};
-use rbx_dom_weak::types::Ref;
+use rbx_dom_weak::types::{Ref, Variant};
 use read::{Described, Nested, Reader, file_name, hash};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -34,6 +36,7 @@ pub struct Files<'a> {
     link_of: HashMap<Id, String>,
     linked: HashMap<String, Id>,
     newly_linked: Vec<Id>,
+    aliases: requires::Aliases,
     pub lost: Vec<(PathBuf, Lost)>,
 }
 
@@ -74,6 +77,7 @@ impl<'a> Files<'a> {
             link_of: HashMap::new(),
             linked: HashMap::new(),
             newly_linked: Vec::new(),
+            aliases: requires::Aliases::default(),
             lost: Vec::new(),
         }
     }
@@ -83,7 +87,7 @@ impl<'a> Files<'a> {
             project: self.project,
         }
         .whole()?;
-        let taken = self.taken(described, None);
+        let taken = self.taken(described, None)?;
         Ok(Change {
             base: 0,
             patch: Patch {
@@ -100,6 +104,7 @@ impl<'a> Files<'a> {
 
     pub fn watched(&self) -> Vec<PathBuf> {
         let mut roots: Vec<PathBuf> = self.project_files.iter().cloned().collect();
+        roots.extend(self.aliases.files.iter().cloned());
         roots.extend(
             self.sources
                 .values()
@@ -114,6 +119,13 @@ impl<'a> Files<'a> {
         let mut entries: Vec<PathBuf> = Vec::new();
         for path in paths {
             let path = &self.as_spelled_on_disk(path);
+            if file_name(path) == requires::SETTINGS {
+                let note = format!("{} changed; restart tether to use it", path.display());
+                if !changes.notes.contains(&note) {
+                    changes.notes.push(note);
+                }
+                continue;
+            }
             let now = fs::read(path).ok().map(|bytes| hash(&bytes));
             let was = self.seen.get(path).copied();
             if path.is_file() && now == was {
@@ -250,9 +262,65 @@ impl<'a> Files<'a> {
         self.in_step_at.insert(id, revision);
     }
 
-    fn taken(&mut self, described: Described, tree: Option<&Tree>) -> Taken {
+    fn taken(&mut self, described: Described, standing: Option<Standing>) -> Result<Taken, String> {
         let mut fragment = Fragment::empty();
         let root = fragment.add(described.root);
+        let arriving_at: HashMap<&Path, Ref> = described
+            .sources
+            .iter()
+            .filter(|(_, source)| source.form != Form::Project)
+            .map(|(referent, source)| (source.path.as_path(), *referent))
+            .chain(
+                described
+                    .nested
+                    .iter()
+                    .map(|nested| (nested.entry.as_path(), nested.root)),
+            )
+            .collect();
+        let above_the_root: Option<Vec<&str>> = standing
+            .as_ref()
+            .and_then(|standing| Some(standing.tree.names_below_root(standing.under?)));
+        let mut for_studio: Vec<(Ref, String)> = Vec::new();
+        for (referent, source) in &described.sources {
+            let (Form::Script(_), Some(file)) = (source.form, source.file()) else {
+                continue;
+            };
+            let aliases = self.aliases.in_game(&file, |folder| {
+                if let Some(&arriving) = arriving_at.get(folder) {
+                    let mut names: Vec<&str> = fragment
+                        .dom
+                        .ancestors_of(arriving)
+                        .filter(|instance| instance.referent() != fragment.dom.root_ref())
+                        .map(|instance| instance.name.as_str())
+                        .collect();
+                    names.reverse();
+                    return match &above_the_root {
+                        Some(above) => requires::game_path(above.iter().copied().chain(names)),
+                        None => requires::game_path(names.into_iter().skip(1)),
+                    };
+                }
+                let standing = standing.as_ref()?;
+                let id = *self.by_path.get(folder)?;
+                requires::game_path(standing.tree.names_below_root(id))
+            })?;
+            let written = fragment
+                .dom
+                .get_by_ref(*referent)
+                .and_then(|instance| instance.properties.get(&SOURCE.into()));
+            if let Some(Variant::String(written)) = written
+                && let Some(respelled) = requires::with_game_paths(written, &aliases)
+            {
+                for_studio.push((*referent, respelled));
+            }
+        }
+        for (referent, respelled) in for_studio {
+            if let Some(instance) = fragment.dom.get_by_ref_mut(referent) {
+                instance
+                    .properties
+                    .insert(SOURCE.into(), Variant::String(respelled));
+            }
+        }
+        let tree = standing.as_ref().map(|standing| standing.tree);
         let links = links::resolved(&mut fragment.dom, &|link| {
             tree?.referent(*self.linked.get(link)?)
         })
@@ -263,7 +331,7 @@ impl<'a> Files<'a> {
         self.lost
             .retain(|(path, _)| !described.lost.iter().any(|(reread, _)| reread == path));
         self.lost.extend(described.lost);
-        Taken {
+        Ok(Taken {
             fragment,
             root,
             arriving: Arriving {
@@ -271,7 +339,7 @@ impl<'a> Files<'a> {
                 links,
                 nested: described.nested,
             },
-        }
+        })
     }
 
     fn entry_of(&self, path: &Path) -> Option<PathBuf> {
@@ -358,7 +426,13 @@ impl<'a> Files<'a> {
                 else {
                     return Ok(None);
                 };
-                let taken = self.taken(described, Some(tree));
+                let taken = self.taken(
+                    described,
+                    Some(Standing {
+                        tree,
+                        under: Some(parent),
+                    }),
+                )?;
                 Ok(Some(Change {
                     base,
                     patch: Patch {
@@ -377,7 +451,13 @@ impl<'a> Files<'a> {
                     mut fragment,
                     root,
                     arriving,
-                } = self.taken(described, Some(tree));
+                } = self.taken(
+                    described,
+                    Some(Standing {
+                        tree,
+                        under: tree.parent(id).filter(|_| Some(id) != tree.root()),
+                    }),
+                )?;
                 let difference = compare(tree, id, &fragment, root);
                 let paired: HashMap<Ref, Id> = difference
                     .pairs
@@ -406,6 +486,11 @@ impl<'a> Files<'a> {
             }
         }
     }
+}
+
+struct Standing<'a> {
+    tree: &'a Tree,
+    under: Option<Id>,
 }
 
 struct Taken {
@@ -746,5 +831,126 @@ pub mod tests {
                 .property(&format!("{SHARED}.Maths"), "Source")
                 .is_some()
         );
+    }
+
+    const PLACE_WITH_PACKAGES: &str = r#"{
+        "name": "game",
+        "tree": {
+            "$className": "DataModel",
+            "ReplicatedStorage": {
+                "Shared": { "$path": "src" },
+                "Packages": { "$path": "Packages" }
+            }
+        }
+    }"#;
+
+    fn with_aliases() -> TempDir {
+        laid_out(&[
+            (
+                ".luaurc",
+                br#"{ "aliases": { "packages": "./Packages/", "shared": "src", "lune": "~/.lune/" } }"#,
+            ),
+            (
+                "src/Maths.luau",
+                b"local Signal = require(\"@packages/Signal\")\nlocal fs = require(\"@lune/fs\")\nreturn require(\"@shared/Things/Deep\")\n",
+            ),
+            ("src/Things/Deep.luau", b"return 2\n"),
+            ("Packages/Signal.luau", b"return {}\n"),
+            (
+                "Packages/_Index/signal/.luaurc",
+                br#"{ "aliases": { "packages": "./" } }"#,
+            ),
+            (
+                "Packages/_Index/signal/signal/init.luau",
+                b"return require(\"@packages/Promise\")\n",
+            ),
+        ])
+    }
+
+    fn source(synced: &Synced, path: &str) -> String {
+        match synced.property(&format!("game.ReplicatedStorage.{path}"), "Source") {
+            Some(Variant::String(source)) => source,
+            other => panic!("{path} has the source {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_require_through_an_alias_is_read_as_the_game_path_of_the_alias_folder() {
+        let folder = with_aliases();
+        let project = project(&folder, PLACE_WITH_PACKAGES);
+        let synced = started(&project);
+
+        assert_eq!(
+            source(&synced, "Shared.Maths"),
+            "local Signal = require(\"@game/ReplicatedStorage/Packages/Signal\")\nlocal fs = require(\"@lune/fs\")\nreturn require(\"@game/ReplicatedStorage/Shared/Things/Deep\")\n"
+        );
+        assert_eq!(
+            source(&synced, "Packages._Index.signal.signal"),
+            "return require(\"@game/ReplicatedStorage/Packages/_Index/signal/Promise\")\n"
+        );
+    }
+
+    #[test]
+    fn a_file_read_again_has_its_aliases_respelled_from_where_the_folders_now_stand() {
+        let folder = with_aliases();
+        let project = project(&folder, PLACE_WITH_PACKAGES);
+        let mut synced = started(&project);
+
+        write(
+            &folder,
+            "src/Maths.luau",
+            b"return require(\"@packages/Signal\")\n",
+        );
+        write(
+            &folder,
+            "src/New/Fresh.luau",
+            b"return require(\"@shared/New/Other\")\n",
+        );
+        write(
+            &folder,
+            "Packages/_Index/signal/signal/init.luau",
+            b"return require(\"@packages/Other\")\n",
+        );
+        synced.touch(
+            &folder,
+            &["src/Maths.luau", "src/New", "Packages/_Index/signal"],
+        );
+
+        assert_eq!(
+            source(&synced, "Shared.Maths"),
+            "return require(\"@game/ReplicatedStorage/Packages/Signal\")\n"
+        );
+        assert_eq!(
+            source(&synced, "Shared.New.Fresh"),
+            "return require(\"@game/ReplicatedStorage/Shared/New/Other\")\n"
+        );
+        assert_eq!(
+            source(&synced, "Packages._Index.signal.signal"),
+            "return require(\"@game/ReplicatedStorage/Packages/_Index/signal/Other\")\n"
+        );
+    }
+
+    #[test]
+    fn a_changed_alias_file_is_watched_and_asks_for_a_restart() {
+        let folder = with_aliases();
+        let project = project(&folder, PLACE_WITH_PACKAGES);
+        let mut synced = started(&project);
+        let aliases = folder.path().canonicalize().unwrap().join(".luaurc");
+
+        let changes = synced.files.changed(
+            &[aliases.clone(), aliases.clone()],
+            &synced.core.tree,
+            synced.core.journal.revision(),
+        );
+
+        assert_eq!(
+            changes.notes,
+            [format!(
+                "{} changed; restart tether to use it",
+                aliases.display()
+            )]
+        );
+        assert!(changes.changes.is_empty());
+        assert!(synced.files.watched().contains(&aliases));
     }
 }

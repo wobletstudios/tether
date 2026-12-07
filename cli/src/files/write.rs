@@ -4,6 +4,7 @@ use super::forms::{Form, KEPT_EMPTY, Source, meta, model};
 use super::layout::{Layout, Placed, stem_of};
 use super::links;
 use super::read::{self, file_name, hash};
+use super::requires;
 use crate::binary::patch;
 use crate::core::Rejected;
 use crate::core::journal::Revision;
@@ -682,7 +683,7 @@ impl Files<'_> {
             }
             Form::Script(kind) => {
                 let file = source.file().ok_or("a script without a file")?;
-                let text = match instance.properties.get(&SOURCE.into()) {
+                let text_in_studio = match instance.properties.get(&SOURCE.into()) {
                     Some(Variant::String(text)) => text.as_str(),
                     _ => "",
                 };
@@ -707,6 +708,11 @@ impl Files<'_> {
                     },
                     kept_in_meta.iter().copied(),
                 );
+                let aliases = self.aliases.in_game(&file, |folder| {
+                    requires::game_path(tree.names_below_root(*self.by_path.get(folder)?))
+                })?;
+                let text_with_aliases = requires::with_aliases(text_in_studio, &aliases);
+                let text = text_with_aliases.as_deref().unwrap_or(text_in_studio);
                 let existing = fs::read(&file).ok();
                 let bytes = script::written(text, existing.as_deref());
                 Ok(vec![(file, Some(bytes)), (source.meta(), meta)])
@@ -1826,5 +1832,54 @@ mod tests {
             on_disk(&folder),
             ["src/Car.rbxm", "src/Maths.luau", "src/Things/Deep.luau"]
         );
+    }
+
+    #[test]
+    fn a_game_path_from_studio_is_written_with_the_alias_that_covers_it() {
+        let folder = laid_out(&[
+            (".luaurc", br#"{ "aliases": { "shared": "./src" } }"#),
+            ("src/Maths.luau", b"return 1\n"),
+            ("src/Things/Deep.luau", b"return 2\n"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let maths = named(&synced.core.tree, &format!("{SHARED}.Maths"));
+        let on_disk = |path: &str| fs::read_to_string(folder.path().join(path)).unwrap();
+
+        from_studio(
+            &mut synced,
+            set(
+                maths,
+                "Source",
+                Variant::String(
+                    "local Deep = require(\"@game/ReplicatedStorage/Shared/Things/Deep\")\nreturn require(\"@game/Workspace/Elsewhere\")\n"
+                        .to_string(),
+                ),
+            ),
+            Fragment::empty(),
+        );
+
+        assert_eq!(
+            on_disk("src/Maths.luau"),
+            "local Deep = require(\"@shared/Things/Deep\")\nreturn require(\"@game/Workspace/Elsewhere\")\n"
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+
+        added(
+            &mut synced,
+            &format!("{SHARED}.Things"),
+            InstanceBuilder::new("ModuleScript")
+                .with_name("New")
+                .with_property(
+                    "Source",
+                    "return require(\"@game/ReplicatedStorage/Shared/Maths\")\n",
+                ),
+        );
+
+        assert_eq!(
+            on_disk("src/Things/New.luau"),
+            "return require(\"@shared/Maths\")\n"
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
     }
 }
