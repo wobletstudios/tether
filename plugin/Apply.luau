@@ -7,6 +7,7 @@ local binding = require("./Binding")
 local expect = require("./Expect")
 local runs = require("./Runs")
 local scheduler = require("./Scheduler")
+local terrain = require("./Terrain")
 local values = require("./Values")
 local walk = require("./Walk")
 
@@ -130,8 +131,14 @@ function apply.patch(header: any, payload: buffer?): Outcome
         end
         local carrier: Instance? = if updated.carrier ~= nil then roots[updated.carrier + 1] else nil
         if updated.replace and carrier ~= nil then
-            replace(instance, carrier, updated.id)
-            continue
+            -- Studio holds exactly one terrain and cannot make or reparent another, so a
+            -- replacement is pasted into it and its other properties are set as usual.
+            if instance:IsA("Terrain") and carrier:IsA("Terrain") then
+                terrain.load(instance, carrier)
+            else
+                replace(instance, carrier, updated.id)
+                continue
+            end
         end
 
         if updated.name ~= nil then
