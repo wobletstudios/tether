@@ -30,6 +30,7 @@ local function studioColors(scope: flux.Scope, studioTheme: flux.UsedAs<StudioTh
 
     return {
         background = color(Enum.StudioStyleGuideColor.MainBackground),
+        cardBackground = color(Enum.StudioStyleGuideColor.InputFieldBackground),
         border = color(Enum.StudioStyleGuideColor.CheckedFieldBorder, Enum.StudioStyleGuideModifier.Disabled),
 
         text = color(Enum.StudioStyleGuideColor.MainText),

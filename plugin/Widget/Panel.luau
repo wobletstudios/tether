@@ -19,9 +19,6 @@ export type Props = {
     disconnect: () -> (),
 }
 
-local PADDING: number = 12
-local GAP: number = 12
-
 local SCROLL_BAR_THICKNESS: number = 6
 local SCROLL_BAR_TRANSPARENCY: number = 0.65
 
@@ -35,6 +32,8 @@ local function panel(scope: flux.Scope, props: Props): Frame
         return status == "offline" or status == "searching"
     end)
 
+    local barSpace: number = theme.buttonHeight + theme.padding
+
     return scope:element "Frame" {
         Name = "Tether",
 
@@ -43,6 +42,12 @@ local function panel(scope: flux.Scope, props: Props): Frame
 
         scope:element "ScrollingFrame" {
             Name = "Body",
+
+            AnchorPoint = Vector2.zero,
+            Position = UDim2.new(),
+            Size = scope:computed(function(use: flux.Use): UDim2
+                return UDim2.new(1, 0, 1, if use(looking) then 0 else -barSpace)
+            end),
 
             AutomaticCanvasSize = Enum.AutomaticSize.Y,
             CanvasSize = UDim2.new(),
@@ -54,14 +59,14 @@ local function panel(scope: flux.Scope, props: Props): Frame
             ScrollBarImageTransparency = SCROLL_BAR_TRANSPARENCY,
 
             scope:element "UIPadding" {
-                PaddingTop = UDim.new(0, PADDING),
-                PaddingBottom = UDim.new(0, PADDING),
-                PaddingLeft = UDim.new(0, PADDING),
-                PaddingRight = UDim.new(0, PADDING),
+                PaddingTop = UDim.new(0, theme.padding),
+                PaddingBottom = UDim.new(0, theme.padding),
+                PaddingLeft = UDim.new(0, theme.padding),
+                PaddingRight = UDim.new(0, theme.padding),
             },
 
             scope:element "UIListLayout" {
-                Padding = UDim.new(0, GAP),
+                Padding = UDim.new(0, theme.sectionGap),
             },
 
             header(scope, {
@@ -89,20 +94,8 @@ local function panel(scope: flux.Scope, props: Props): Frame
                 Visible = looking,
             },
 
-            scope:hydrate(textButton(scope, {
-                layoutOrder = 4,
-
-                text = DISCONNECT,
-                style = "bordered",
-                activated = props.disconnect,
-            })) {
-                Visible = scope:computed(function(use: flux.Use): boolean
-                    return not use(looking)
-                end),
-            },
-
             scope:hydrate(noticeList(scope, {
-                layoutOrder = 5,
+                layoutOrder = 4,
 
                 notices = props.notices,
             })) {
@@ -110,6 +103,30 @@ local function panel(scope: flux.Scope, props: Props): Frame
                     return #use(props.notices) > 0
                 end),
             },
+        },
+
+        scope:element "Frame" {
+            Name = "Bar",
+
+            AnchorPoint = Vector2.new(0, 1),
+            Position = UDim2.new(0, theme.padding, 1, -theme.padding),
+            Size = UDim2.new(1, -theme.padding * 2, 0, theme.buttonHeight),
+            Visible = scope:computed(function(use: flux.Use): boolean
+                return not use(looking)
+            end),
+
+            scope:element "UIListLayout" {
+                FillDirection = Enum.FillDirection.Horizontal,
+                HorizontalAlignment = Enum.HorizontalAlignment.Right,
+            },
+
+            textButton(scope, {
+                layoutOrder = 1,
+
+                text = DISCONNECT,
+                style = "bordered",
+                activated = props.disconnect,
+            }),
         },
     }
 end

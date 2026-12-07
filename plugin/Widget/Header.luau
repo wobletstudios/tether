@@ -11,8 +11,9 @@ export type Props = {
     layoutOrder: number?,
 }
 
-local HEIGHT: number = 28
-local GAP: number = 6
+local HEIGHT: number = 32
+local PILL_HEIGHT: number = 24
+local PILL_PADDING: number = 10
 local DOT_SIZE: number = 8
 
 local WORDMARK: string = "tether"
@@ -67,12 +68,22 @@ local function header(scope: flux.Scope, props: Props): Frame
             LayoutOrder = 2,
 
             AutomaticSize = Enum.AutomaticSize.X,
-            Size = UDim2.fromScale(0, 1),
+            Size = UDim2.fromOffset(0, PILL_HEIGHT),
+
+            BackgroundColor3 = tone,
+            BackgroundTransparency = theme.tintTransparency,
+
+            scope:element "UICorner" {},
+
+            scope:element "UIPadding" {
+                PaddingLeft = UDim.new(0, PILL_PADDING),
+                PaddingRight = UDim.new(0, PILL_PADDING),
+            },
 
             scope:element "UIListLayout" {
                 FillDirection = Enum.FillDirection.Horizontal,
                 VerticalAlignment = Enum.VerticalAlignment.Center,
-                Padding = UDim.new(0, GAP),
+                Padding = UDim.new(0, theme.rowGap),
             },
 
             scope:element "Frame" {
@@ -93,9 +104,9 @@ local function header(scope: flux.Scope, props: Props): Frame
                 text = scope:computed(function(use: flux.Use): string
                     return WORDS[use(props.status)]
                 end),
-                font = theme.mainFont,
-                size = theme.bodyTextSize,
-                color = colors.brightText,
+                font = theme.boldFont,
+                size = theme.smallTextSize,
+                color = tone,
             }),
         },
     }

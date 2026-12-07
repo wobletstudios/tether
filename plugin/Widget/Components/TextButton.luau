@@ -3,6 +3,7 @@ local button = require("../../Packages/Interface/Hooks/Button")
 local flux = require("../../Packages/Flux")
 local highlight = require("./Highlight")
 local outline = require("./Outline")
+local ripple = require("./Ripple")
 local theme = require("../Theme")
 
 export type Style = "solid" | "bordered"
@@ -15,8 +16,7 @@ export type Props = {
     layoutOrder: number?,
 }
 
-local HEIGHT: number = 28
-local SIDE_PADDING: number = 12
+local SIDE_PADDING: number = 15
 
 local FILL_ALPHA: { [Style]: number } = {
     solid = 0.2,
@@ -31,6 +31,13 @@ local function textButton(scope: flux.Scope, props: Props): TextButton
     local fillAlpha: number = FILL_ALPHA[props.style]
 
     local hovering: flux.Value<boolean> = scope:value(false)
+    local pressing: flux.Value<boolean> = scope:value(false)
+
+    local press: ripple.Ripple = ripple(scope, {
+        color = fillColor,
+        alpha = fillAlpha,
+        pressing = pressing,
+    })
 
     local hover: Frame = highlight(scope, {
         color = fillColor,
@@ -44,15 +51,18 @@ local function textButton(scope: flux.Scope, props: Props): TextButton
         LayoutOrder = props.layoutOrder,
 
         AutomaticSize = Enum.AutomaticSize.X,
-        Size = UDim2.fromOffset(0, HEIGHT),
+        Size = UDim2.fromOffset(0, theme.buttonHeight),
 
         button({
             hovering = hovering,
+            pressing = pressing,
 
             activated = function(): ()
                 props.activated()
             end,
         }),
+
+        press.start,
 
         if solid
             then scope:element "Frame" {
@@ -80,7 +90,7 @@ local function textButton(scope: flux.Scope, props: Props): TextButton
 
             Text = props.text,
             TextScaled = false,
-            TextSize = theme.bodyTextSize,
+            TextSize = theme.mediumTextSize,
             FontFace = theme.mainFont,
             TextColor3 = if solid then theme.onBrand else colors.buttonText,
 
@@ -91,6 +101,8 @@ local function textButton(scope: flux.Scope, props: Props): TextButton
 
             if solid then scope:element "UIGradient" { Color = theme.onBrandGradient } else nil,
         },
+
+        scope:hydrate(press.layer) { ZIndex = 4 },
     }
 end
 
