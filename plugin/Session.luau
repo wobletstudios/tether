@@ -16,14 +16,23 @@ local SECONDS_BETWEEN_SWEEPS: number = 3
 local SECONDS_BETWEEN_COUNTS: number = 0.5
 local MOST_NOTICES: number = 20
 local FILES_ONLY: string = "files"
+local SECONDS_SHOWING_JOINED: number = 5
 
 local session = {}
+
+type Join = {
+    started: number,
+    stepStarted: number,
+    step: string,
+    took: { string },
+}
 
 local view: widget.View = {
     status = "searching",
     project = nil,
     mode = nil,
     bound = 0,
+    joining = nil,
     servers = {},
     notices = {},
 }
@@ -36,6 +45,7 @@ local anchors: { Instance } = {}
 local reconnectTo: string? = nil
 local launchKey: string = ""
 local launchKeyIsSpent: boolean = false
+local join: Join? = nil
 
 local function render(): ()
     if mounted ~= nil then
@@ -58,7 +68,43 @@ local function send(header: { [string]: any }, payload: buffer?): ()
     end
 end
 
+local function joinStep(step: string, text: string): ()
+    local now: number = os.clock()
+    local current: Join? = join
+    if current == nil then
+        join = { started = now, stepStarted = now, step = step, took = {} }
+    else
+        table.insert(current.took, string.format("%s %.1f s", current.step, now - current.stepStarted))
+        current.stepStarted = now
+        current.step = step
+    end
+    view.joining = text
+    render()
+end
+
+local function joined(): ()
+    local current: Join? = join
+    if current == nil then
+        return
+    end
+    join = nil
+    local now: number = os.clock()
+    table.insert(current.took, string.format("%s %.1f s", current.step, now - current.stepStarted))
+    local summary: string = string.format("Synced %d instances in %.1f s", view.bound, now - current.started)
+    print(`[tether] {summary}: {table.concat(current.took, ", ")}`)
+    view.joining = summary
+    render()
+    task.delay(SECONDS_SHOWING_JOINED, function(): ()
+        if view.joining == summary then
+            view.joining = nil
+            render()
+        end
+    end)
+end
+
 local function forget(): ()
+    join = nil
+    view.joining = nil
     capture.stop()
     binding.clear()
     walks = {}
@@ -98,13 +144,16 @@ function handlers.welcome(header: any): ()
 end
 
 function handlers.pull(header: any): ()
+    joinStep("reading", "Reading the place")
     local pulled = upload.pull(header)
     walks = pulled.walks
     anchors = pulled.anchors
+    joinStep("comparing", "tether is comparing the place with the files")
     send(pulled.header, pulled.payload)
 end
 
 function handlers.bind(header: any): ()
+    joinStep("binding", "Matching the place's instances to the files")
     upload.bind(header, walks)
     walks = {}
     revision = header.revision
@@ -114,6 +163,7 @@ function handlers.bind(header: any): ()
     view.status = "live"
     view.bound = binding.count()
     render()
+    joined()
 end
 
 function handlers.patch(header: any, payload: buffer?): ()
@@ -146,7 +196,7 @@ local function connect(server: bridge.Server): ()
     reconnectTo = server.key
     view.status = "connecting"
     view.project = server.project
-    render()
+    joinStep("connecting", `Connecting to {server.project}`)
 
     local function handle(message: string): ()
         local stoppedAt: string = "a message it could not read"

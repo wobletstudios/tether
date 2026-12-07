@@ -6,6 +6,7 @@ local panel = require("@self/Panel")
 local serverList = require("@self/ServerList")
 local studioColors = require("@self/StudioColors")
 local theme = require("@self/Theme")
+local toast = require("@self/Toast")
 
 export type Status = header.Status
 
@@ -18,6 +19,7 @@ export type View = {
     project: string?,
     mode: string?,
     bound: number,
+    joining: string?,
     servers: { Server },
     notices: { Notice },
 }
@@ -45,6 +47,7 @@ local WINDOW_MIN_WIDTH: number = 260
 local WINDOW_MIN_HEIGHT: number = 240
 
 local studio: Studio = settings().Studio
+local coreGui: CoreGui = game:GetService("CoreGui")
 
 local widget = {}
 
@@ -127,6 +130,7 @@ function widget.mount(plugin: Plugin, actions: Actions): Mounted
     local project: flux.Value<string?> = scope:value(nil :: string?)
     local mode: flux.Value<string?> = scope:value(nil :: string?)
     local bound: flux.Value<number> = scope:value(0)
+    local joining: flux.Value<string?> = scope:value(nil :: string?)
     local servers: flux.Value<{ Server }> = scope:value({} :: { Server })
     local notices: flux.Value<{ Notice }> = scope:value({} :: { Notice })
 
@@ -141,6 +145,11 @@ function widget.mount(plugin: Plugin, actions: Actions): Mounted
         connect = actions.connect,
         disconnect = actions.disconnect,
     }).Parent = window
+
+    toast(scope, {
+        status = status,
+        text = joining,
+    }).Parent = coreGui
 
     button:SetActive(window.Enabled)
     scope:insert(button.Click:Connect(function(): ()
@@ -157,6 +166,7 @@ function widget.mount(plugin: Plugin, actions: Actions): Mounted
                 project:set(view.project)
                 mode:set(view.mode)
                 bound:set(view.bound)
+                joining:set(view.joining)
                 if not sameServers(flux.peek(servers), view.servers) then
                     servers:set(copiedServers(view.servers))
                 end
