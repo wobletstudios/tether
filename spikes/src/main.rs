@@ -4,6 +4,7 @@ mod forms;
 mod generate;
 mod grafts;
 mod launch;
+mod places;
 mod plugin;
 mod reflection;
 mod report;
@@ -46,6 +47,8 @@ Commands:
   plugin install                     Pack the Luau in plugin/ into a model in Studio's plugins folder,
                                      replacing any copy installed before
   plugin uninstall                   Remove that model
+  places <first> <second>            Compare two place files instance by instance: instances only one
+                                     holds, properties that differ, and children in another order
 
 Options:
   -h, --help                         Print this help
@@ -74,6 +77,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
         "run" => run::run(rest),
         "launch" => launch::run(rest),
         "plugin" => plugin::run(rest),
+        "places" => places::run(rest),
         "-h" | "--help" => {
             print!("{HELP}");
             Ok(())
