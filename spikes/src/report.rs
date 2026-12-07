@@ -62,6 +62,15 @@ pub fn dump(bytes: &[u8]) -> Value {
     }
 }
 
+/// Reads a model with rbx_binary and writes what was read back out as a model.
+pub fn rewritten(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let dom = rbx_binary::from_reader(bytes).map_err(|error| error.to_string())?;
+    let mut written = Vec::new();
+    rbx_binary::to_writer(&mut written, &dom, dom.root().children())
+        .map_err(|error| error.to_string())?;
+    Ok(written)
+}
+
 fn nodes(dom: &WeakDom, referents: &[Ref]) -> Vec<Value> {
     referents
         .iter()

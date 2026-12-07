@@ -200,6 +200,10 @@ impl Session {
                 Err(refusal) => Reply::refusal(400, &refusal),
             },
             ("POST", "/dump") => Reply::json(&report::dump(body)),
+            ("POST", "/rewrite") => match report::rewritten(body) {
+                Ok(body) => Reply { status: 200, body },
+                Err(refusal) => Reply::refusal(400, &refusal),
+            },
             ("POST", "/echo") => Reply {
                 status: 200,
                 body: body.to_vec(),

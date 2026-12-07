@@ -34,6 +34,7 @@ local EXPERIMENTS: { [string]: Experiment } = {
     terrain = require("@self/Experiments/Terrain"),
     undo = require("@self/Experiments/Undo"),
     update = require("@self/Experiments/Update"),
+    voxels = require("@self/Experiments/Voxels"),
 }
 
 local SECONDS_BETWEEN_LOOKS: number = 1
