@@ -1,11 +1,13 @@
 --!strict
 local selection = game:GetService("Selection")
 local serializationService = game:GetService("SerializationService")
+local workspace = game:GetService("Workspace")
 
 local binding = require("./Binding")
 local expect = require("./Expect")
 local neverSynced = require("./NeverSynced")
 local scheduler = require("./Scheduler")
+local terrain = require("./Terrain")
 
 local SECONDS_BETWEEN_FLUSHES: number = 0.2
 local PARENT: string = "Parent"
@@ -126,6 +128,14 @@ local function flush(): ()
     if current == nil or not live or awaiting ~= nil then
         return
     end
+    local checking: number = generation
+    local liveTerrain: Terrain = workspace.Terrain
+    if binding.id(liveTerrain) ~= nil and terrain.changed(liveTerrain) then
+        if checking ~= generation then
+            return
+        end
+        dirty[liveTerrain] = true
+    end
     for instance, watching in watched do
         local tags: string = tagsOf(instance)
         if tags ~= watching.tags then
@@ -197,13 +207,24 @@ local function flush(): ()
     table.clear(arriving)
 
     local copies: { Instance } = {}
+    local made: { Instance } = {}
     local listed: { any } = {}
     local function copy(instance: Instance, parentId: number?): ()
-        local made: Instance? = shallowCopy(instance)
-        if made == nil then
+        local copied: Instance?
+        -- A copy of the terrain is not known to keep its voxels, so the terrain itself is
+        -- serialized, children and all; the CLI compares each copy alone.
+        if instance:IsA("Terrain") then
+            copied = instance
+        else
+            copied = shallowCopy(instance)
+            if copied ~= nil then
+                table.insert(made, copied)
+            end
+        end
+        if copied == nil then
             return
         end
-        table.insert(copies, made)
+        table.insert(copies, copied)
         table.insert(listed, {
             id = binding.id(instance),
             parent = parentId,
@@ -233,8 +254,8 @@ local function flush(): ()
     awaiting = sequence
     local sending: number = generation
     local payload: buffer? = if #copies > 0 then serializationService:SerializeInstancesAsync(copies) else nil
-    for _, made in copies do
-        made:Destroy()
+    for _, copied in made do
+        copied:Destroy()
     end
     if sending ~= generation then
         return
@@ -349,6 +370,7 @@ function capture.stop(): ()
     table.clear(arriving)
     table.clear(anchors)
     table.clear(provisional)
+    terrain.forget()
     setting = nil
     live = false
     awaiting = nil
