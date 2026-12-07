@@ -1,4 +1,4 @@
-use super::{Read, agrees_to, loaded, read, warn_of_what_was_lost, written};
+use super::{Read, agrees_to, loaded, read, trace, warn_of_what_was_lost, written};
 use crate::core::journal::Origin;
 use crate::core::tree::Applied;
 use crate::core::{Authority, Core, Rejected};
@@ -222,6 +222,7 @@ impl Session<'_> {
             self.say(WARN, note);
         }
         for mut change in changes.changes {
+            trace::patch("files", &change.patch, &change.fragment, &self.core.tree);
             let accepted = self.core.accept(
                 Origin::Files,
                 change.base,
@@ -234,6 +235,7 @@ impl Session<'_> {
                 &accepted.applied,
                 self.core.journal.revision(),
             );
+            trace::rejected("files", &accepted.rejected, &self.core.tree);
             self.files
                 .restore(&self.core.tree, &accepted.rejected, Instant::now());
             self.forward(&accepted.applied);
@@ -288,6 +290,12 @@ impl Session<'_> {
         };
 
         if let Some(mut proposal) = proposal {
+            trace::patch(
+                "Studio",
+                &proposal.patch,
+                &proposal.fragment,
+                &self.core.tree,
+            );
             let fitted = self.files.fitted(&self.core.tree, &mut proposal.patch);
             let is_the_first_sync = matches!(proposal.receipt, Receipt::First(_));
             if is_the_first_sync
@@ -323,6 +331,7 @@ impl Session<'_> {
                 .chain(&fitted.rejected)
                 .cloned()
                 .collect();
+            trace::rejected("Studio", &rejected, &self.core.tree);
             client.settled(
                 proposal.receipt,
                 &self.core.tree,
@@ -388,6 +397,15 @@ impl Session<'_> {
             .write(&self.core.tree, self.core.journal.revision());
         for note in &written.notes {
             self.say(WARN, note);
+        }
+        for path in &written.written {
+            trace::line(|| format!("wrote {}", path.display()));
+        }
+        for path in &written.deleted {
+            trace::line(|| format!("deleted {}", path.display()));
+        }
+        for path in &written.respelled {
+            trace::line(|| format!("respelled {}", path.display()));
         }
         let touched_a_path = !written.written.is_empty()
             || !written.deleted.is_empty()

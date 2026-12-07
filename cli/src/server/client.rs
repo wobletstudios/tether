@@ -127,6 +127,9 @@ impl Client {
     }
 
     pub fn notice(&self, level: &'static str, text: String) {
+        crate::commands::trace::line(|| {
+            format!("notice to Studio {}: {level}: {text}", self.number)
+        });
         self.send(&ToPlugin::Notice { level, text }, &[]);
     }
 
@@ -138,6 +141,19 @@ impl Client {
         setting: Setting,
     ) -> Result<Option<Proposal>, String> {
         let frame: wire::Frame<FromPlugin> = wire::decoded(bytes)?;
+        if let FromPlugin::Hello { .. } | FromPlugin::Tree { .. } = &frame.header {
+            crate::commands::trace::line(|| {
+                format!(
+                    "Studio {} sent {}, {} bytes",
+                    self.number,
+                    match frame.header {
+                        FromPlugin::Hello { .. } => "hello",
+                        _ => "its tree",
+                    },
+                    bytes.len()
+                )
+            });
+        }
         match frame.header {
             FromPlugin::Hello {
                 protocol, launch, ..
@@ -196,6 +212,15 @@ impl Client {
             }
             FromPlugin::Tree { .. } => Err("the plugin sent a tree nobody asked for".to_string()),
             FromPlugin::Change(change) => {
+                crate::commands::trace::line(|| {
+                    format!(
+                        "Studio {} sent: {} removed, {:?} moved, {} copies",
+                        self.number,
+                        change.removed.len(),
+                        change.moved,
+                        change.copies.len()
+                    )
+                });
                 if self.state != State::Live || setting.mode == Mode::Files {
                     return Ok(None);
                 }
@@ -326,6 +351,7 @@ impl Client {
         } else {
             State::Walking
         };
+        crate::commands::trace::line(|| format!("asked Studio {} for its tree", self.number));
         self.send(&ToPlugin::Pull { bytes, anchors }, &[]);
     }
 
@@ -471,6 +497,9 @@ impl Client {
     }
 
     fn send(&self, message: &ToPlugin, payload: &[u8]) {
+        if let ToPlugin::Bind { .. } = message {
+            crate::commands::trace::line(|| format!("told Studio {} to bind", self.number));
+        }
         let _ = self.outbox.send(wire::encoded(message, payload));
     }
 }

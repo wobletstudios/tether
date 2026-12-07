@@ -1,4 +1,5 @@
 pub mod serve;
+pub mod trace;
 pub mod unpack;
 
 use crate::core::journal::Origin;
