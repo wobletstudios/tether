@@ -6,6 +6,7 @@ local apply = require("./Apply")
 
 local PATCH: string = "tether"
 local JOIN_SHOWN_AS: string = "Sync with tether"
+local BEFORE_JOIN: string = "Before syncing with tether"
 
 local history = {}
 
@@ -14,8 +15,19 @@ local joining: string? = nil
 local latestJoin: string? = nil
 local joinOverwrote: { [LuaSourceContainer]: apply.Overwritten } = {}
 
+-- Studio folds every change made outside a recording into the next recording, among them what
+-- Studio and other plugins change while a place loads. An empty recording first takes those as
+-- a step of their own, so the join's step holds only what the join changed.
+local function setApartWhatCameBefore(): ()
+    local before: string? = changeHistoryService:TryBeginRecording(BEFORE_JOIN, BEFORE_JOIN)
+    if before ~= nil then
+        changeHistoryService:FinishRecording(before, Enum.FinishRecordingOperation.Commit)
+    end
+end
+
 function history.beginJoin(): ()
     history.endJoin()
+    setApartWhatCameBefore()
     joins += 1
     local name: string = `tether join {joins}`
     joining = changeHistoryService:TryBeginRecording(name, JOIN_SHOWN_AS)

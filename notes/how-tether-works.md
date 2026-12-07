@@ -2498,7 +2498,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
 #### First sync: walkthrough
 
-1. **`init.server.luau`, `Session.start`** (`plugin/Session.luau`). The plugin runs only when `RunService:IsEdit()` is true, so a play test does not connect. `Session.start` reads the attribute `TetherLaunch` on `ServerStorage` into `launchKey` (empty when absent or not a string); a place `serve --open` built carries one ([`tether serve`](#tether-serve-walkthrough), step 4). It mounts the widget, which is shown a `View` (`status`, `project`, `mode`, `bound`, `servers`, `notices`) and may call two `Actions`: `connect(port)` and `disconnect()`. Then it starts two loops: every 3 s (`SECONDS_BETWEEN_SWEEPS`), `look()` when there is no connection; every 0.5 s, the bound count is refreshed in the view while live.
+1. **`init.server.luau`, `Session.start`** (`plugin/Session.luau`). The plugin runs only when `RunService:IsEdit()` is true, so a play test does not connect. `Session.start` reads the attribute `TetherLaunch` on `ServerStorage` into `launchKey` (empty when absent or not a string), then removes the attribute, so that no join sees it as an attribute of the place that differs from the files; a place `serve --open` built carries one ([`tether serve`](#tether-serve-walkthrough), step 4). It mounts the widget, which is shown a `View` (`status`, `project`, `mode`, `bound`, `servers`, `notices`) and may call two `Actions`: `connect(port)` and `disconnect()`. Then it starts two loops: every 3 s (`SECONDS_BETWEEN_SWEEPS`), `look()` when there is no connection; every 0.5 s, the bound count is refreshed in the view while live.
 
 2. **`Session.look`, `Bridge.sweep`** (`plugin/Bridge.luau`). The sweep asks every port at once for the `/hello` answer, so the plugin needs no setting for which port a project uses.
 
@@ -2528,7 +2528,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
    </details>
 
    The plugin connects by itself to the first server, by port, that meets either rule:
-   1. The place was built by `serve --open` and this server announced the same [launch key](#launch-key). After any automatic connection the launch key is spent until the plugin is loaded again.
+   1. The place was built by `serve --open` and this server announced the same [launch key](#launch-key). After any automatic connection the launch key is spent, and a plugin loaded again finds none.
    2. This server has the [project key](#project-key) of the server the plugin last connected to, and that connection did not end by an error notice, a handler failure or Disconnect (each sets `reconnectTo = nil`). This is how a window reconnects after `serve` is restarted.
 
    Otherwise the servers are only listed. `Actions.connect(port)` sweeps again and connects to the server on that port, or notes `No tether server answers on port {port} any more`.
@@ -2780,12 +2780,12 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
 Cmd+Z on the join's step undoes everything the join changed in Studio and disconnects the window, so the undone changes never reach the files. The pieces, all in the plugin (`plugin/History.luau`, `Session.luau`):
 
-1. **One recording.** `bind` opens a recording and `joined` commits it. `History.recorded` applies a patch inside the open join instead of recording it as its own `tether` step, because Studio refuses a recording begun while another is open.
+1. **One recording.** `bind` opens a recording and `joined` commits it. `History.recorded` applies a patch inside the open join instead of recording it as its own `tether` step, because Studio refuses a recording begun while another is open. Studio folds a change made outside any recording into the next recording, so before opening the join's, `History.beginJoin` commits an empty one, "Before syncing with tether", which takes what Studio and other plugins changed while the place loaded. An empty recording with nothing pending makes no step.
 2. **Undoable removals.** `bind`'s destroy and a patch's removals set `Parent = nil` rather than calling `Destroy`, which Studio cannot undo. So does `replace` for the instance it replaces.
 3. **Sources.** Studio's undo history does not hold script sources: neither a `Source` write nor `UpdateSourceAsync` makes an undo step. `Apply.patch` reports each source it overwrote with what it held before; while joining, `History.overwrote` keeps them, and undoing the join writes back each one the user has not edited since.
 4. **Leaving.** `ChangeHistoryService.OnUndo` passes the undone step's name. When it is the latest join's, the session clears `reconnectTo`, so the sweep does not join again, leaves, and notes `You undid the sync with tether, so tether disconnected. Connect again to sync.` `OnUndo` fires after the undone changes and before capture's next flush, so leaving clears them before they are sent.
 
-Redo after that puts the join's instance changes back in a window that is no longer synced, without its sources; connecting again joins afresh. A join whose files lost (Studio wins) changed the files, not Studio, and undoing it in Studio does not change the files back. A `--open` join records its step even when nothing visibly changed, because it writes the services' own properties.
+Redo after that puts the join's instance changes back in a window that is no longer synced, without its sources; connecting again joins afresh. A join whose files lost (Studio wins) changed the files, not Studio, and undoing it in Studio does not change the files back. `Apply` writes a property only when its value differs, so a join that changes nothing leaves no step.
 
 #### Which side wins
 

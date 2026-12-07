@@ -297,6 +297,7 @@ end
 function session.start(plugin: Plugin): ()
     local stored: any = serverStorage:GetAttribute(LAUNCH_KEY_ATTRIBUTE)
     launchKey = if type(stored) == "string" then stored else ""
+    serverStorage:SetAttribute(LAUNCH_KEY_ATTRIBUTE, nil)
 
     mounted = widget.mount(plugin, {
         connect = function(port: number): ()

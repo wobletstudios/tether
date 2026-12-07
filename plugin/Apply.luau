@@ -29,6 +29,12 @@ local function keepsEverything(_instance: Instance): boolean
 end
 
 local function set(instance: Instance, property: string, value: any, failed: { string }): ()
+    local held: boolean, before: any = pcall(function(): any
+        return (instance :: any)[property]
+    end)
+    if held and before == value then
+        return
+    end
     local wrote: boolean = pcall(function(): ()
         (instance :: any)[property] = value
     end)
