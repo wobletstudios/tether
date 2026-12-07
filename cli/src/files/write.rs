@@ -116,13 +116,17 @@ impl Files<'_> {
                     tree.path(updated.id)
                 ));
             }
-            if source.form == Form::Project {
+            if source.form == Form::Project && !updated.properties.is_empty() {
                 for set in updated.properties.drain(..) {
                     fitted.rejected.push(Rejected::Set {
                         id: updated.id,
                         property: set.property.to_string(),
                     });
                 }
+                fitted.notes.push(format!(
+                    "{} is declared in the project file, so its properties were put back",
+                    tree.path(updated.id)
+                ));
             }
             if source.form == Form::Json {
                 if updated.name.take().is_some() {
@@ -1793,7 +1797,7 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(fitted.notes.len(), 3);
+        assert_eq!(fitted.notes.len(), 4);
     }
 
     #[test]

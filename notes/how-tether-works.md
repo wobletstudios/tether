@@ -3773,7 +3773,7 @@ takes_children(id):
 | `moved` | not pinned, and the new parent is `Added` or `takes_children(parent)` | dropped | `Move { id }` | `<path> cannot be moved there from Studio, so it was put back` |
 | `removed` | not pinned | dropped | `Removal { id }` | `<path> is named by the project file, so it was put back` |
 | `updated.name` | not pinned, or the instance has no source | cleared | `Rename { id }` | `<path> is named by the project file, so its name was put back` |
-| `updated.properties` | the source is not `Form::Project` | every `Set` drained | `Set { id, property }` per property | none |
+| `updated.properties` | the source is not `Form::Project` | every `Set` drained | `Set { id, property }` per property | `<path> is declared in the project file, so its properties were put back` |
 
 An `updated` with no source of its own (an instance inside a model file) is kept as it is. An `updated` left empty is dropped. Consecutive equal notes are collapsed (`Vec::dedup`).
 
