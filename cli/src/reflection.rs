@@ -38,12 +38,149 @@ const PROVIDED: [Provided; 3] = [
     },
 ];
 
-const FILLED_BY_THE_ENGINE: [Filled; 1] = [Filled {
+const FILLED_BY_THE_ENGINE: [Member; 1] = [Member {
     class: "Model",
     property: "WorldPivotData",
 }];
 
-struct Filled {
+/// Properties the reflection database says a script cannot write that a plugin can, as
+/// `harness run writable` in `experiments/` found them in Studio.
+const WRITABLE_FROM_A_PLUGIN: [Member; 33] = [
+    Member {
+        class: "AnimationNodeDefinition",
+        property: "NodeId",
+    },
+    Member {
+        class: "AnimationValueNodeDefinition",
+        property: "NodeId",
+    },
+    Member {
+        class: "AvatarAccessoryRules",
+        property: "AccessoryMode",
+    },
+    Member {
+        class: "AvatarAccessoryRules",
+        property: "EnableEmissives",
+    },
+    Member {
+        class: "AvatarAccessoryRules",
+        property: "EnableSound",
+    },
+    Member {
+        class: "AvatarAccessoryRules",
+        property: "EnableVFX",
+    },
+    Member {
+        class: "AvatarAccessoryRules",
+        property: "LimitBounds",
+    },
+    Member {
+        class: "AvatarAccessoryRules",
+        property: "LimitMethod",
+    },
+    Member {
+        class: "AvatarAnimationRules",
+        property: "AnimationPacksMode",
+    },
+    Member {
+        class: "AvatarBodyRules",
+        property: "BuildMode",
+    },
+    Member {
+        class: "AvatarBodyRules",
+        property: "ScaleMode",
+    },
+    Member {
+        class: "AvatarClothingRules",
+        property: "ClothingMode",
+    },
+    Member {
+        class: "AvatarClothingRules",
+        property: "LimitBounds",
+    },
+    Member {
+        class: "AvatarCollisionRules",
+        property: "CollisionMode",
+    },
+    Member {
+        class: "AvatarCollisionRules",
+        property: "SingleColliderSize",
+    },
+    Member {
+        class: "Chat",
+        property: "LoadDefaultChat",
+    },
+    Member {
+        class: "HumanoidRigDescription",
+        property: "OriginOffset",
+    },
+    Member {
+        class: "Instance",
+        property: "Capabilities",
+    },
+    Member {
+        class: "ModuleScript",
+        property: "Source",
+    },
+    Member {
+        class: "Players",
+        property: "BanningEnabled",
+    },
+    Member {
+        class: "Players",
+        property: "UseStrafingAnimations",
+    },
+    Member {
+        class: "Script",
+        property: "Source",
+    },
+    Member {
+        class: "StarterPlayer",
+        property: "CreateDefaultPlayerModule",
+    },
+    Member {
+        class: "StarterPlayer",
+        property: "PlaceAvatarRules",
+    },
+    Member {
+        class: "StateMachineTransitionDefinition",
+        property: "TransitionId",
+    },
+    Member {
+        class: "Terrain",
+        property: "Decoration",
+    },
+    Member {
+        class: "Terrain",
+        property: "GrassLength",
+    },
+    Member {
+        class: "Workspace",
+        property: "AuthorityMode",
+    },
+    Member {
+        class: "Workspace",
+        property: "PredictiveStreamingMode",
+    },
+    Member {
+        class: "Workspace",
+        property: "StreamOutBehavior",
+    },
+    Member {
+        class: "Workspace",
+        property: "StreamingIntegrityMode",
+    },
+    Member {
+        class: "Workspace",
+        property: "StreamingMinRadius",
+    },
+    Member {
+        class: "Workspace",
+        property: "StreamingTargetRadius",
+    },
+];
+
+struct Member {
     class: &'static str,
     property: &'static str,
 }
@@ -156,9 +293,14 @@ pub fn default_of(class_name: &str, name: &str) -> Option<&'static Variant> {
     lineage(class_name).find_map(|descriptor| descriptor.default_properties.get(name))
 }
 
-pub fn scripts_can_write(class_name: &str, name: &str) -> bool {
+/// Whether a plugin can set the property, which holds where the database says scripts can, and
+/// for the properties Studio was found to let a plugin set besides.
+pub fn plugin_can_write(class_name: &str, name: &str) -> bool {
     property(class_name, name)
         .is_some_and(|found| matches!(found.scriptability, Scriptability::ReadWrite))
+        || WRITABLE_FROM_A_PLUGIN
+            .iter()
+            .any(|writable| writable.property == name && is_a(class_name, writable.class))
 }
 
 pub fn reference_properties(class_name: &str) -> Vec<&'static str> {
@@ -291,9 +433,16 @@ mod tests {
     }
 
     #[test]
-    fn scripts_cannot_write_what_the_engine_keeps_to_itself() {
-        assert!(scripts_can_write("Part", "Anchored"));
-        assert!(!scripts_can_write("MeshPart", "MeshId"));
+    fn a_plugin_cannot_write_what_the_engine_keeps_to_itself() {
+        assert!(plugin_can_write("Part", "Anchored"));
+        assert!(!plugin_can_write("MeshPart", "MeshId"));
+    }
+
+    #[test]
+    fn a_plugin_can_write_what_studio_allows_though_the_database_says_scripts_cannot() {
+        assert!(plugin_can_write("Terrain", "Decoration"));
+        assert!(plugin_can_write("Folder", "Capabilities"));
+        assert!(!plugin_can_write("Terrain", "SmoothGrid"));
     }
 
     #[test]

@@ -1690,7 +1690,7 @@ The terrain is synced whenever the tree holds a `Terrain` under an anchor. A `Wo
 
 Voxel edits and material colours raise no signal, which is why the terrain is compared by its bytes. Checks are spaced by the larger of 1 s and 20 times the last serialize, so checking takes at most about 5% of the time.
 
-`load(live, copy)`: `CopyRegion(copy.MaxExtents)` on the carrier, `Clear` on the live terrain, `PasteRegion(region, copy.MaxExtents.Min, true)`, then each material colour copied with `GetMaterialColor` and `SetMaterialColor`, then `Decoration`, which the reflection database marks unscriptable but a plugin can set. After a load the next check sees new bytes and sends the terrain back once; the CLI finds it equal to the tree, or records what the load did not reproduce.
+`load(live, copy)`: `CopyRegion(copy.MaxExtents)` on the carrier, `Clear` on the live terrain, `PasteRegion(region, copy.MaxExtents.Min, true)`, then each material colour copied with `GetMaterialColor` and `SetMaterialColor`. Properties a plugin can set, `Decoration` among them, travel as `values` instead. After a load the next check sees new bytes and sends the terrain back once; the CLI finds it equal to the tree, or records what the load did not reproduce.
 
 What the experiments found (Studio 0.749, 2026-12-05 and 06, `harness run terrain` and `harness run voxels` in `experiments/`, on a generated terrain 512 studs wide, 308,436 cells):
 
@@ -1706,7 +1706,6 @@ Not known:
 - What serializing AnimeExpeditions's terrain costs. Measure it on its `tether` branch.
 - Whether `VoxelGridAssetContentMap` is ever filled in. It is [lost](#lost): the carrier and `tether build` drop it, `build --strict` fails on it, and a model file keeps it only while it is patched in place. If it matters, send the terrain file's bytes as they are instead of building them from the tree.
 - Whether properties other than `WaterColor`, such as `WaterReflectance` or `Decoration`, raise signals. The byte check catches them either way.
-- Whether a plugin can set `GrassLength`, the other terrain property the reflection database marks unscriptable. A load that does not reproduce it is recorded once by the check that follows.
 - Whether a project can start syncing a terrain it has no file for yet: a `$path` that leads nowhere is a read error.
 
 ## Part 2: The commands
@@ -3437,7 +3436,7 @@ For each property of an update, `outgoing` takes the tree's value, or the class 
 | 2 | `Tags`, a `Tags` value | `tags` |
 | 3 | `Attributes`, an `Attributes` value | `carried`, when one of them is a value `is_tagged_plainly` refuses (a `NumberSequence`, `ColorSequence`, `Font` or enum item) and the class is not fixed in place, so the window takes them all from the carrier; otherwise `attributes`, keeping only values `is_tagged_plainly` accepts |
 | 4 | any `Ref` | a `refs` entry; a target outside the tree becomes `0` |
-| 5 | a property the reflection database knows, that scripts cannot write (`scripts_can_write` false), on a class that is not [fixed in place](#fixed-in-place) (`reflection::is_fixed_in_place`: services, `DataModel`, `StarterPlayerScripts`, `StarterCharacterScripts`) | `replace = true` |
+| 5 | a property the reflection database knows, that a plugin cannot write (`plugin_can_write` false: the database says scripts cannot, and `WRITABLE_FROM_A_PLUGIN`, which `harness run writable` in `experiments/` fills from Studio, does not list it), on a class that is not [fixed in place](#fixed-in-place) (`reflection::is_fixed_in_place`: services, `DataModel`, `StarterPlayerScripts`, `StarterCharacterScripts`) | `replace = true` |
 | 6 | a value `is_tagged_plainly` accepts | `values[property]` |
 | 7 | anything else, on a class not fixed in place | `carried` |
 | 8 | anything else, on a class fixed in place | nothing |

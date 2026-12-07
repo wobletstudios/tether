@@ -987,7 +987,7 @@ fn outgoing(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
                     patch.refs.push((update.id, property.to_string(), target));
                 }
                 _ if known
-                    && !reflection::scripts_can_write(class, &property)
+                    && !reflection::plugin_can_write(class, &property)
                     && !reflection::is_fixed_in_place(class) =>
                 {
                     out.replace = true;
@@ -1851,7 +1851,7 @@ mod tests {
             wire::decoded(&outgoing(&sent, 1, &window.core.tree).unwrap()).unwrap();
 
         let updated = &frame.header["updated"][0];
-        if reflection::scripts_can_write("Part", "FormFactor") {
+        if reflection::plugin_can_write("Part", "FormFactor") {
             return;
         }
         assert_eq!(updated["replace"], true);
@@ -1908,6 +1908,40 @@ mod tests {
             copy.properties.get(&"SmoothGrid".into()),
             Some(&Variant::BinaryString(vec![1, 5, 255].into()))
         );
+    }
+
+    #[test]
+    fn a_terrain_whose_only_change_a_plugin_can_set_is_sent_without_its_voxels() {
+        let tree = grown(
+            InstanceBuilder::new("DataModel")
+                .with_name("game")
+                .with_child(
+                    InstanceBuilder::new("Workspace").with_child(
+                        InstanceBuilder::new("Terrain")
+                            .with_property(
+                                "SmoothGrid",
+                                Variant::BinaryString(vec![1, 5, 255].into()),
+                            )
+                            .with_property("Decoration", Variant::Bool(true)),
+                    ),
+                ),
+        );
+        let terrain = named(&tree, "game.Workspace.Terrain");
+        let sent = Sent {
+            updated: vec![SentUpdate {
+                id: terrain,
+                renamed: false,
+                properties: vec!["Decoration".into()],
+            }],
+            ..Sent::default()
+        };
+
+        let frame: wire::Frame<Value> = wire::decoded(&outgoing(&sent, 1, &tree).unwrap()).unwrap();
+
+        let updated = &frame.header["updated"][0];
+        assert!(updated.get("carrier").is_none_or(Value::is_null));
+        assert_ne!(updated["replace"], true);
+        assert!(updated["values"]["Decoration"].is_object());
     }
 
     #[test]
