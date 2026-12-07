@@ -491,7 +491,11 @@ mod tests {
         let mut session = session(&project, Authority::Studio);
         let sent = opened(&mut session);
 
-        says(&mut session, json!({ "type": "hello", "protocol": 1 }), &[]);
+        says(
+            &mut session,
+            json!({ "type": "hello", "protocol": wire::PROTOCOL }),
+            &[],
+        );
         uploads(&mut session, shared_in_studio());
         session
             .files
@@ -516,7 +520,11 @@ mod tests {
         let project = project(&folder, PROJECT);
         let mut session = session(&project, Authority::Studio);
         let sent = opened(&mut session);
-        says(&mut session, json!({ "type": "hello", "protocol": 1 }), &[]);
+        says(
+            &mut session,
+            json!({ "type": "hello", "protocol": wire::PROTOCOL }),
+            &[],
+        );
         uploads(&mut session, shared_in_studio());
         session
             .files
@@ -572,7 +580,11 @@ mod tests {
         let project = project(&folder, PROJECT);
         let mut session = session(&project, Authority::Studio);
         let sent = opened(&mut session);
-        says(&mut session, json!({ "type": "hello", "protocol": 1 }), &[]);
+        says(
+            &mut session,
+            json!({ "type": "hello", "protocol": wire::PROTOCOL }),
+            &[],
+        );
         uploads(&mut session, shared_in_studio());
         heard(&sent);
         let shared = named(&session.core.tree, SHARED);

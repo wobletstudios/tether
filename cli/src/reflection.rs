@@ -15,6 +15,8 @@ const NEVER_COMPARED: [&str; 5] = [
 
 const PARENT: &str = "Parent";
 
+pub const TERRAIN: &str = "Terrain";
+
 const FIXED_IN_PLACE: [&str; 3] = [
     "DataModel",
     "StarterPlayerScripts",

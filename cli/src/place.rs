@@ -16,7 +16,7 @@ const ARCHIVABLE: &str = "Archivable";
 const WORKSPACE: &str = "Workspace";
 const CURRENT_CAMERA: &str = "CurrentCamera";
 const CLASSES_NEVER_SYNCED_LUAU_LEAVES_OUT: [&str; 4] = [
-    "Terrain",
+    reflection::TERRAIN,
     "StarterPlayerScripts",
     "StarterCharacterScripts",
     "TouchTransmitter",
@@ -94,7 +94,11 @@ pub fn walk(tree: &Tree, place: &mut Fragment) -> Walk {
                 };
                 let is_a_service = is_the_place && reflection::is_service(&child_instance.class);
                 let is_unnamed = anchor.open && !anchor.names.contains(&child_instance.name);
-                !is_a_service && !is_unnamed && !is_never_synced(&place.dom, child, camera)
+                let is_synced_terrain =
+                    anchor.terrain && child_instance.class == reflection::TERRAIN;
+                !is_a_service
+                    && !is_unnamed
+                    && (is_synced_terrain || !is_never_synced(&place.dom, child, camera))
             })
             .collect();
         for &root in &roots {
@@ -308,6 +312,43 @@ mod tests {
             .map(|&child| place.dom.get_by_ref(child).unwrap().name.as_str())
             .collect();
         assert_eq!(kept, ["Wheel"]);
+    }
+
+    #[test]
+    fn a_terrain_is_walked_only_when_the_project_names_one() {
+        let workspace_roots = |tree: &Tree| -> Vec<String> {
+            let mut place =
+                Fragment::holding(WeakDom::new(InstanceBuilder::new("DataModel").with_child(
+                    InstanceBuilder::new("Workspace").with_child(InstanceBuilder::new("Terrain")),
+                )));
+            let walk = walk(tree, &mut place);
+            let workspace = named(tree, "game.Workspace");
+            let anchored = walk
+                .anchored
+                .iter()
+                .find(|anchored| anchored.id == workspace)
+                .unwrap();
+            anchored
+                .roots
+                .iter()
+                .map(|&root| place.dom.get_by_ref(root).unwrap().class.to_string())
+                .collect()
+        };
+        let without = grown(
+            InstanceBuilder::new("DataModel")
+                .with_name("game")
+                .with_child(InstanceBuilder::new("Workspace")),
+        );
+        let with = grown(
+            InstanceBuilder::new("DataModel")
+                .with_name("game")
+                .with_child(
+                    InstanceBuilder::new("Workspace").with_child(InstanceBuilder::new("Terrain")),
+                ),
+        );
+
+        assert_eq!(workspace_roots(&without), Vec::<String>::new());
+        assert_eq!(workspace_roots(&with), ["Terrain"]);
     }
 
     #[test]

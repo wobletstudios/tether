@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 pub const DESTROY: i64 = 0;
 pub const LEAVE_ALONE: i64 = -1;
@@ -109,6 +109,8 @@ pub struct Anchor {
     pub path: Vec<Step>,
     pub open: bool,
     pub names: Vec<String>,
+    /// Whether the project names a terrain under this anchor, the only way a terrain is synced.
+    pub terrain: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq)]

@@ -56,7 +56,8 @@ function upload.pull(asked: any): Pulled
                 named[name] = true
             end
             for _, child in instance:GetChildren() do
-                local leftOut: boolean = neverSynced.is(child)
+                local isSyncedTerrain: boolean = anchor.terrain and child:IsA("Terrain")
+                local leftOut: boolean = (neverSynced.is(child) and not isSyncedTerrain)
                     or neverSynced.isService(child)
                     or (anchor.open and not named[child.Name])
                 if not leftOut then

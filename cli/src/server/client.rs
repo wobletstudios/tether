@@ -458,6 +458,7 @@ pub fn anchors(tree: &Tree) -> Vec<wire::Anchor> {
         .collect();
     while let Some((id, path)) = waiting.pop() {
         let mut names = Vec::new();
+        let mut terrain = false;
         for child in tree.children(id).into_iter().rev() {
             let Some(instance) = tree.instance(child) else {
                 continue;
@@ -476,6 +477,7 @@ pub fn anchors(tree: &Tree) -> Vec<wire::Anchor> {
                 });
                 waiting.push((child, below));
             } else {
+                terrain |= instance.class == reflection::TERRAIN;
                 names.push(instance.name.clone());
             }
         }
@@ -485,6 +487,7 @@ pub fn anchors(tree: &Tree) -> Vec<wire::Anchor> {
             path,
             open: tree.is_open(id),
             names,
+            terrain,
         });
     }
     anchors
@@ -1011,7 +1014,7 @@ mod tests {
 
         fn hello(&mut self) -> Vec<Heard> {
             self.says(
-                json!({ "type": "hello", "protocol": 1, "launch": "key" }),
+                json!({ "type": "hello", "protocol": wire::PROTOCOL, "launch": "key" }),
                 &[],
             )
         }
@@ -1070,7 +1073,8 @@ mod tests {
                 "id": window.id("game.ReplicatedStorage"),
                 "path": [{ "name": "ReplicatedStorage", "class": "ReplicatedStorage" }],
                 "open": true,
-                "names": ["Shared"]
+                "names": ["Shared"],
+                "terrain": false
             })
         );
     }
@@ -1544,6 +1548,50 @@ mod tests {
                 .unwrap()
                 .name,
             "Brick"
+        );
+    }
+
+    #[test]
+    fn a_terrain_whose_voxels_changed_is_sent_whole_with_its_other_changes_as_values() {
+        let tree = grown(
+            InstanceBuilder::new("DataModel")
+                .with_name("game")
+                .with_child(
+                    InstanceBuilder::new("Workspace").with_child(
+                        InstanceBuilder::new("Terrain")
+                            .with_property(
+                                "SmoothGrid",
+                                Variant::BinaryString(vec![1, 5, 255].into()),
+                            )
+                            .with_property(
+                                "WaterColor",
+                                Variant::Color3(rbx_dom_weak::types::Color3::new(0.1, 0.2, 0.3)),
+                            ),
+                    ),
+                ),
+        );
+        let terrain = named(&tree, "game.Workspace.Terrain");
+        let sent = Sent {
+            updated: vec![SentUpdate {
+                id: terrain,
+                renamed: false,
+                properties: vec!["SmoothGrid".into(), "WaterColor".into()],
+            }],
+            ..Sent::default()
+        };
+
+        let frame: wire::Frame<Value> = wire::decoded(&outgoing(&sent, 1, &tree).unwrap()).unwrap();
+
+        let updated = &frame.header["updated"][0];
+        assert_eq!(updated["replace"], true);
+        assert_eq!(updated["carrier"], 0);
+        assert!(updated["values"]["WaterColor"].is_object());
+        let carrier = binary::read(&frame.payload).unwrap().dom;
+        let copy = carrier.get_by_ref(carrier.root().children()[0]).unwrap();
+        assert_eq!(copy.class, "Terrain");
+        assert_eq!(
+            copy.properties.get(&"SmoothGrid".into()),
+            Some(&Variant::BinaryString(vec![1, 5, 255].into()))
         );
     }
 
