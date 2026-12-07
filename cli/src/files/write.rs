@@ -1,3 +1,6 @@
+//! Writes what changed in the tree into the project's files: where each instance's files go,
+//! and the writes, moves and deletions that put them there.
+
 use super::Files;
 use super::forms::script::{self, RUN_CONTEXT, SOURCE};
 use super::forms::{Form, KEPT_EMPTY, Source, meta, model, text};
@@ -14,7 +17,9 @@ use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{InstanceBuilder, Ustr, WeakDom};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::{Duration, Instant};
 
 const QUIET_FOR: Duration = Duration::from_millis(1000);
@@ -22,6 +27,10 @@ const LONGEST_WAIT: Duration = Duration::from_secs(5);
 const FOLDER: &str = "Folder";
 const ATTRIBUTES: &str = "Attributes";
 const NAME: &str = "Name";
+const FIRST_WAIT_FOR_A_HELD_FILE: Duration = Duration::from_millis(25);
+const LONGEST_WAIT_FOR_A_HELD_FILE: Duration = Duration::from_millis(400);
+const SHARING_VIOLATION_ON_WINDOWS: i32 = 32;
+const LOCK_VIOLATION_ON_WINDOWS: i32 = 33;
 
 #[derive(Default)]
 pub struct Queue {
@@ -362,7 +371,7 @@ impl Files<'_> {
         for source in &stale {
             for path in owned(source) {
                 let ours = !wanted.contains(&path) && self.seen.remove(&path).is_some();
-                if ours && fs::remove_file(&path).is_ok() {
+                if ours && patiently(|| fs::remove_file(&path)).is_ok() {
                     written.deleted.push(path);
                 }
             }
@@ -551,7 +560,7 @@ impl Files<'_> {
     }
 
     fn respell(&mut self, old: &Path, new: &Path, stale: &mut [Source], written: &mut Written) {
-        if old == new || !is_one_entry(old, new) || fs::rename(old, new).is_err() {
+        if old == new || !is_one_entry(old, new) || patiently(|| fs::rename(old, new)).is_err() {
             return;
         }
         let moved = |path: &Path| {
@@ -605,7 +614,7 @@ impl Files<'_> {
             let moved = to
                 .parent()
                 .map_or(Ok(()), fs::create_dir_all)
-                .and_then(|()| fs::rename(&from, &to));
+                .and_then(|()| patiently(|| fs::rename(&from, &to)));
             if let Err(error) = moved {
                 written.notes.push(format!("{}: {error}", to.display()));
                 continue;
@@ -645,7 +654,8 @@ impl Files<'_> {
         let mut is_unblocked = true;
         for (path, bytes) in wanted {
             let Some(bytes) = bytes else {
-                if self.seen.remove(&path).is_some() && fs::remove_file(&path).is_ok() {
+                if self.seen.remove(&path).is_some() && patiently(|| fs::remove_file(&path)).is_ok()
+                {
                     written.deleted.push(path);
                 }
                 continue;
@@ -669,7 +679,7 @@ impl Files<'_> {
             let made = path
                 .parent()
                 .map_or(Ok(()), fs::create_dir_all)
-                .and_then(|()| fs::write(&path, &bytes));
+                .and_then(|()| patiently(|| fs::write(&path, &bytes)));
             match made {
                 Ok(()) => {
                     self.seen.insert(path.clone(), now);
@@ -960,6 +970,36 @@ struct Leaving {
     target: Id,
 }
 
+/// Runs one step on a file, trying it again for a moment while another program holds the file.
+// On Windows an editor, antivirus or the search indexer opening a file makes a write, rename or
+// deletion of it fail for a moment.
+fn patiently<T>(mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut wait = FIRST_WAIT_FOR_A_HELD_FILE;
+    loop {
+        match step() {
+            Err(error) if is_held(&error) && wait <= LONGEST_WAIT_FOR_A_HELD_FILE => {
+                thread::sleep(wait);
+                wait *= 2;
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Tells whether a failed step failed because another program holds the file.
+fn is_held(error: &io::Error) -> bool {
+    let held_on_windows = cfg!(windows)
+        && matches!(
+            error.raw_os_error(),
+            Some(SHARING_VIOLATION_ON_WINDOWS | LOCK_VIOLATION_ON_WINDOWS)
+        );
+    held_on_windows
+        || matches!(
+            error.kind(),
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy
+        )
+}
+
 fn in_order(dom: &WeakDom, root: Ref) -> Vec<Ref> {
     let mut found = Vec::new();
     let mut waiting = vec![root];
@@ -1047,6 +1087,43 @@ fn claim(source: &Source, wanted: &mut HashSet<PathBuf>, folders: &mut HashSet<P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_on_a_held_file_is_tried_again_until_it_succeeds() {
+        let mut tries = 0;
+        let done = patiently(|| {
+            tries += 1;
+            if tries < 3 {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            } else {
+                Ok(tries)
+            }
+        });
+
+        assert_eq!(done.unwrap(), 3);
+    }
+
+    #[test]
+    fn a_step_that_fails_for_another_reason_is_not_tried_again() {
+        let mut tries = 0;
+        let done: io::Result<()> = patiently(|| {
+            tries += 1;
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        });
+
+        assert!(done.is_err());
+        assert_eq!(tries, 1);
+    }
+
+    #[test]
+    fn a_file_held_for_too_long_fails_after_about_a_second() {
+        let started = Instant::now();
+        let done: io::Result<()> =
+            patiently(|| Err(io::Error::from(io::ErrorKind::PermissionDenied)));
+
+        assert!(done.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
     use crate::core::compare::compare;
     use crate::core::journal::Origin;
     use crate::core::tree::tests::named;
