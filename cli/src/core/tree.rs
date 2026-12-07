@@ -1,3 +1,5 @@
+//! The tree: the one copy of the project's instances, the ids it gives them, and patches applied to it.
+
 use super::values;
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{Instance, InstanceBuilder, Ustr, WeakDom};
@@ -23,7 +25,7 @@ pub struct Fragment {
     pub open: HashSet<Ref>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Patch {
     pub added: Vec<Added>,
     pub moved: Vec<Moved>,
@@ -194,14 +196,13 @@ impl Tree {
         names
     }
 
+    /// Carries out a patch's additions, then its moves, removals and updates, and reports what changed.
     pub fn apply(&mut self, patch: Patch, fragment: &mut Fragment) -> Applied {
         let mut applied = Applied::default();
         for added in patch.added {
             applied.added.extend(self.add(added, fragment));
         }
-        for moved in patch.moved {
-            applied.moved.extend(self.relocate(moved));
-        }
+        applied.moved = self.relocate_all(patch.moved);
         for id in patch.removed {
             applied.removed.extend(self.remove(id));
         }
@@ -238,6 +239,28 @@ impl Tree {
         Some(first)
     }
 
+    /// Gives each instance the parent its move names, in whatever order works. A window sends
+    /// where each instance ended up, one move per instance in no order, so a move that would put
+    /// an instance inside itself is retried after the others until a pass moves nothing.
+    fn relocate_all(&mut self, moves: Vec<Moved>) -> Vec<Relocated> {
+        let mut relocated = Vec::new();
+        let mut waiting = moves;
+        loop {
+            let before = waiting.len();
+            waiting.retain(|&moved| match self.relocate(moved) {
+                Some(done) => {
+                    relocated.push(done);
+                    false
+                }
+                None => true,
+            });
+            if waiting.is_empty() || waiting.len() == before {
+                return relocated;
+            }
+        }
+    }
+
+    /// Moves one instance under its new parent, unless it is already there or the parent lies within it.
     fn relocate(&mut self, moved: Moved) -> Option<Relocated> {
         let to = match moved.parent {
             Parent::Known(id) => id,
@@ -693,5 +716,209 @@ pub mod tests {
         );
 
         assert_eq!(tree.unknown(applied.added[0]), [Ustr::from("Shape")]);
+    }
+
+    /// A tree of a `Root` folder and instances `N1..=Nn`, where `parents[i - 1]` is the index of
+    /// `Ni`'s parent (0 for `Root`). Returns the tree and the id of each index, `Root` first.
+    fn forest(parents: &[usize]) -> (Tree, Vec<Id>) {
+        fn built(index: usize, parents: &[usize]) -> InstanceBuilder {
+            let name = if index == 0 {
+                "Root".to_string()
+            } else {
+                format!("N{index}")
+            };
+            let children = (1..=parents.len())
+                .filter(|&child| parents[child - 1] == index)
+                .map(|child| built(child, parents));
+            InstanceBuilder::new("Folder")
+                .with_name(name)
+                .with_children(children)
+        }
+        let tree = grown(built(0, parents));
+        let root = tree.root().unwrap();
+        let mut ids = vec![root];
+        for index in 1..=parents.len() {
+            let id = tree
+                .subtree(root)
+                .into_iter()
+                .find(|&id| tree.instance(id).unwrap().name == format!("N{index}"))
+                .unwrap();
+            ids.push(id);
+        }
+        (tree, ids)
+    }
+
+    /// Moves each `(index, new parent index)` of a tree made by `forest`.
+    fn moving(ids: &[Id], moves: &[(usize, usize)]) -> Patch {
+        Patch {
+            moved: moves
+                .iter()
+                .map(|&(index, to)| Moved {
+                    id: ids[index],
+                    parent: Parent::Known(ids[to]),
+                })
+                .collect(),
+            ..Patch::default()
+        }
+    }
+
+    /// The parent index of each of `N1..=Nn`, read back from the tree.
+    fn parents_of(tree: &Tree, ids: &[Id]) -> Vec<usize> {
+        ids[1..]
+            .iter()
+            .map(|&id| {
+                let parent = tree.parent(id).unwrap();
+                ids.iter().position(|&known| known == parent).unwrap()
+            })
+            .collect()
+    }
+
+    /// Whether every one of `N1..=Nn` reaches `Root` by following `parents`.
+    fn is_acyclic(parents: &[usize]) -> bool {
+        (1..=parents.len()).all(|start| {
+            let mut at = start;
+            for _ in 0..=parents.len() {
+                if at == 0 {
+                    return true;
+                }
+                at = parents[at - 1];
+            }
+            false
+        })
+    }
+
+    /// Every ordering of `items`.
+    fn orderings(items: &[(usize, usize)]) -> Vec<Vec<(usize, usize)>> {
+        if items.len() <= 1 {
+            return vec![items.to_vec()];
+        }
+        let mut found = Vec::new();
+        for first in 0..items.len() {
+            let mut rest = items.to_vec();
+            let taken = rest.remove(first);
+            for mut ordering in orderings(&rest) {
+                ordering.insert(0, taken);
+                found.push(ordering);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_child_and_its_parent_swap_places_whichever_move_comes_first() {
+        for child_first in [true, false] {
+            let (mut tree, ids) = forest(&[0, 1]);
+            let moves = if child_first {
+                [(2, 0), (1, 2)]
+            } else {
+                [(1, 2), (2, 0)]
+            };
+
+            let applied = tree.apply(moving(&ids, &moves), &mut Fragment::empty());
+
+            assert_eq!(parents_of(&tree, &ids), [2, 0]);
+            assert_eq!(
+                applied.moved,
+                [
+                    Relocated {
+                        id: ids[2],
+                        from: ids[1],
+                        to: ids[0],
+                    },
+                    Relocated {
+                        id: ids[1],
+                        from: ids[0],
+                        to: ids[2],
+                    },
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_chain_turned_upside_down_lands_whatever_the_order() {
+        let (mut tree, ids) = forest(&[0, 1, 2, 3, 4]);
+        let upside_down: Vec<(usize, usize)> = (1..=5)
+            .map(|index| (index, if index == 5 { 0 } else { index + 1 }))
+            .collect();
+
+        let applied = tree.apply(moving(&ids, &upside_down), &mut Fragment::empty());
+
+        assert_eq!(parents_of(&tree, &ids), [2, 3, 4, 5, 0]);
+        assert_eq!(applied.moved.len(), 5);
+    }
+
+    #[test]
+    fn moves_that_would_form_a_loop_leave_the_tree_whole() {
+        let (mut tree, ids) = forest(&[0, 0]);
+
+        let applied = tree.apply(moving(&ids, &[(1, 2), (2, 1)]), &mut Fragment::empty());
+
+        assert_eq!(parents_of(&tree, &ids), [2, 0]);
+        assert_eq!(applied.moved.len(), 1);
+    }
+
+    #[test]
+    fn every_set_of_moves_in_every_order_reaches_the_tree_it_describes() {
+        for size in 1..=3 {
+            let mut starts: Vec<Vec<usize>> = vec![Vec::new()];
+            for _ in 0..size {
+                starts = starts
+                    .into_iter()
+                    .flat_map(|start| {
+                        (0..=size).map(move |parent| [start.clone(), vec![parent]].concat())
+                    })
+                    .collect();
+            }
+            starts.retain(|start| {
+                start
+                    .iter()
+                    .enumerate()
+                    .all(|(at, &parent)| parent != at + 1)
+                    && is_acyclic(start)
+            });
+            let mut move_sets: Vec<Vec<(usize, usize)>> = vec![Vec::new()];
+            for index in 1..=size {
+                move_sets = move_sets
+                    .into_iter()
+                    .flat_map(|moves| {
+                        let unmoved = moves.clone();
+                        (0..=size)
+                            .map(move |to| [moves.clone(), vec![(index, to)]].concat())
+                            .chain([unmoved])
+                    })
+                    .collect();
+            }
+
+            for start in &starts {
+                for moves in &move_sets {
+                    let mut described = start.clone();
+                    for &(index, to) in moves {
+                        described[index - 1] = to;
+                    }
+                    for ordering in orderings(moves) {
+                        let (mut tree, ids) = forest(start);
+
+                        let applied = tree.apply(moving(&ids, &ordering), &mut Fragment::empty());
+
+                        let after = parents_of(&tree, &ids);
+                        let case = format!("start {start:?}, moves {ordering:?}, after {after:?}");
+                        assert!(is_acyclic(&after), "{case}");
+                        if is_acyclic(&described) {
+                            assert_eq!(after, described, "{case}");
+                        }
+                        for index in 1..=size {
+                            let target = moves.iter().find(|&&(moved, _)| moved == index);
+                            let kept = after[index - 1] == start[index - 1];
+                            let landed = target.is_some_and(|&(_, to)| after[index - 1] == to);
+                            assert!(kept || landed, "{case}");
+                        }
+                        for relocated in &applied.moved {
+                            assert_eq!(tree.parent(relocated.id), Some(relocated.to), "{case}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }
