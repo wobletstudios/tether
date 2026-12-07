@@ -4,9 +4,9 @@ local scriptEditorService = game:GetService("ScriptEditorService")
 
 local apply = require("./Apply")
 
-local PATCH: string = "tether"
-local JOIN_SHOWN_AS: string = "Sync with tether"
-local BEFORE_JOIN: string = "Before syncing with tether"
+local PATCH: string = "Tether"
+local JOIN_SHOWN_AS: string = "Sync with Tether"
+local BEFORE_JOIN: string = "Before syncing with Tether"
 
 local history = {}
 

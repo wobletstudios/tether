@@ -77,10 +77,10 @@ A files-win join puts the files' values back. The first two land in the join's u
 
 ### The join is one step, and undoing it disconnects
 
-**Seen.** Cmd+Z on "Sync with tether" undoes everything the join changed and leaves, so the undone changes never reach the files (`plugin/History.luau`). The pieces each answer a quirk of `ChangeHistoryService`:
+**Seen.** Cmd+Z on "Sync with Tether" undoes everything the join changed and leaves, so the undone changes never reach the files (`plugin/History.luau`). The pieces each answer a quirk of `ChangeHistoryService`:
 
 1. **A recording cannot nest.** `TryBeginRecording` returns nil while another is open. The join opens its recording at `bind` and commits it at `joined`, and `History.recorded` applies patches inside it without recording them separately.
-2. **Unrecorded changes fold into the next recording.** What Studio and other plugins change while a place loads would otherwise become part of the join's step. `History.beginJoin` first commits an empty recording, which takes them as a step of its own ("Before syncing with tether"). An empty recording with nothing pending makes no step.
+2. **Unrecorded changes fold into the next recording.** What Studio and other plugins change while a place loads would otherwise become part of the join's step. `History.beginJoin` first commits an empty recording, which takes them as a step of its own ("Before syncing with Tether"). An empty recording with nothing pending makes no step.
 3. **`Destroy` cannot be undone.** Every removal tether makes (`bind`'s destroy, a patch's removals, `replace`) sets `Parent = nil` instead.
 4. **Script sources are not in the undo history.** Neither a `Source` write nor `UpdateSourceAsync` makes an undo step. `Apply.patch` reports each source it overwrote with its value before; undoing the join writes back each one whose source is still what the join wrote.
 5. **`OnUndo` fires after the undone changes and before capture's next flush.** The session leaves there and clears `reconnectTo`, so the undone changes are dropped with the binding and the sweep does not join again.
@@ -93,4 +93,4 @@ Undoing a files-win join does not touch the files; a studio-wins join changed th
 
 ### Undoing a live patch undoes it in the files
 
-**Seen.** Each live patch from the files is one "tether" step. Undoing a removal puts the instance back, capture sends it as an addition, and the file is written again, byte for byte the same on both the test place and AnimeExpeditions. That is intended: an undo in Studio is an edit in Studio.
+**Seen.** Each live patch from the files is one "Tether" step. Undoing a removal puts the instance back, capture sends it as an addition, and the file is written again, byte for byte the same on both the test place and AnimeExpeditions. That is intended: an undo in Studio is an edit in Studio.

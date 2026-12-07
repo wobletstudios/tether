@@ -93,7 +93,7 @@ local function joined(): ()
     local now: number = os.clock()
     table.insert(current.took, string.format("%s %.1f s", current.step, now - current.stepStarted))
     local summary: string = string.format("Synced %d instances in %.1f s", view.bound, now - current.started)
-    print(`[tether] {summary}: {table.concat(current.took, ", ")}`)
+    print(`[Tether] {summary}: {table.concat(current.took, ", ")}`)
     view.joining = summary
     render()
     task.delay(SECONDS_SHOWING_JOINED, function(): ()
@@ -152,14 +152,14 @@ function handlers.pull(header: any): ()
     local pulled = upload.pull(header)
     walks = pulled.walks
     anchors = pulled.anchors
-    joinStep("comparing", "tether is comparing the place with the files")
+    joinStep("comparing", "Tether is comparing the place with the files")
     send(pulled.header)
 end
 
 function handlers.fetch(header: any): ()
     joinStep("sending", "Sending what differs from the files")
     local fetched = upload.fetch(header, walks, refs)
-    joinStep("comparing", "tether is comparing what differs with the files")
+    joinStep("comparing", "Tether is comparing what differs with the files")
     send(fetched.header, fetched.payload)
 end
 
@@ -233,7 +233,7 @@ local function connect(server: bridge.Server): ()
         end)
         if not handled and mine == generation then
             reconnectTo = nil
-            note("error", `tether stopped at {stoppedAt}: {problem}`)
+            note("error", `Tether stopped at {stoppedAt}: {problem}`)
             leave()
         end
     end
@@ -265,7 +265,7 @@ local function connect(server: bridge.Server): ()
             generation += 1
             forget()
             if why ~= nil then
-                note("warn", `Lost the tether server: {why}`)
+                note("warn", `Lost the Tether server: {why}`)
             end
         end,
     })
@@ -307,7 +307,7 @@ function session.start(plugin: Plugin): ()
                     return
                 end
             end
-            note("warn", `No tether server answers on port {port} any more`)
+            note("warn", `No Tether server answers on port {port} any more`)
         end,
         disconnect = function(): ()
             reconnectTo = nil
@@ -322,7 +322,7 @@ function session.start(plugin: Plugin): ()
         end
         reconnectTo = nil
         leave()
-        note("info", "You undid the sync with tether, so tether disconnected. Connect again to sync.")
+        note("info", "You undid the sync with Tether, so Tether disconnected. Connect again to sync.")
     end)
 
     local running: boolean = true

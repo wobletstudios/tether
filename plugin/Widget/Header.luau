@@ -16,7 +16,7 @@ local PILL_HEIGHT: number = 24
 local PILL_PADDING: number = 10
 local DOT_SIZE: number = 8
 
-local WORDMARK: string = "tether"
+local WORDMARK: string = "Tether"
 
 local WORDS: { [Status]: string } = {
     searching = "Searching",

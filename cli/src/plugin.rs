@@ -5,7 +5,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-pub const FILE_NAME: &str = "Tether.rbxm";
+pub const FILE_NAME: &str = "TetherManagedPlugin.rbxm";
 
 const PACKED_PLUGIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/Tether.rbxm"));
 

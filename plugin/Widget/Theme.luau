@@ -24,7 +24,7 @@ local BRAND_BOTTOM: Color3 = Color3.fromHex("#B3261F")
 local TINT: Color3 = Color3.fromHex("#FFD9D6")
 
 local FONTS: string = "rbxasset://fonts/families"
-local NO_COLORS: string = "[tether]: no colours here; build this under theme.provide"
+local NO_COLORS: string = "[Tether]: no colours here; build this under theme.provide"
 
 local context: flux.Context<Colors?> = flux.context(nil :: Colors?)
 

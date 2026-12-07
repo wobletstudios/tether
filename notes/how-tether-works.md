@@ -1943,13 +1943,13 @@ A batch closes after 30 ms without a new path, or once 250 ms have passed since 
 
 ### `tether plugin`
 
-Puts the Studio plugin where Studio loads plugins from, or takes it away. The plugin is not downloaded or found on disk: the `plugin/` folder is packed into a `.rbxm` when the CLI is compiled and embedded in the binary, so `install` always writes the plugin that matches the CLI. `install` leaves `Tether.rbxm` in the [plugins folder](#plugins-folder), or writes it to `--output FILE` for a tool that places plugins itself; `uninstall` removes it.
+Puts the Studio plugin where Studio loads plugins from, or takes it away. The plugin is not downloaded or found on disk: the `plugin/` folder is packed into a `.rbxm` when the CLI is compiled and embedded in the binary, so `install` always writes the plugin that matches the CLI. `install` leaves `TetherManagedPlugin.rbxm` in the [plugins folder](#plugins-folder), or writes it to `--output FILE` for a tool that places plugins itself; `uninstall` removes it.
 
 #### `tether plugin`: in and out
 
 - Arguments: exactly one of `install`, `install --output FILE` or `uninstall`.
 - Read: with `--output`, nothing. Otherwise the environment variable `HOME` (macOS) or `LOCALAPPDATA` (Windows). Nothing else; the plugin's bytes are inside the binary.
-- Written: `install` creates the plugins folder if needed and writes `<plugins folder>/Tether.rbxm`, replacing any file there. `install --output FILE` creates FILE's folders and writes FILE. `uninstall` deletes `<plugins folder>/Tether.rbxm`.
+- Written: `install` creates the plugins folder if needed and writes `<plugins folder>/TetherManagedPlugin.rbxm`, replacing any file there. `install --output FILE` creates FILE's folders and writes FILE. `uninstall` deletes `<plugins folder>/TetherManagedPlugin.rbxm`.
 - Ends:
   - `install`: `Installed the Studio plugin at <file>. Restart Studio to load it.` on stdout, exit code 0.
   - `install --output FILE`: `Wrote the Studio plugin to <FILE>.` on stdout, exit code 0.
@@ -2053,8 +2053,8 @@ The rules differ from the CLI's file reader ([Reading the project](#what-each-fi
    ```text
    install(folder):
        create folder and its parents                       # error "<folder>: <io error>"
-       write PACKED_PLUGIN to folder/Tether.rbxm           # replaces an older file; error "<file>: <io error>"
-       return folder/Tether.rbxm
+       write PACKED_PLUGIN to folder/TetherManagedPlugin.rbxm           # replaces an older file; error "<file>: <io error>"
+       return folder/TetherManagedPlugin.rbxm
    ```
 
    `commands::plugin` prints `Installed the Studio plugin at <file>. Restart Studio to load it.`
@@ -2063,13 +2063,13 @@ The rules differ from the CLI's file reader ([Reading the project](#what-each-fi
 
    ```text
    uninstall(folder):
-       delete folder/Tether.rbxm
+       delete folder/TetherManagedPlugin.rbxm
            ok        -> Some(file)      # prints "Removed <file>."
            not found -> None            # prints "The Studio plugin was not installed."
            other     -> error "<file>: <io error>"
    ```
 
-   Only `Tether.rbxm` is touched; the plugins folder stays, even if it is left empty.
+   Only `TetherManagedPlugin.rbxm` is touched; the plugins folder stays, even if it is left empty.
 
 `serve --open` uses the same folder and file name to warn when the plugin is missing ([`tether serve`](#tether-serve)).
 
@@ -2092,7 +2092,7 @@ Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confi
 | --- | --- | --- |
 | stdout | `Serving {name} on port {port} ({mode} sync). Press Ctrl+C to stop.` | The endpoint is listening. `{mode}` is `two-way`, `files` or `studio`. |
 | stdout | `Studio already has {place} open, so it was left as it is.` | `--open`, and the cached place is held open. |
-| stdout | `The Studio plugin is not installed. Run `tether plugin install`, then restart Studio.` | `--open`, and `Tether.rbxm` is not in the [plugins folder](#plugins-folder). Serving goes on. |
+| stdout | `The Studio plugin is not installed. Run `tether plugin install`, then restart Studio.` | `--open`, and `TetherManagedPlugin.rbxm` is not in the [plugins folder](#plugins-folder). Serving goes on. |
 | stdout | `Opened {place} in Studio.` | `--open` started Studio. |
 | stdout | `Studio connected.` | A window became live. |
 | stdout | `Studio disconnected.` | A live window's socket closed. |
@@ -2180,7 +2180,7 @@ Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confi
            return none                                     # no launch key: the window there reconnects by project key
        key = "{process id as hex}-{nanoseconds since the Unix epoch as hex}"
        written(place, place::built_to_launch(core.tree, key))   # creates the folder; an existing file is replaced
-       if not exists(studio::plugins_folder() / "Tether.rbxm"):
+       if not exists(studio::plugins_folder() / "TetherManagedPlugin.rbxm"):
            print "The Studio plugin is not installed. Run `tether plugin install`, then restart Studio."
        studio::open(place)
        print "Opened {place} in Studio."
@@ -2533,13 +2533,13 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
    1. The place was built by `serve --open` and this server announced the same [launch key](#launch-key). After any automatic connection the launch key is spent, and a plugin loaded again finds none.
    2. This server has the [project key](#project-key) of the server the plugin last connected to, and that connection did not end by an error notice, a handler failure or Disconnect (each sets `reconnectTo = nil`). This is how a window reconnects after `serve` is restarted.
 
-   Otherwise the servers are only listed. `Actions.connect(port)` sweeps again and connects to the server on that port, or notes `No tether server answers on port {port} any more`.
+   Otherwise the servers are only listed. `Actions.connect(port)` sweeps again and connects to the server on that port, or notes `No Tether server answers on port {port} any more`.
 
 3. **`Session.connect`, `Bridge.connect`.** `connect` first calls `leave()`, which closes any current connection and bumps `generation`; every callback of the new connection checks it still has the current [generation](#generation), so a late message from an old [socket](#socket) is ignored. It sets `reconnectTo = server.key`, status `connecting`, and opens a WebSocket to `ws://127.0.0.1:{port}/socket` with `HttpService:CreateWebStreamClient`. On the CLI, the upgrade posts `Event::Opened`, and `Session::studio` adds a `Client` in state `Greeting` ([`tether serve`](#the-endpoint)).
 
 4. **`hello`.** When the socket opens, the plugin sends `{ type: "hello", protocol: 2, launch: launchKey, place: game.Name }`. `launch` is sent even when empty or spent. The CLI reads `place` but does nothing with it.
 
-   Incoming messages are queued in `inbox` and handled one at a time, in order. A handler that throws, or a message that cannot be decoded, notes `tether stopped at "{type}": {problem}` (or `tether stopped at a message it could not read: {problem}`) as an error, clears `reconnectTo` and leaves. A message whose `type` has no handler is ignored.
+   Incoming messages are queued in `inbox` and handled one at a time, in order. A handler that throws, or a message that cannot be decoded, notes `Tether stopped at "{type}": {problem}` (or `Tether stopped at a message it could not read: {problem}`) as an error, clears `reconnectTo` and leaves. A message whose `type` has no handler is ignored.
 
 5. **`Client::received`, `hello`** (`cli/src/server/client.rs`).
 
@@ -2774,7 +2774,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
     `binding.bind` keeps one instance per id and one id per instance, unbinding whichever was bound before. `binding.settle` records the id of the instance's current parent, which capture later compares against to detect moves. The anchors were bound during `pull`.
 
-15. **The patches after `bind`, then `joined`.** The plugin applies each patch, sets its revision to the patch's, and answers `applied`, which `Client::received` ignores. See [Files to Studio](#tether-serve-a-saved-file-reaches-studio). `joined` ends the join: `History.endJoin` commits one recording named `tether join {n}`, shown as "Sync with tether", holding everything `bind` and the patches changed, and the plugin prints its timing summary. See [Undoing a join](#undoing-a-join).
+15. **The patches after `bind`, then `joined`.** The plugin applies each patch, sets its revision to the patch's, and answers `applied`, which `Client::received` ignores. See [Files to Studio](#tether-serve-a-saved-file-reaches-studio). `joined` ends the join: `History.endJoin` commits one recording named `tether join {n}`, shown as "Sync with Tether", holding everything `bind` and the patches changed, and the plugin prints its timing summary. See [Undoing a join](#undoing-a-join).
 
 16. **`Studio connected.`** `Session::heard` prints it once the client is live and was not before this message.
 
@@ -2782,10 +2782,10 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
 Cmd+Z on the join's step undoes everything the join changed in Studio and disconnects the window, so the undone changes never reach the files. The pieces, all in the plugin (`plugin/History.luau`, `Session.luau`):
 
-1. **One recording.** `bind` opens a recording and `joined` commits it. `History.recorded` applies a patch inside the open join instead of recording it as its own `tether` step, because Studio refuses a recording begun while another is open. Studio folds a change made outside any recording into the next recording, so before opening the join's, `History.beginJoin` commits an empty one, "Before syncing with tether", which takes what Studio and other plugins changed while the place loaded. An empty recording with nothing pending makes no step.
+1. **One recording.** `bind` opens a recording and `joined` commits it. `History.recorded` applies a patch inside the open join instead of recording it as its own `tether` step, because Studio refuses a recording begun while another is open. Studio folds a change made outside any recording into the next recording, so before opening the join's, `History.beginJoin` commits an empty one, "Before syncing with Tether", which takes what Studio and other plugins changed while the place loaded. An empty recording with nothing pending makes no step.
 2. **Undoable removals.** `bind`'s destroy and a patch's removals set `Parent = nil` rather than calling `Destroy`, which Studio cannot undo. So does `replace` for the instance it replaces.
 3. **Sources.** Studio's undo history does not hold script sources: neither a `Source` write nor `UpdateSourceAsync` makes an undo step. `Apply.patch` reports each source it overwrote with what it held before; while joining, `History.overwrote` keeps them, and undoing the join writes back each one the user has not edited since.
-4. **Leaving.** `ChangeHistoryService.OnUndo` passes the undone step's name. When it is the latest join's, the session clears `reconnectTo`, so the sweep does not join again, leaves, and notes `You undid the sync with tether, so tether disconnected. Connect again to sync.` `OnUndo` fires after the undone changes and before capture's next flush, so leaving clears them before they are sent.
+4. **Leaving.** `ChangeHistoryService.OnUndo` passes the undone step's name. When it is the latest join's, the session clears `reconnectTo`, so the sweep does not join again, leaves, and notes `You undid the sync with Tether, so Tether disconnected. Connect again to sync.` `OnUndo` fires after the undone changes and before capture's next flush, so leaving clears them before they are sent.
 
 Redo after that puts the join's instance changes back in a window that is no longer synced, without its sources; connecting again joins afresh. A join whose files lost (Studio wins) changed the files, not Studio, and undoing it in Studio does not change the files back. `Apply` writes a property only when its value differs, so a join that changes nothing leaves no step.
 
@@ -3007,7 +3007,7 @@ Every failure below drops the window: the CLI prints `error: Studio: {problem}` 
 | a `binary::read` error | `fetched`: the payload does not decode |
 | a frame or JSON error | `wire::decoded`: the message is cut short or its header does not parse |
 
-An error notice also makes the plugin clear `reconnectTo`. On the plugin's side, a handler that throws leaves with `tether stopped at "{type}": {problem}`; a socket error leaves with the warning `Lost the tether server: {why}`.
+An error notice also makes the plugin clear `reconnectTo`. On the plugin's side, a handler that throws leaves with `Tether stopped at "{type}": {problem}`; a socket error leaves with the warning `Lost the Tether server: {why}`.
 
 ### `tether serve`: a saved file reaches Studio
 
@@ -3271,7 +3271,7 @@ While `tether serve` runs, a file saved under the project is reread, turned into
             handler(header, frame.payload)
         if not ok and the connection is still current:
             reconnectTo = nil
-            note("error", `tether stopped at <stoppedAt>: <problem>`)
+            note("error", `Tether stopped at <stoppedAt>: <problem>`)
             leave()                                # closes the connection; no automatic reconnect
     ```
 

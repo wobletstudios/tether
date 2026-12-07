@@ -16,7 +16,7 @@ It reads Rojo's project format (`default.project.json`, `init` files, `.meta.jso
 
 ```sh
 cd cli && cargo build --release      # builds target/release/tether, with the plugin packed inside
-tether plugin install                # writes Tether.rbxm into Studio's plugins folder; restart Studio
+tether plugin install                # writes TetherManagedPlugin.rbxm into Studio's plugins folder; restart Studio
 tether serve --open                  # builds the place, opens it in Studio, and syncs
 ```
 
@@ -70,7 +70,7 @@ Studio makes some instances itself under the services: `StarterPlayerScripts` an
 
 A place opened by `--open` was built from the files moments earlier, so its instances are matched to the tree by position, without uploading them. Where Studio changed the place while loading it, only what lies below each instance whose children differ is uploaded and compared, and the files win it in two-way mode.
 
-Whatever a first sync changes in Studio is one step in Studio's undo history, "Sync with tether". Undoing it puts the place back as it was before the sync, script sources included, and disconnects the window, so the files are left as they are. Later patches from the files are recorded one by one, so undoing one in Studio undoes it in the files too.
+Whatever a first sync changes in Studio is one step in Studio's undo history, "Sync with Tether". Undoing it puts the place back as it was before the sync, script sources included, and disconnects the window, so the files are left as they are. Later patches from the files are recorded one by one, so undoing one in Studio undoes it in the files too.
 
 ### While serving
 

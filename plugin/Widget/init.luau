@@ -34,13 +34,13 @@ export type Mounted = {
     destroy: () -> (),
 }
 
-local TOOLBAR: string = "tether"
-local BUTTON: string = "tether"
-local BUTTON_TIP: string = "Show or hide the tether window"
+local TOOLBAR: string = "Tether"
+local BUTTON: string = "Tether"
+local BUTTON_TIP: string = "Show or hide the Tether window"
 local BUTTON_ICON: string = ""
 
 local WINDOW_ID: string = "Tether"
-local WINDOW_TITLE: string = "tether"
+local WINDOW_TITLE: string = "Tether"
 local WINDOW_WIDTH: number = 320
 local WINDOW_HEIGHT: number = 420
 local WINDOW_MIN_WIDTH: number = 260
