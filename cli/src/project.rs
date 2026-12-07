@@ -35,6 +35,8 @@ pub struct Project {
 pub struct Node {
     pub class_name: Option<String>,
     pub path: Option<PathBuf>,
+    /// Whether a `$path` that leads nowhere leaves the node out instead of failing.
+    pub optional: bool,
     pub properties: Map<String, Value>,
     pub attributes: Map<String, Value>,
     pub ignore_unknown: Option<bool>,
@@ -210,6 +212,13 @@ fn node(
         match (key.as_str(), value) {
             ("$className", Value::String(class_name)) => read.class_name = Some(class_name),
             ("$path", Value::String(path)) => read.path = Some(normalized(&folder.join(path))),
+            ("$path", Value::Object(path)) => match path.get("optional") {
+                Some(Value::String(optional)) if path.len() == 1 => {
+                    read.path = Some(normalized(&folder.join(optional)));
+                    read.optional = true;
+                }
+                _ => return Err(wrong()),
+            },
             ("$properties", Value::Object(properties)) => read.properties = properties,
             ("$attributes", Value::Object(attributes)) => read.attributes = attributes,
             ("$ignoreUnknownInstances", Value::Bool(ignore)) => read.ignore_unknown = Some(ignore),
@@ -319,6 +328,19 @@ pub mod tests {
 
     fn refusal(text: &str) -> String {
         Project::parse(text, Path::new("/work/game/default.project.json")).unwrap_err()
+    }
+
+    #[test]
+    fn an_optional_path_is_read_and_any_other_object_is_refused() {
+        let project = parsed(r#"{ "tree": { "Dev": { "$path": { "optional": "dev" } } } }"#);
+        let dev = &project.tree.children[0].node;
+        assert_eq!(dev.path.as_deref(), Some(Path::new("/work/game/dev")));
+        assert!(dev.optional);
+
+        assert_eq!(
+            refusal(r#"{ "tree": { "$path": { "required": "dev" } } }"#),
+            "`$path` in `tree` has the wrong kind of value"
+        );
     }
 
     #[test]

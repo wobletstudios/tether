@@ -40,12 +40,13 @@ pub struct Reader<'a> {
 
 impl Reader<'_> {
     pub fn whole(&self) -> Result<Described, String> {
-        self.node(&self.project.name, &self.project.tree, None)
+        self.node(&self.project.name, &self.project.tree, None)?
+            .ok_or_else(|| "the project's root points at nothing".to_string())
     }
 
     pub fn at(&self, path: &Path) -> Result<Option<Described>, String> {
         match rooted_at(&self.project.name, &self.project.tree, path) {
-            Some(rooted) if path.exists() => self.node(rooted.name, rooted.node, None).map(Some),
+            Some(rooted) if path.exists() => self.node(rooted.name, rooted.node, None),
             Some(_) => Ok(None),
             None => self.entry(path),
         }
@@ -128,8 +129,7 @@ impl Reader<'_> {
 
     fn nested(&self, file: &Path, entry: &Path) -> Result<Described, String> {
         let project = Project::load(file)?;
-        let mut described =
-            Reader { project: &project }.node(&project.name, &project.tree, None)?;
+        let mut described = Reader { project: &project }.whole()?;
         described.nested.push(Nested {
             root: described.root.referent(),
             entry: entry.to_path_buf(),
@@ -251,15 +251,25 @@ impl Reader<'_> {
         Ok(described)
     }
 
-    fn node(&self, name: &str, node: &Node, parent: Option<&str>) -> Result<Described, String> {
+    /// Describes a project node and its children, or nothing when an optional `$path` leads nowhere.
+    fn node(
+        &self,
+        name: &str,
+        node: &Node,
+        parent: Option<&str>,
+    ) -> Result<Option<Described>, String> {
         let mut described = match &node.path {
             Some(path) => {
-                let mut described = self.entry(path)?.ok_or_else(|| {
-                    format!(
-                        "{}: `{name}` points here, but nothing tether reads is here",
-                        path.display()
-                    )
-                })?;
+                let mut described = match self.entry(path)? {
+                    Some(described) => described,
+                    None if node.optional => return Ok(None),
+                    None => {
+                        return Err(format!(
+                            "{}: `{name}` points here, but nothing tether reads is here",
+                            path.display()
+                        ));
+                    }
+                };
                 described.root.set_name(name);
                 let is_a_plain_directory =
                     described.sources[0].1.form == Form::Directory && described.class == FOLDER;
@@ -323,10 +333,11 @@ impl Reader<'_> {
                 .add_property(ATTRIBUTES, Variant::from(attributes));
         }
         for child in &node.children {
-            let child = self.node(&child.name, &child.node, Some(&class))?;
-            described.take(child);
+            if let Some(child) = self.node(&child.name, &child.node, Some(&class))? {
+                described.take(child);
+            }
         }
-        Ok(described)
+        Ok(Some(described))
     }
 }
 
@@ -452,6 +463,36 @@ pub mod tests {
 
     fn property<'a>(instance: &'a rbx_dom_weak::Instance, name: &str) -> Option<&'a Variant> {
         instance.properties.get(&Ustr::from(name))
+    }
+
+    #[test]
+    fn an_optional_path_that_leads_nowhere_leaves_its_node_out() {
+        const OPTIONAL: &str = r#"{
+            "name": "tools",
+            "tree": {
+                "$className": "Folder",
+                "Dev": { "$path": { "optional": "dev" } },
+                "Kept": { "$path": "kept" }
+            }
+        }"#;
+        let names = |files: &[(&str, &[u8])]| -> Vec<String> {
+            let folder = laid_out(files);
+            let project = project(&folder, OPTIONAL);
+            let mut described = Reader { project: &project }.whole().unwrap();
+            let root = std::mem::replace(&mut described.root, InstanceBuilder::empty());
+            let dom = WeakDom::new(root);
+            dom.root()
+                .children()
+                .iter()
+                .map(|&child| dom.get_by_ref(child).unwrap().name.clone())
+                .collect()
+        };
+
+        assert_eq!(names(&[("kept/a.luau", b"")]), ["Kept"]);
+        assert_eq!(
+            names(&[("kept/a.luau", b""), ("dev/b.luau", b"")]),
+            ["Dev", "Kept"]
+        );
     }
 
     #[test]

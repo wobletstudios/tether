@@ -150,6 +150,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
        for (key, value) in fields, in file order:
            "$className"              + string -> class_name
            "$path"                   + string -> path = normalized(folder / value)
+           "$path"   + { "optional": string } -> path = normalized(folder / it); optional = true
            "$properties"             + object -> properties
            "$attributes"             + object -> attributes
            "$ignoreUnknownInstances" + bool   -> ignore_unknown
@@ -190,6 +191,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
    Reader::node(name, node, parent_class):
        if node.path:
            described = entry(node.path)
+               or, when node.optional, return nothing    # the node is left out, and so is all it holds
                or error "<path>: `<name>` points here, but nothing tether reads is here"
            described.root.name = name
            class = node.class_name
