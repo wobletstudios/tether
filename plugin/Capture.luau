@@ -105,6 +105,22 @@ local function refsOf(instance: Instance, refs: { [string]: { string } }): { any
     return pointed
 end
 
+-- A move inside the place raises no DescendantAdded or DescendantRemoving on game, since the
+-- instance never leaves it; only ItemChanged reports its new Parent.
+local function reparented(instance: Instance): ()
+    if binding.id(instance) ~= nil then
+        leaving[instance] = true
+        arriving[instance] = true
+        return
+    end
+    fresh[instance] = true
+    for _, descendant in instance:GetDescendants() do
+        if binding.id(descendant) == nil then
+            fresh[descendant] = true
+        end
+    end
+end
+
 local function shallowCopy(instance: Instance): Instance?
     local copied: boolean, made: any = pcall(Instance.fromExisting, instance)
     if not copied then
@@ -169,6 +185,13 @@ local function flush(): ()
         binding.unbind(instance)
         dirty[instance] = nil
         arriving[instance] = nil
+        for _, descendant in instance:GetDescendants() do
+            if binding.id(descendant) ~= nil then
+                binding.unbind(descendant)
+                dirty[descendant] = nil
+                arriving[descendant] = nil
+            end
+        end
     end
     table.clear(leaving)
 
@@ -280,7 +303,13 @@ function capture.arm(given: Setting): ()
     table.insert(
         connections,
         itemChanged:Connect(function(instance: Instance, property: string): ()
-            if property == PARENT or expect.explains(instance, property, read(instance, property)) then
+            if property == PARENT then
+                if not expect.explains(instance, PARENT, instance.Parent) then
+                    reparented(instance)
+                end
+                return
+            end
+            if expect.explains(instance, property, read(instance, property)) then
                 return
             end
             dirty[instance] = true
