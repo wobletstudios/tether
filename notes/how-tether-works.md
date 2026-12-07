@@ -1686,7 +1686,7 @@ The terrain is synced whenever the tree holds a `Terrain` under an anchor. A `Wo
 | --- | --- | --- |
 | Stored | its model file | The properties Studio serializes (`SmoothGrid`, `PhysicsGrid`, `Materials`, `MaterialColors`, `WaterColor` and the rest), as rbx_binary reads and writes them. |
 | Studio to files | `Terrain.changed`, called from `Capture.flush` | Serializes the bound terrain and compares the bytes with the last ones. The first check after `go` always reports a change, so the CLI compares the terrain once per session. A change marks the terrain dirty, and `copy` serializes the terrain itself, since a copy is not known to keep its voxels. |
-| Files to Studio | `outgoing`, then `Terrain.load`, called from `Apply` | Voxel properties cannot be written by a script, so the update gets `replace` and a [carrier](#carrier). Studio cannot make or reparent a terrain, so `Apply` loads the carrier into the live terrain instead of swapping it, then sets the update's `values` and `carried` as usual. |
+| Files to Studio | `outgoing`, then `Terrain.load`, called from `Apply` | Voxel properties cannot be written by a script, so the update gets `replace` and a [carrier](#carrier). Studio cannot make or reparent a terrain, so `Apply` loads the carrier into the live terrain instead of swapping it, then sets the update's `values` and `carried` as usual. Studio cannot destroy a terrain either, so `Apply` leaves the carrier undestroyed. |
 
 Voxel edits and material colours raise no signal, which is why the terrain is compared by its bytes. Checks are spaced by the larger of 1 s and 20 times the last serialize, so checking takes at most about 5% of the time.
 
@@ -1698,6 +1698,7 @@ What the experiments found (Studio 0.749, 2026-12-05 and 06, `harness run terrai
 - A voxel edit raises neither `Terrain.Changed` nor `game.ItemChanged`. Setting `WaterColor` raises both. `SetMaterialColor` raises neither. All three change the bytes.
 - `DeserializeInstancesAsync` returns a `Terrain`; parenting it fails with "Cannot change Parent of type Terrain".
 - The load route reproduced the terrain byte for byte, taking 2 ms to copy and 2 ms to paste.
+- `Destroy` on a deserialized terrain fails with "Cannot Destroy() Terrain".
 - rbx_binary warns that `Terrain.VoxelGridAssetContentMap` has unknown type `0x23` and reads the rest. What it writes back loads by the same route to the same terrain.
 
 Not known:

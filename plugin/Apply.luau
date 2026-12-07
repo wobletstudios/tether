@@ -248,7 +248,8 @@ function apply.patch(header: any, payload: buffer?): Outcome
     end
 
     for index, root in roots do
-        if root.Parent == nil and binding.id(root) == nil then
+        -- Studio refuses to destroy a Terrain, even one outside the place.
+        if root.Parent == nil and binding.id(root) == nil and not root:IsA("Terrain") then
             root:Destroy()
         end
         roots[index] = nil
