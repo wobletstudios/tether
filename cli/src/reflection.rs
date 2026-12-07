@@ -164,7 +164,15 @@ pub fn scripts_can_write(class_name: &str, name: &str) -> bool {
 pub fn reference_properties(class_name: &str) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = lineage(class_name)
         .flat_map(|descriptor| descriptor.properties.values())
-        .filter(|found| matches!(found.kind, PropertyKind::Canonical { .. }))
+        .filter(|found| {
+            matches!(
+                found.kind,
+                PropertyKind::Canonical {
+                    serialization: PropertySerialization::Serializes
+                        | PropertySerialization::SerializesAs(_)
+                }
+            )
+        })
         .filter(|found| found.data_type.ty() == VariantType::Ref && found.name != PARENT)
         .filter(|found| {
             matches!(
@@ -263,6 +271,13 @@ mod tests {
         assert!(reference_properties("Model").contains(&"PrimaryPart"));
         assert!(reference_properties("WeldConstraint").contains(&"Part0"));
         assert!(reference_properties("Folder").is_empty());
+    }
+
+    #[test]
+    fn reference_properties_leave_out_what_the_engine_derives() {
+        assert!(!reference_properties("Part").contains(&"AssemblyRootPart"));
+        assert!(!reference_properties("Humanoid").contains(&"RootPart"));
+        assert!(!reference_properties("Workspace").contains(&"Terrain"));
     }
 
     #[test]
