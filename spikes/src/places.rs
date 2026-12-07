@@ -1,5 +1,6 @@
 //! Compares two place files instance by instance: which instances only one holds, which
-//! properties differ, and which siblings are in a different order.
+//! properties differ, and which siblings are in a different order. A property one place
+//! leaves out counts as equal when the other holds it at its default or empty value.
 
 use rbx_dom_weak::types::{Attributes, CFrame, Ref, Variant};
 use rbx_dom_weak::{Instance, WeakDom};
@@ -189,11 +190,7 @@ fn compare_properties(
             .map(without_rojo_links)
             .or_else(|| (property.as_str() == "Attributes").then(|| empty.clone()));
         match counterpart {
-            None if default(property) == Some(value) => note(
-                tally,
-                &format!("default only in {}: {class}.{property}", first.name),
-                path,
-            ),
+            None if is_default(default(property), value) => {}
             None => note(
                 tally,
                 &format!("property only in {}: {class}.{property}", first.name),
@@ -228,19 +225,32 @@ fn compare_properties(
             continue;
         }
         let value = &without_rojo_links(value);
-        if property.as_str() == "Attributes" && value == &empty {
+        if is_default(default(property), value) {
             continue;
         }
-        let kind = if default(property) == Some(value) {
-            "default only in"
-        } else {
-            "property only in"
-        };
         note(
             tally,
-            &format!("{kind} {}: {class}.{property}", second.name),
+            &format!("property only in {}: {class}.{property}", second.name),
             &format!("{path} = {}", shown(second, value)),
         );
+    }
+}
+
+/// Tells whether a value is its property's default, or the empty value a place may write in
+/// place of leaving the property out.
+fn is_default(default: Option<&Variant>, value: &Variant) -> bool {
+    if default == Some(value) {
+        return true;
+    }
+    match value {
+        Variant::Ref(referent) => referent.is_none(),
+        Variant::BinaryString(bytes) => AsRef::<[u8]>::as_ref(bytes).is_empty(),
+        Variant::String(text) => text.is_empty(),
+        Variant::Content(content) => content.as_uri().is_none() && content.as_object().is_none(),
+        Variant::SharedString(shared) => shared.data().is_empty(),
+        Variant::Attributes(attributes) => attributes.is_empty(),
+        Variant::Tags(tags) => tags.is_empty(),
+        _ => false,
     }
 }
 
