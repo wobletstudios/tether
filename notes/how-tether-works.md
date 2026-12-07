@@ -1692,7 +1692,7 @@ Voxel edits and material colours raise no signal, which is why the terrain is co
 
 `load(live, copy)`: `CopyRegion(copy.MaxExtents)` on the carrier, `Clear` on the live terrain, `PasteRegion(region, copy.MaxExtents.Min, true)`, then each material colour copied with `GetMaterialColor` and `SetMaterialColor`, then `Decoration`, which the reflection database marks unscriptable but a plugin can set. After a load the next check sees new bytes and sends the terrain back once; the CLI finds it equal to the tree, or records what the load did not reproduce.
 
-What the experiments found (Studio 0.749, 2026-12-05 and 06, `harness run terrain` and `harness run voxels` in `spikes/`, on a generated terrain 512 studs wide, 308,436 cells):
+What the experiments found (Studio 0.749, 2026-12-05 and 06, `harness run terrain` and `harness run voxels` in `experiments/`, on a generated terrain 512 studs wide, 308,436 cells):
 
 - It serialized to 9,659 bytes, the same bytes on each of five runs, in 26.6 ms on average and 57.9 ms at most. Comparing two serializations took under 0.1 ms.
 - A voxel edit raises neither `Terrain.Changed` nor `game.ItemChanged`. Setting `WaterColor` raises both. `SetMaterialColor` raises neither. All three change the bytes.

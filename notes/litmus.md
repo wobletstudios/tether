@@ -11,7 +11,7 @@ What it could cover, by module:
 - `Apply`: a patch message applied to a place gives the expected instances and properties, including references and a whole-instance replacement.
 - `Capture`: property changes, additions, removals, moves and renames made by a spec produce the expected change messages, and edits that `Apply` made are not echoed back.
 - `Upload`, `Walk` and `NeverSynced`: the walk of a built place gives the shapes and payload the CLI expects, and terrain, the current camera and non-archivable instances are left out. `place::walk` in the CLI applies the same rules to a place file, so one fixture place could check both sides.
-- `SerializationService` round trips: what `SerializeInstancesAsync` writes, `rbx_binary` reads, and the reverse. The `spikes/` harness measured this once by hand.
+- `SerializationService` round trips: what `SerializeInstancesAsync` writes, `rbx_binary` reads, and the reverse. The `experiments/` harness measured this once by hand.
 
 What is not known:
 

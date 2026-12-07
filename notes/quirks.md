@@ -4,7 +4,7 @@ Engine behaviour that forced tether's design into a particular shape. Each entry
 
 How each was established:
 
-- **Seen**: observed in Studio through the spikes harness (`spikes/`), on the test place or on AnimeExpeditions.
+- **Seen**: observed in Studio through the experiments harness (`experiments/`), on the test place or on AnimeExpeditions.
 - **Read**: taken from the code or the reflection database, not observed.
 
 ## Watching Studio

@@ -180,7 +180,7 @@ The plugin talks to the CLI over one WebSocket on localhost. Instances cross it 
 | `cli/src/server` | The local endpoint, the wire format, the per-window session. |
 | `cli/src/studio.rs`, `cli/src/plugin` | Finding and launching Studio; packing and installing the plugin. |
 | `plugin/` | The Studio plugin. `tests/` is left out of the packed plugin. |
-| `spikes/` | The experiment harness the design was measured with. |
+| `experiments/` | The experiment harness the design was measured with. |
 
 ## Developing
 

@@ -1,9 +1,9 @@
 # Build files
 /cli/target
-/spikes/target
+/experiments/target
 
 # What the harness writes
-/spikes/out
+/experiments/out
 
 # Ferry files
 .env
