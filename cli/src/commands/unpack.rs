@@ -268,6 +268,36 @@ mod tests {
         assert!(!folder.path().join("src/Flags.luau").exists());
     }
 
+    #[test]
+    fn a_string_value_without_children_is_written_as_a_text_file() {
+        let folder = laid_out(&[("src/.gitkeep", b"")]);
+
+        unpacked(
+            &folder,
+            InstanceBuilder::new("DataModel").with_child(
+                InstanceBuilder::new("ReplicatedStorage")
+                    .with_child(
+                        InstanceBuilder::new("StringValue")
+                            .with_name("Codes")
+                            .with_property("Value", "{\"spring\": 50}\n"),
+                    )
+                    .with_child(
+                        InstanceBuilder::new("StringValue")
+                            .with_name("Holder")
+                            .with_property("Value", "kept")
+                            .with_child(InstanceBuilder::new("Folder")),
+                    ),
+            ),
+        );
+
+        assert_eq!(
+            fs::read_to_string(folder.path().join("src/Codes.txt")).unwrap(),
+            "{\"spring\": 50}\n"
+        );
+        assert!(!folder.path().join("src/Codes.meta.json").exists());
+        assert!(folder.path().join("src/Holder.rbxm").is_file());
+    }
+
     fn linked(name: &str, value: &str) -> Attributes {
         Attributes::new().with(name, Variant::String(value.to_string()))
     }

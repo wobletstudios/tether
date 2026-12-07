@@ -1,6 +1,6 @@
 use super::Files;
 use super::forms::script::{self, RUN_CONTEXT, SOURCE};
-use super::forms::{Form, KEPT_EMPTY, Source, meta, model};
+use super::forms::{Form, KEPT_EMPTY, Source, meta, model, text};
 use super::layout::{Layout, Placed, stem_of};
 use super::links;
 use super::read::{self, file_name, hash};
@@ -801,6 +801,27 @@ impl Files<'_> {
                 );
                 Ok(vec![(source.meta(), meta)])
             }
+            Form::Text => {
+                let file = source.file().ok_or("a text file without a path")?;
+                let value = match instance.properties.get(&text::VALUE.into()) {
+                    Some(Variant::String(value)) => value.as_str(),
+                    _ => "",
+                };
+                left_out.push(text::VALUE);
+                let meta = meta::written(
+                    &meta::Kept {
+                        class,
+                        name: name_in_meta,
+                        class_name: None,
+                        ignore_unknown: opened_here,
+                        left_out: &left_out,
+                    },
+                    kept_in_meta.iter().copied(),
+                );
+                let existing = fs::read(&file).ok();
+                let bytes = script::written(value, existing.as_deref());
+                Ok(vec![(file, Some(bytes)), (source.meta(), meta)])
+            }
             Form::Model => {
                 let file = source.file().ok_or("a model without a file")?;
                 let held = if source.init.is_some() {
@@ -1245,7 +1266,7 @@ mod tests {
     #[test]
     fn removing_an_instance_deletes_its_files_and_nothing_else() {
         let folder = fixture();
-        fs::write(folder.path().join("src/Things/notes.txt"), "mine").unwrap();
+        fs::write(folder.path().join("src/Things/notes.md"), "mine").unwrap();
         let project = project(&folder, PROJECT);
         let mut synced = started(&project);
 
@@ -1254,10 +1275,10 @@ mod tests {
         assert_eq!(within(&project, &written.deleted), ["src/Things/Deep.luau"]);
         assert_eq!(
             on_disk(&folder),
-            ["src/Car.rbxm", "src/Maths.luau", "src/Things/notes.txt"]
+            ["src/Car.rbxm", "src/Maths.luau", "src/Things/notes.md"]
         );
         removed(&mut synced, &format!("{SHARED}.Car"));
-        assert_eq!(on_disk(&folder), ["src/Maths.luau", "src/Things/notes.txt"]);
+        assert_eq!(on_disk(&folder), ["src/Maths.luau", "src/Things/notes.md"]);
     }
 
     #[test]
@@ -1812,6 +1833,40 @@ mod tests {
             ]
         );
         assert_eq!(fitted.notes.len(), 4);
+    }
+
+    #[test]
+    fn a_text_file_takes_its_string_values_value_and_keeps_its_line_endings() {
+        let folder = laid_out(&[("src/Codes.txt", b"old\r\nlist\r\n")]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let codes = named(&synced.core.tree, &format!("{SHARED}.Codes"));
+        assert_eq!(
+            synced.core.tree.instance(codes).unwrap().class,
+            "StringValue"
+        );
+        let mut patch = set(codes, "Value", Variant::String("new\nlist\n".to_string()));
+        patch.updated[0].properties.push(Set {
+            property: "Archivable".into(),
+            value: Some(Variant::Bool(false)),
+        });
+
+        let written = from_studio(&mut synced, patch, Fragment::empty());
+
+        assert_eq!(
+            within(&project, &written.written),
+            ["src/Codes.meta.json", "src/Codes.txt"]
+        );
+        assert_eq!(
+            fs::read(folder.path().join("src/Codes.txt")).unwrap(),
+            b"new\r\nlist\r\n"
+        );
+        assert!(
+            !fs::read_to_string(folder.path().join("src/Codes.meta.json"))
+                .unwrap()
+                .contains("Value")
+        );
+        assert_the_files_read_back_as_the_tree(&synced, &project);
     }
 
     #[test]

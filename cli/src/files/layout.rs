@@ -1,5 +1,5 @@
 use super::forms::script::{RUN_CONTEXT, Script};
-use super::forms::{self, Form, Source, json_module, model};
+use super::forms::{self, Form, Source, json_module, model, text};
 use super::names;
 use super::read::file_name;
 use crate::core::tree::{Id, Tree};
@@ -166,6 +166,11 @@ impl Layout<'_> {
             None if class == FOLDER || stays_a_directory => Source {
                 form: Form::Directory,
                 path: folder.join(stem),
+                init: None,
+            },
+            None if class == text::CLASS && !has_children => Source {
+                form: Form::Text,
+                path: folder.join(format!("{stem}{}", text::ENDING)),
                 init: None,
             },
             None if self.holds_a_script(id) => Source {

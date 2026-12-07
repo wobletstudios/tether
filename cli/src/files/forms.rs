@@ -2,6 +2,7 @@ pub mod json_module;
 pub mod meta;
 pub mod model;
 pub mod script;
+pub mod text;
 
 use script::Script;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ pub enum Form {
     Script(Script),
     Model,
     Json,
+    Text,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +35,7 @@ pub enum Kind {
     Script(Script),
     Model,
     Json,
+    Text,
     Project,
     Meta,
 }
@@ -49,7 +52,7 @@ pub struct Named {
     pub kind: Kind,
 }
 
-const ENDINGS: [(&str, Kind); 17] = [
+const ENDINGS: [(&str, Kind); 18] = [
     (".server.luau", Kind::Script(Script::Server)),
     (".server.lua", Kind::Script(Script::Server)),
     (".client.luau", Kind::Script(Script::Client)),
@@ -66,6 +69,7 @@ const ENDINGS: [(&str, Kind); 17] = [
     (PROJECT_ENDING, Kind::Project),
     (json_module::ENDING, Kind::Json),
     (".rbxm", Kind::Model),
+    (text::ENDING, Kind::Text),
     (".gitkeep", Kind::Meta),
 ];
 
@@ -87,7 +91,7 @@ impl Form {
         let ending = match self {
             Form::Script(script) => script.ending(),
             Form::Model => model::ENDING,
-            Form::Project | Form::Directory | Form::Json => return None,
+            Form::Project | Form::Directory | Form::Json | Form::Text => return None,
         };
         Some(format!("{INIT}{ending}"))
     }
@@ -149,6 +153,7 @@ mod tests {
             Some(("init".to_string(), Kind::Meta))
         );
         assert_eq!(named("Flags.json"), Some(("Flags".to_string(), Kind::Json)));
+        assert_eq!(named("Codes.txt"), Some(("Codes".to_string(), Kind::Text)));
         assert_eq!(
             named("default.project.json"),
             Some(("default".to_string(), Kind::Project))

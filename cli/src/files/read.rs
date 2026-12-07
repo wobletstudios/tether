@@ -1,4 +1,4 @@
-use super::forms::{self, Form, Kind, Source, json_module, meta, model, script};
+use super::forms::{self, Form, Kind, Source, json_module, meta, model, script, text};
 use super::names;
 use crate::binary::Lost;
 use crate::files::json;
@@ -79,6 +79,15 @@ impl Reader<'_> {
                 json_module::CLASS,
                 Source {
                     form: Form::Json,
+                    path: path.to_path_buf(),
+                    init: None,
+                },
+            ),
+            Kind::Text => Described::of(
+                text::read(&bytes, &named.stem),
+                text::CLASS,
+                Source {
+                    form: Form::Text,
                     path: path.to_path_buf(),
                     init: None,
                 },

@@ -401,6 +401,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
 | `.project.json` | `Project` | the nested project's tree | |
 | `.json` | `Json` | `ModuleScript`, `Source = json_module::source(data)` | `ModuleScript` |
 | `.rbxm` | `Model` | the class stored in the file | |
+| `.txt` | `Text` | `StringValue`, `Value` = the file's text with `CRLF` read as `LF` | `StringValue` |
 | `.gitkeep` | `Meta` | nothing | |
 
 What is skipped, in the order `Reader::entry` checks:
@@ -408,7 +409,7 @@ What is skipped, in the order `Reader::entry` checks:
 1. A name starting with `.`, which covers `.gitkeep` (kept in a folder only so it exists), hidden files and hidden folders.
 2. A path matching `globIgnorePaths`.
 3. A path that vanished between listing and reading.
-4. A name with no known ending (`README.md`, `.rbxmx`, `.txt`), or one ending in `.model.json` (`NOT_READ`).
+4. A name with no known ending (`README.md`, `.rbxmx`, `.csv`), or one ending in `.model.json` (`NOT_READ`).
 5. A file whose stem is `init` (its folder reads it).
 6. A meta file (read by `with_meta` for its instance).
 
@@ -421,6 +422,7 @@ What is skipped, in the order `Reader::entry` checks:
 | `Name/` with no init file | a `Folder`, or the class in `init.meta.json`'s `className` | `Directory`, path = the folder |
 | `Name/` holding `default.project.json` | that project's tree, named by its `name`; nothing else in the folder is read | as each of its nodes reads |
 | `Name.project.json` | that project's tree, named by its `name`, or by the node that points at it | as each of its nodes reads |
+| `Name.txt` | a `StringValue` whose `Value` is the file's text | `Text`, path = the file |
 | `Name.json` | a `ModuleScript` returning the file's data, as Rojo writes it: tab-indented tables, keys in file order, bare keys where they are Luau identifiers | `Json`, path = the file |
 | `Name.meta.json` beside a script | changes to that script | none of its own |
 | `init.meta.json` in a folder | changes to the folder's instance | none of its own |
@@ -655,7 +657,7 @@ Every failure ends the stage with one `Err(String)`; nothing is partly read.
 | `lost` | `(file, Lost)` from model files. |
 | `seen` | `(path, hash)` of every file read. |
 
-`Source` (`cli/src/files/forms.rs`): `form` (`Project`, `Directory`, `Script(kind)`, `Model`), `path` (the file, or the folder when [nested](#nested) or a directory, or the project file), `init` (the init file's name as read, when the instance is a folder with an init file). `Source::file()` gives the file holding the instance itself (none for `Project` and `Directory`; `path/init` when nested), `Source::folder()` the folder holding its children (when nested or a directory).
+`Source` (`cli/src/files/forms.rs`): `form` (`Project`, `Directory`, `Script(kind)`, `Model`, `Json`, `Text`), `path` (the file, or the folder when [nested](#nested) or a directory, or the project file), `init` (the init file's name as read, when the instance is a folder with an init file). `Source::file()` gives the file holding the instance itself (none for `Project` and `Directory`; `path/init` when nested), `Source::folder()` the folder holding its children (when nested or a directory).
 
 `Change` (`cli/src/files.rs`): `base` (the [base](#base) revision the change was read against; 0 here), `patch`, `fragment`, `arriving` (`sources: [(referent, Source)]`, `links: [Link]`).
 
@@ -1225,6 +1227,7 @@ put(placed, edits):
 | A script (`Script::of` gives a kind) with children | `Script(kind)` | `folder/stem` (file `init<ending>` inside) | yes |
 | A script without children | `Script(kind)` | `folder/stem<ending>` | no |
 | A `Folder`, or an instance already recorded as `Directory` | `Directory` | `folder/stem` | no |
+| A `StringValue` without children | `Text` | `folder/stem.txt` | no |
 | Anything else with a script anywhere below it | `Model` | `folder/stem` (file `init.rbxm` inside) | yes |
 | Anything else | `Model` | `folder/stem.rbxm` | no |
 
@@ -1235,6 +1238,7 @@ A form flips when the rule's input changes, and the flip always comes through a 
 1. A script gains its first child or loses its last: file ↔ nested folder.
 2. A non-folder instance gains its first script anywhere below or loses its last: `Name.rbxm` ↔ `Name/init.rbxm` with the children laid out beside it.
 3. A script's `RunContext` changes: its ending changes (`.server.luau` ↔ `.client.luau` and so on).
+4. A `StringValue` gains its first child or loses its last: `Name.txt` ↔ `Name.rbxm`.
 
 The stem is kept through every flip. An instance recorded as `Directory` stays a directory whatever its class, unless the `models` rule names it. A pinned instance keeps its recorded form and path, whatever its shape: `Layout::kept` never re-forms it.
 
@@ -1895,6 +1899,7 @@ Each path is made relative to the project folder (`strip_prefix(project.folder)`
 | --- | --- | --- |
 | `Script(kind)`, not [nested](#nested) | the script file | `<stem>.meta.json` beside it |
 | `Model`, not nested | the `.rbxm` file | (never read, so never listed) |
+| `Text` | the `.txt` file | `<stem>.meta.json` beside it |
 | `Script(kind)`, nested | `<folder>/<init>`, the init file as it was read (`init.lua` for a folder that has one) | `<folder>/init.meta.json` |
 | `Model`, nested | `<folder>/init.rbxm` | `<folder>/init.meta.json` |
 | `Directory` | none | `<folder>/init.meta.json` |
@@ -3912,7 +3917,7 @@ One of the things kept in step with the [tree](#tree): the [files view](#files-v
 
 #### form
 
-How an instance is stored (`forms::Form`): `Project` (declared in the project file, no file of its own), `Directory`, `Script(kind)`, or `Model`.
+How an instance is stored (`forms::Form`): `Project` (declared in the project file, no file of its own), `Directory`, `Script(kind)`, `Model`, `Json` or `Text`.
 
 #### nested
 

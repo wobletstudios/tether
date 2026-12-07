@@ -89,7 +89,7 @@ A place opened by `--open` was built from the files moments earlier, so it uploa
 - It deletes only files it read or wrote itself during this run. A directory is removed only when empty.
 - It never overwrites a file it did not know about; it prints a note and leaves the file.
 - It does not rewrite a file whose contents are already right, so a save does not echo back as a change.
-- A script keeps its line endings (`CRLF` stays `CRLF`).
+- A script or `.txt` file keeps its line endings (`CRLF` stays `CRLF`).
 - The server listens on `127.0.0.1` only, and refuses requests from web pages (any request carrying an `Origin`, or a `Host` that is not the local address).
 
 ## File layout
@@ -101,6 +101,7 @@ A place opened by `--open` was built from the files moments earlier, so it uploa
 | Script with children | `Name/init.luau` (or `init.server.luau`, …) and the children beside it |
 | An instance `syncbackRules.models` names | `Name.rbxm` holding the whole subtree, scripts included |
 | `Folder` | `Name/`, with `.gitkeep` when empty |
+| `StringValue` without children | `Name.txt` holding its `Value`, read back with `CRLF` as `LF` like a script |
 | Any other instance with a script somewhere below it | `Name/init.rbxm` holding the instance alone, and the children beside it |
 | Any other instance | `Name.rbxm` holding the whole subtree |
 
@@ -152,7 +153,7 @@ src/Car.rbxm was rewritten without Part.Transparency, which this tether cannot r
 - `Workspace.CurrentCamera`, instances with `Archivable` off, and the `TouchInterest` Studio puts under a tool's or accessory's handle, which it never saves.
 - Properties of services and of nodes declared in the project file go files → Studio only. To bring service properties edited in Studio into the files, save the place to a file (File > Save to File) and run `tether unpack --input game.rbxl --services-only`.
 - Attributes and tags changed in Studio are picked up when another property of that instance changes, or while it is selected; Studio does not announce them the way it announces properties.
-- `.model.json`, `.rbxmx`, `.txt`, `.csv` and TOML data modules are not read.
+- `.model.json`, `.rbxmx`, `.csv` and TOML data modules are not read.
 - `serve` needs a project whose root is a `DataModel`. `build` and `sourcemap` take any project.
 - The order of children is not synced. Children declared in the project file keep the project's order; children read from a directory are ordered by file name, with `Part~2` before `Part~10`.
 - Publishing through Open Cloud is not built.
