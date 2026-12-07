@@ -32,6 +32,7 @@ Options:
   --until-stdin-closes
                     `serve` stops, after writing what is waiting, once its
                     input closes, as when the program that started it exits.
+                    Needs --yes.
   --input FILE      The place `unpack` writes into the project's files.
   --output FILE     Where to write. `sourcemap` prints when it is left out.
   --watch           `sourcemap` keeps --output up to date until stopped.
@@ -120,6 +121,12 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
         }
     }
 
+    if given.until_stdin_closes && !given.yes {
+        return Err(
+            "`--until-stdin-closes` needs `--yes`: standard input cannot answer a question while it is watched"
+                .to_string(),
+        );
+    }
     let project = given.project.unwrap_or_else(|| DEFAULT_FILE.into());
     Ok(match command.as_str() {
         "serve" => Command::Serve(Serve {
@@ -249,6 +256,10 @@ mod tests {
         assert_eq!(plain.authority, Authority::Studio);
         assert!(!plain.open && !plain.yes && plain.sourcemap.is_none());
         assert!(!plain.until_stdin_closes && told.until_stdin_closes);
+        assert_eq!(
+            parsed(&["serve", "--until-stdin-closes"]).err().unwrap(),
+            "`--until-stdin-closes` needs `--yes`: standard input cannot answer a question while it is watched"
+        );
         assert_eq!(told.mode, Mode::Files);
         assert_eq!(told.authority, Authority::Files);
         assert!(told.open && told.yes);

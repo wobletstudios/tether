@@ -40,7 +40,7 @@ Without `--open`, open any place in Studio and press Connect in the Tether windo
 | `--open` | `serve` | Builds the place into tether's cache folder and opens it in Studio. Skipped when Studio already has that place open. |
 | `--sourcemap FILE` | `serve` | Keeps a sourcemap at `FILE` up to date while serving. |
 | `--yes` | `serve`, `unpack` | Does not ask before a first sync deletes files or overwrites model files. |
-| `--until-stdin-closes` | `serve` | Stops, after writing what is waiting, when standard input closes, as when the program that started it exits. |
+| `--until-stdin-closes` | `serve` | Stops, after writing what is waiting, when standard input closes, as when the program that started it exits. Needs `--yes`, since standard input cannot then answer a question. |
 | `--input FILE` | `unpack` | The place to write into the files. |
 | `--strict` | `build` | Fails when a model file was not fully read. |
 
