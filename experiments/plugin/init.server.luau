@@ -41,6 +41,7 @@ local EXPERIMENTS: { [string]: Experiment } = {
     undo = require("@self/Experiments/Undo"),
     update = require("@self/Experiments/Update"),
     voxels = require("@self/Experiments/Voxels"),
+    writable = require("@self/Experiments/Writable"),
 }
 
 local SECONDS_BETWEEN_LOOKS: number = 1

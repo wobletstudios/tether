@@ -186,6 +186,7 @@ impl Session {
                     query.split('&').filter(|class| !class.is_empty()).collect();
                 Reply::json(&reflection::properties(&classes))
             }
+            ("GET", "/unwritable") => Reply::json(&reflection::unwritable()),
             ("POST", "/store") => match store::put(Path::new(STORE), query, body) {
                 Ok(said) => Reply {
                     status: 200,
