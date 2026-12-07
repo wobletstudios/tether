@@ -12,30 +12,30 @@ Nothing here was observed in Studio, because the plugin has not been run there y
 
 ## Files or data can be lost or changed
 
-### 2. A Studio-wins first sync forgets `ignoreUnknownInstances`
+### 1. A Studio-wins first sync forgets `ignoreUnknownInstances`
 
 **Read.** After the default first sync, instances Studio adds under an open node below a service start being saved, and the setting is dropped from a meta file the next time tether rewrites it. Studio's upload never fills `fragment.open`, so `Difference::toward_tree` (`cli/src/core/compare.rs`) sets `open = Some(false)` on every paired node.
 
 1. A window's patch never carries the open mark, since Studio has no way to express it (recommended: it makes the mistake impossible).
 2. `Client` copies the tree's open marks onto the paired fragment nodes before comparing.
 
-### 7. A case-only rename made by hand adds a second instance
+### 2. A case-only rename made by hand adds a second instance
 
 **Read, not reproduced.** On a filesystem that ignores case, renaming `Maths.luau` to `maths.luau` in Finder or an editor makes the watcher report both spellings. `Files::changed` (`cli/src/files.rs`) reads the new spelling as a new file, and never removes the old instance, because its path still opens. The tree ends with `Maths` and `maths` backed by one file.
 
 Fix: in `Files::changed`, a known path whose on-disk spelling has changed is treated as gone.
 
-### 8. A file rename can leave both the old and the new instance
+### 3. A file rename can leave both the old and the new instance
 
 **Reported.** Under `--auth studio`, renaming a file or changing its class is a removal plus an addition. When the removal is rejected because a window changed that instance since, the addition is still applied.
 
-### 9. A script under a model file the project names is saved inside the model
+### 4. A script under a model file the project names is saved inside the model
 
 **Reported.** `takes_children` allows additions under a `$path` that is a `.rbxm`, and `Layout::kept` keeps a pinned source as it is, so the file stays one model with the script inside. The repo's README states this as behaviour. Whether it should instead be refused, like other additions the files cannot hold, is undecided.
 
 ## Feedback that is missing or misleading
 
-### 10. Refused Studio changes are shown only in the Tether window
+### 5. Refused Studio changes are shown only in the Tether window
 
 **Read.** `Session::heard` (`cli/src/commands/serve.rs`) sends the notes from `Files::fitted` to the window that made the change and not to the terminal. Three cases say less still:
 
@@ -48,14 +48,14 @@ Fix for the first and third: add the notices, and print every such note in the t
 1. Leave the instance in Studio, as now (recommended: destroying a user's new work is worse than not saving it).
 2. Destroy it, so Studio always matches the files.
 
-### 11. A test's name says the opposite of what it asserts
+### 6. A test's name says the opposite of what it asserts
 
 **Read.** `two_windows_setting_one_property_keep_the_first_to_arrive` asserts the second window's value. Every window counts as the Studio side, so under `--auth studio` neither conflicts with the other and the later one wins.
 
 1. Rename the test to what happens (recommended).
 2. Make windows conflict with each other whatever the authority.
 
-### 12. Smaller ones
+### 7. Smaller ones
 
 All **reported**.
 
@@ -69,7 +69,7 @@ All **reported**.
 
 ## The plugin
 
-### 14. Smaller ones
+### 8. Smaller ones
 
 All **reported**.
 
