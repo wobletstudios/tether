@@ -8,9 +8,9 @@ It reads Rojo's project format (`default.project.json`, `init` files, `.meta.jso
 
 | Part | State |
 | --- | --- |
-| CLI (`cli/`) | Unit and integration tests throughout, including a scripted Studio window driving a whole session. CI runs them on Linux and Windows. |
-| Studio plugin (`plugin/`) | Run in Studio on macOS against a place of about 300,000 instances. Type-checks under `luau-lsp` in strict mode with the new solver; the modules listed in `notes/litmus.md` have specs in `plugin/Tests/`, which CI runs. |
-| Windows | Paths and the Studio launch are written for it and tested in CI, but tether has never been used on Windows. |
+| CLI (`cli/`) | Unit and integration tests throughout, which CI runs on Linux and Windows. No test opens Studio: where a test needs a Studio window, the test itself plays the plugin's part, sending the messages a window would send through a whole session and checking what the CLI answers and writes. |
+| Studio plugin (`plugin/`) | Run in Studio on macOS against a place of about 300,000 instances. Type-checks under `luau-lsp` in strict mode with the new solver; the modules listed in `notes/litmus.md` have specs in `plugin/Tests/`, which CI runs on Lune, outside Studio. Nothing in CI runs the plugin against the CLI; that is checked by hand in Studio. |
+| Windows | Paths and the Studio launch are written for it, and CI runs the CLI's tests on Windows, which cover the paths, the plugins folder and the place's lock file but never launch Studio. tether has never been used on Windows. |
 
 ## Getting started
 
