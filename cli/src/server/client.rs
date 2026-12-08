@@ -1,21 +1,20 @@
-use crate::binary::{self, Packing};
-use crate::core::compare::{self, Anchored, Compared, Difference, Pair, is_fixed};
+//! Speaks with one Studio window: greets it, takes it through the join, forwards the tree's
+//! changes to it while it is live, and reads the changes it sends.
+
+use crate::core::compare::{self, Compared};
 use crate::core::journal::{Entry, Journal, Origin, Revision};
-use crate::core::tree::{Added, Applied, Fragment, Id, Moved, Parent, Patch, Tree};
+use crate::core::tree::{Applied, Fragment, Id, Patch, Tree};
 use crate::core::{Authority, Rejected};
 use crate::reflection;
-use crate::server::segments;
+use crate::server::change;
+use crate::server::join::{self, Walked};
+use crate::server::outgoing::{self, Sent, SentUpdate};
+use crate::server::resume::{Answered, Dropped, Resumable};
 use crate::server::shape::{self, Matching};
 use crate::wire::{self, FromPlugin, ToPlugin};
-use rbx_dom_weak::types::{Ref, Variant};
-use rbx_dom_weak::{InstanceBuilder, Ustr, WeakDom};
+use rbx_dom_weak::types::Ref;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
-
-const SOURCE: &str = "Source";
-const TAGS: &str = "Tags";
-const ATTRIBUTES: &str = "Attributes";
-const HOLDER_CLASS: &str = "Folder";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mode {
@@ -58,27 +57,6 @@ enum State {
     Live,
 }
 
-/// The frames that answered a window's latest change, kept to send again when the socket
-/// dropped before they arrived.
-#[derive(Clone)]
-struct Answered {
-    seq: u64,
-    frames: Vec<Vec<u8>>,
-}
-
-/// The windows that dropped while live, which a window reconnecting to this serve can resume
-/// instead of joining again. A session names this serve as well as the window, so a window that
-/// reconnects to a restarted serve joins from the start.
-pub struct Resumable {
-    serving: String,
-    dropped: HashMap<String, Dropped>,
-}
-
-struct Dropped {
-    number: u32,
-    answered: Option<Answered>,
-}
-
 /// What a joining window walked, kept while Studio sends the parts of it that differ.
 struct Fetching {
     matching: Matching,
@@ -98,44 +76,9 @@ pub enum Receipt {
     Live(Proposed),
 }
 
-pub struct Walked {
-    anchors: Vec<WalkedAnchor>,
-    paired: HashMap<Ref, Id>,
-    left_alone: HashSet<Ref>,
-    then_the_files: Option<Box<Sent>>,
-}
-
-struct WalkedAnchor {
-    id: Id,
-    roots: Vec<Vec<Place>>,
-}
-
-/// A place in a joining window's walk: matched with the tree by shape, or read from what Studio
-/// sent.
-#[derive(Clone, Copy)]
-enum Place {
-    Matched(Id),
-    Read(Ref),
-}
-
 pub struct Proposed {
-    seq: u64,
-    ids: Vec<(i64, Ref)>,
-}
-
-#[derive(Default)]
-struct Sent {
-    added: Vec<Id>,
-    removed: Vec<Id>,
-    destroyed: Vec<i64>,
-    moved: Vec<(Id, Id)>,
-    updated: Vec<SentUpdate>,
-}
-
-struct SentUpdate {
-    id: Id,
-    renamed: bool,
-    properties: Vec<Ustr>,
+    pub seq: u64,
+    pub ids: Vec<(i64, Ref)>,
 }
 
 impl Mode {
@@ -171,6 +114,14 @@ impl Client {
     /// Whether the window had joined, so that it may resume if its socket drops.
     pub fn has_joined(&self) -> bool {
         matches!(self.state, State::Live | State::Resuming { .. })
+    }
+
+    /// What a window that dropped keeps for resuming, when it had joined.
+    pub fn dropped(self) -> Option<Dropped> {
+        self.has_joined().then_some(Dropped {
+            number: self.number,
+            answered: self.answered,
+        })
     }
 
     pub fn notice(&self, level: &'static str, text: String) {
@@ -215,7 +166,7 @@ impl Client {
                     ));
                 }
                 if let Some(resume) = resume
-                    && let Some(dropped) = setting.resumable.dropped.remove(&resume.session)
+                    && let Some(dropped) = setting.resumable.take(&resume.session)
                     && journal.since(resume.revision).is_some()
                 {
                     self.resumed(dropped, &resume, &setting);
@@ -271,7 +222,7 @@ impl Client {
                 if !self.has_joined() || setting.mode == Mode::Files {
                     return Ok(None);
                 }
-                changed(change, &frame.payload, tree).map(Some)
+                change::proposal(change, &frame.payload, tree).map(Some)
             }
             FromPlugin::Applied { .. } => Ok(None),
         }
@@ -324,11 +275,11 @@ impl Client {
                 self.send(
                     &ToPlugin::Bind {
                         revision: now,
-                        anchors: bound(&walked, tree, unplaced),
+                        anchors: join::bound(&walked, tree, unplaced),
                     },
                     &[],
                 );
-                restored.updated.extend(of_anchors(tree, &self.asked));
+                restored.updated.extend(join::of_anchors(tree, &self.asked));
                 if let Some(files) = walked.then_the_files {
                     restored.added.extend(files.added);
                     restored.updated.extend(files.updated);
@@ -343,7 +294,8 @@ impl Client {
                     .iter()
                     .map(|&(proposed, node)| (proposed, tree.id_of(node).unwrap_or(0)))
                     .collect();
-                let mut frames: Vec<Vec<u8>> = outgoing(&restored, now, tree).into_iter().collect();
+                let mut frames: Vec<Vec<u8>> =
+                    outgoing::patch(&restored, now, tree).into_iter().collect();
                 frames.push(wire::encoded(
                     &ToPlugin::Settled {
                         seq: proposed.seq,
@@ -428,31 +380,12 @@ impl Client {
 
     /// Sends the window a change the tree took from elsewhere.
     fn forward(&self, applied: &Applied, revision: Revision, tree: &Tree) {
-        let sent = Sent {
-            added: applied.added.clone(),
-            removed: applied.removed.iter().map(|removed| removed.id).collect(),
-            destroyed: Vec::new(),
-            moved: applied
-                .moved
-                .iter()
-                .map(|moved| (moved.id, moved.to))
-                .collect(),
-            updated: applied
-                .updated
-                .iter()
-                .map(|changed| SentUpdate {
-                    id: changed.id,
-                    renamed: changed.renamed_from.is_some(),
-                    properties: changed.properties.clone(),
-                })
-                .collect(),
-        };
-        self.patch(&sent, revision, tree);
+        self.patch(&Sent::of(applied), revision, tree);
     }
 
     /// Asks the window to walk each fixed instance the project names.
     fn pull(&mut self, tree: &Tree) {
-        let anchors = anchors(tree);
+        let anchors = join::anchors(tree);
         self.asked = anchors.iter().map(|anchor| anchor.id).collect();
         self.state = State::Walking;
         crate::commands::trace::line(|| format!("asked Studio {} for its tree", self.number));
@@ -485,7 +418,7 @@ impl Client {
         };
         if matching.differing.is_empty() {
             let walked = Walked {
-                anchors: placed(matching, HashMap::new())?,
+                anchors: join::placed(matching, HashMap::new())?,
                 paired: HashMap::new(),
                 left_alone: HashSet::new(),
                 then_the_files: None,
@@ -493,7 +426,7 @@ impl Client {
             self.send(
                 &ToPlugin::Bind {
                     revision: journal.revision(),
-                    anchors: bound(&walked, tree, wire::LEAVE_ALONE),
+                    anchors: join::bound(&walked, tree, wire::LEAVE_ALONE),
                 },
                 &[],
             );
@@ -555,89 +488,14 @@ impl Client {
         let Fetching {
             matching, uploaded, ..
         } = fetching;
-        let mut fragment = if payload.is_empty() {
-            Fragment::empty()
-        } else {
-            binary::fragment(segments::stitched(
-                payload,
-                &upload.segments,
-                &upload.pieces,
-            )?)
-        };
-
-        let mut nodes = fragment.roots().into_iter();
-        let mut sent: Vec<Ref> = Vec::new();
-        let mut read: HashMap<(Id, usize), Vec<Option<Ref>>> = HashMap::new();
-        let mut anchored = Vec::new();
-        for differing in &matching.differing {
-            let mut roots = Vec::new();
-            for span in &differing.spans {
-                let shape = uploaded
-                    .iter()
-                    .find(|uploaded| uploaded.id == differing.anchor)
-                    .and_then(|uploaded| uploaded.roots.get(span.root))
-                    .map(|listed| listed.shape.as_slice())
-                    .unwrap_or_default();
-                let places = read
-                    .entry((differing.anchor, span.root))
-                    .or_insert_with(|| vec![None; shape.len()]);
-                let mut place = span.from;
-                for walked in shape::subtrees(shape, *span) {
-                    let node = nodes
-                        .next()
-                        .ok_or("the plugin sent fewer instances than it was asked for")?;
-                    let walk = fragment.subtree(node);
-                    if let Some(difference) =
-                        shape::serialized_differently(&fragment, &walk, walked)
-                    {
-                        return Err(format!(
-                            "Studio serialized {}.{difference}",
-                            tree.path(differing.id)
-                        ));
-                    }
-                    for &node in &walk {
-                        places[place] = Some(node);
-                        place += 1;
-                    }
-                    sent.extend(&walk);
-                    roots.push(node);
-                }
-            }
-            anchored.push(Anchored {
-                id: differing.id,
-                roots,
-            });
-        }
-        if nodes.next().is_some() {
-            return Err("the plugin sent more instances than it was asked for".to_string());
-        }
-        for across in &upload.across {
-            if let (Some(&node), Some(&target)) = (sent.get(across.at), sent.get(across.to))
-                && let Some(instance) = fragment.dom.get_by_ref_mut(node)
-            {
-                instance
-                    .properties
-                    .insert(across.property.as_str().into(), Variant::Ref(target));
-            }
-        }
-        for outward in &upload.refs {
-            let target = matching
-                .anchors
-                .iter()
-                .find(|matched| matched.id == outward.anchor)
-                .and_then(|matched| *matched.roots.get(outward.root)?.get(outward.place)?)
-                .and_then(|id| tree.referent(id));
-            if let (Some(&node), Some(target)) = (sent.get(outward.at), target)
-                && let Some(instance) = fragment.dom.get_by_ref_mut(node)
-            {
-                instance
-                    .properties
-                    .insert(outward.property.as_str().into(), Variant::Ref(target));
-            }
-        }
+        let join::Arrived {
+            mut fragment,
+            anchored,
+            read,
+        } = join::arrived(&matching, &uploaded, upload, payload, tree)?;
 
         let mut walked = Walked {
-            anchors: placed(matching, read)?,
+            anchors: join::placed(matching, read)?,
             paired: HashMap::new(),
             left_alone: HashSet::new(),
             then_the_files: None,
@@ -665,7 +523,7 @@ impl Client {
             }
         };
         if files_win {
-            let unrecorded = unrecorded_part(&mut difference, tree, setting.unrecorded);
+            let unrecorded = join::unrecorded_part(&mut difference, tree, setting.unrecorded);
             let mut sent = Sent {
                 added: difference.missing.clone(),
                 ..Sent::default()
@@ -692,11 +550,11 @@ impl Client {
             self.send(
                 &ToPlugin::Bind {
                     revision: journal.revision(),
-                    anchors: bound(&walked, tree, wire::DESTROY),
+                    anchors: join::bound(&walked, tree, wire::DESTROY),
                 },
                 &[],
             );
-            let mut updated = of_anchors(tree, &self.asked);
+            let mut updated = join::of_anchors(tree, &self.asked);
             updated.append(&mut sent.updated);
             sent.updated = updated;
             self.patch(&sent, journal.revision(), tree);
@@ -731,8 +589,8 @@ impl Client {
     }
 
     fn patch(&self, sent: &Sent, revision: Revision, tree: &Tree) {
-        if let Some(outgoing) = outgoing(sent, revision, tree) {
-            let _ = self.outbox.send(outgoing);
+        if let Some(frame) = outgoing::patch(sent, revision, tree) {
+            let _ = self.outbox.send(frame);
         }
     }
 
@@ -744,544 +602,16 @@ impl Client {
     }
 }
 
-impl Resumable {
-    /// Starts a store whose sessions name this serve by its process and the time it started.
-    pub fn new() -> Resumable {
-        let started = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos());
-        Resumable {
-            serving: format!("{:x}-{started:x}", std::process::id()),
-            dropped: HashMap::new(),
-        }
-    }
-
-    /// The session a window's welcome names, by its number.
-    fn session(&self, number: u32) -> String {
-        format!("{}.{number}", self.serving)
-    }
-
-    /// Keeps a window whose socket closed, when it had joined, so that it may resume.
-    pub fn keep(&mut self, client: Client) {
-        if client.has_joined() {
-            self.dropped.insert(
-                self.session(client.number),
-                Dropped {
-                    number: client.number,
-                    answered: client.answered,
-                },
-            );
-        }
-    }
-}
-
-pub fn anchors(tree: &Tree) -> Vec<wire::Anchor> {
-    let mut anchors = Vec::new();
-    let mut waiting: Vec<(Id, Vec<wire::Step>)> = tree
-        .root()
-        .filter(|&root| is_fixed(tree, root))
-        .map(|root| (root, Vec::new()))
-        .into_iter()
-        .collect();
-    while let Some((id, path)) = waiting.pop() {
-        let mut names = Vec::new();
-        let mut terrain = false;
-        for child in tree.children(id).into_iter().rev() {
-            let Some(instance) = tree.instance(child) else {
-                continue;
-            };
-            if is_fixed(tree, child) {
-                let mut below: Vec<wire::Step> = path
-                    .iter()
-                    .map(|step| wire::Step {
-                        name: step.name.clone(),
-                        class: step.class.clone(),
-                    })
-                    .collect();
-                below.push(wire::Step {
-                    name: instance.name.clone(),
-                    class: instance.class.to_string(),
-                });
-                waiting.push((child, below));
-            } else {
-                terrain |= instance.class == reflection::TERRAIN;
-                names.push(instance.name.clone());
-            }
-        }
-        names.reverse();
-        anchors.push(wire::Anchor {
-            id,
-            path,
-            open: tree.is_open(id),
-            names,
-            terrain,
-        });
-    }
-    anchors
-}
-
-fn of_anchors(tree: &Tree, anchors: &[Id]) -> Vec<SentUpdate> {
-    anchors
-        .iter()
-        .filter_map(|&id| {
-            let properties: Vec<Ustr> = tree.instance(id)?.properties.keys().copied().collect();
-            (!properties.is_empty()).then_some(SentUpdate {
-                id,
-                renamed: false,
-                properties,
-            })
-        })
-        .collect()
-}
-
-/// Takes out of a difference what concerns an instance the files hold no record of yet, such as
-/// a terrain or a `StarterPlayerScripts` Studio provides: Studio's is the only copy of it, so the
-/// files never win it.
-fn unrecorded_part(
-    difference: &mut Difference,
-    tree: &Tree,
-    is_unrecorded: &dyn Fn(Id) -> bool,
-) -> Difference {
-    let inside = |id: Id| std::iter::successors(Some(id), |&at| tree.parent(at)).any(is_unrecorded);
-    let mut part = Difference {
-        pairs: difference.pairs.clone(),
-        ..Difference::default()
-    };
-    let (taken, kept) = std::mem::take(&mut difference.missing)
-        .into_iter()
-        .partition(|&id| inside(id));
-    part.missing = taken;
-    difference.missing = kept;
-    let (taken, kept) = std::mem::take(&mut difference.extra)
-        .into_iter()
-        .partition(|extra| inside(extra.parent));
-    part.extra = taken;
-    difference.extra = kept;
-    let (taken, kept) = std::mem::take(&mut difference.differing)
-        .into_iter()
-        .partition(|differing| inside(differing.id));
-    part.differing = taken;
-    difference.differing = kept;
-    part
-}
-
-/// Gives each place in a joining window's walk what it is: the tree's instance it was matched
-/// with, or the instance Studio sent for it.
-fn placed(
-    matching: Matching,
-    mut read: HashMap<(Id, usize), Vec<Option<Ref>>>,
-) -> Result<Vec<WalkedAnchor>, String> {
-    matching
-        .anchors
-        .into_iter()
-        .map(|matched| {
-            let roots = matched
-                .roots
-                .into_iter()
-                .enumerate()
-                .map(|(root, places)| {
-                    let sent = read.remove(&(matched.id, root)).unwrap_or_default();
-                    places
-                        .into_iter()
-                        .enumerate()
-                        .map(|(at, id)| match (id, sent.get(at).copied().flatten()) {
-                            (Some(id), _) => Ok(Place::Matched(id)),
-                            (None, Some(node)) => Ok(Place::Read(node)),
-                            (None, None) => {
-                                Err("the plugin sent fewer instances than it was asked for"
-                                    .to_string())
-                            }
-                        })
-                        .collect::<Result<Vec<Place>, String>>()
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            Ok(WalkedAnchor {
-                id: matched.id,
-                roots,
-            })
-        })
-        .collect()
-}
-
-/// Gives the id each place in a joining window's walk is bound to: `unplaced` for an instance
-/// Studio sent that the tree has no place for.
-fn bound(walked: &Walked, tree: &Tree, unplaced: i64) -> Vec<wire::Bound> {
-    walked
-        .anchors
-        .iter()
-        .map(|anchor| wire::Bound {
-            id: anchor.id,
-            roots: anchor
-                .roots
-                .iter()
-                .map(|walk| {
-                    let ids: Vec<i64> = walk
-                        .iter()
-                        .map(|&place| match place {
-                            Place::Matched(id) => id as i64,
-                            Place::Read(node) if walked.left_alone.contains(&node) => {
-                                wire::LEAVE_ALONE
-                            }
-                            Place::Read(node) => walked
-                                .paired
-                                .get(&node)
-                                .copied()
-                                .or_else(|| tree.id_of(node))
-                                .map_or(unplaced, |id| id as i64),
-                        })
-                        .collect();
-                    wire::runs(&ids)
-                })
-                .collect(),
-        })
-        .collect()
-}
-
-fn changed(change: wire::Change, payload: &[u8], tree: &Tree) -> Result<Proposal, String> {
-    let mut fragment = if payload.is_empty() {
-        Fragment::empty()
-    } else {
-        binary::fragment(binary::read(payload)?)
-    };
-    let nodes = fragment.roots();
-    if nodes.len() != change.copies.len() {
-        return Err("the plugin listed a different number of copies than it sent".to_string());
-    }
-
-    let proposed: HashMap<i64, Ref> = change
-        .copies
-        .iter()
-        .zip(&nodes)
-        .filter(|(copy, _)| copy.id < 0)
-        .map(|(copy, &node)| (copy.id, node))
-        .collect();
-    let pointed = |target: i64| -> Ref {
-        if target > 0 {
-            tree.referent(target as Id).unwrap_or_else(Ref::none)
-        } else {
-            proposed.get(&target).copied().unwrap_or_else(Ref::none)
-        }
-    };
-
-    let mut patch = Patch::default();
-    let mut pairs = Vec::new();
-    for (copy, &node) in change.copies.iter().zip(&nodes) {
-        if let Some(instance) = fragment.dom.get_by_ref_mut(node) {
-            for (property, target) in &copy.refs {
-                instance
-                    .properties
-                    .insert(property.as_str().into(), Variant::Ref(pointed(*target)));
-            }
-        }
-        match (copy.id > 0, copy.parent) {
-            (true, _) => pairs.push(Pair {
-                id: copy.id as Id,
-                node,
-            }),
-            (false, Some(parent)) if parent > 0 => patch.added.push(Added {
-                parent: parent as Id,
-                root: node,
-            }),
-            (false, Some(parent)) => {
-                if let Some(&parent) = proposed.get(&parent) {
-                    fragment.dom.transfer_within(node, parent);
-                }
-            }
-            (false, None) => {}
-        }
-    }
-    pairs.retain(|pair| tree.holds(pair.id));
-
-    let difference = compare::compare_alone(tree, pairs, &fragment);
-    patch.updated = difference.toward_tree(tree, &mut fragment).updated;
-    patch.removed = change
-        .removed
-        .iter()
-        .filter(|&&id| id > 0)
-        .map(|&id| id as Id)
-        .collect();
-    patch.moved = change
-        .moved
-        .iter()
-        .filter(|&&(id, _)| id > 0)
-        .filter_map(|&(id, parent)| {
-            Some(Moved {
-                id: id as Id,
-                parent: if parent > 0 {
-                    Parent::Known(parent as Id)
-                } else {
-                    Parent::Added(*proposed.get(&parent)?)
-                },
-            })
-        })
-        .collect();
-
-    Ok(Proposal {
-        base: change.base,
-        patch,
-        fragment,
-        receipt: Receipt::Live(Proposed {
-            seq: change.seq,
-            ids: proposed.into_iter().collect(),
-        }),
-    })
-}
-
-fn outgoing(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
-    let mut patch = wire::Patch {
-        revision,
-        removed: sent
-            .removed
-            .iter()
-            .map(|&id| id as i64)
-            .chain(sent.destroyed.iter().copied())
-            .collect(),
-        moved: sent
-            .moved
-            .iter()
-            .copied()
-            .filter(|&(id, to)| tree.holds(id) && tree.holds(to))
-            .collect(),
-        ..wire::Patch::default()
-    };
-
-    let added: Vec<Id> = sent
-        .added
-        .iter()
-        .copied()
-        .filter(|&id| tree.instance(id).is_some())
-        .collect();
-    let cut = segments::cut(tree, &added, segments::MOST_INSTANCES);
-    let mut within: HashSet<Id> = HashSet::new();
-    let mut whole_in: HashMap<Id, usize> = HashMap::new();
-    for (segment, pieces) in cut.iter().enumerate() {
-        for piece in pieces {
-            let ids = if piece.alone {
-                vec![piece.id]
-            } else {
-                tree.subtree(piece.id)
-            };
-            if !piece.alone {
-                whole_in.extend(ids.iter().map(|&id| (id, segment)));
-            }
-            within.extend(&ids);
-            patch.added.push(wire::AddedOut {
-                parent: tree.parent(piece.id).unwrap_or_default(),
-                ids: wire::runs(&ids.iter().map(|&id| id as i64).collect::<Vec<i64>>()),
-            });
-        }
-    }
-    for &id in &within {
-        let Some(instance) = tree.instance(id) else {
-            continue;
-        };
-        for (property, value) in &instance.properties {
-            if let Variant::Ref(target) = value
-                && let Some(target) = tree.id_of(*target)
-                && !whole_in
-                    .get(&id)
-                    .is_some_and(|segment| whole_in.get(&target) == Some(segment))
-            {
-                patch.refs.push((id, property.to_string(), target));
-            }
-        }
-    }
-    patch.refs.sort();
-
-    let mut parts: Vec<Part> = cut.iter().map(|pieces| part_of(tree, pieces)).collect();
-    let mut carriers = Part::new();
-    let mut carried = patch.added.len();
-
-    for update in &sent.updated {
-        let Some(instance) = tree.instance(update.id) else {
-            continue;
-        };
-        if within.contains(&update.id) {
-            continue;
-        }
-        let class = instance.class.as_str();
-        let mut out = wire::UpdatedOut {
-            id: update.id,
-            name: update.renamed.then(|| instance.name.clone()),
-            ..wire::UpdatedOut::default()
-        };
-        for &property in &update.properties {
-            let value = instance
-                .properties
-                .get(&property)
-                .or_else(|| reflection::default_of(class, &property));
-            let Some(value) = value else {
-                continue;
-            };
-            let known = reflection::property(class, &property).is_some();
-            match value {
-                Variant::String(text) if property == SOURCE && reflection::is_script(class) => {
-                    out.source = Some(text.clone());
-                }
-                Variant::Tags(tags) if property == TAGS => {
-                    out.tags = Some(tags.iter().map(str::to_string).collect());
-                }
-                Variant::Attributes(attributes)
-                    if property == ATTRIBUTES
-                        && !reflection::is_fixed_in_place(class)
-                        && !attributes
-                            .iter()
-                            .all(|(_, value)| wire::is_tagged_plainly(value)) =>
-                {
-                    out.carried.push(property.to_string());
-                }
-                Variant::Attributes(attributes) if property == ATTRIBUTES => {
-                    out.attributes = Some(
-                        attributes
-                            .iter()
-                            .filter(|(_, value)| wire::is_tagged_plainly(value))
-                            .filter_map(|(name, value)| {
-                                Some((name.clone(), serde_json::to_value(value).ok()?))
-                            })
-                            .collect(),
-                    );
-                }
-                Variant::Ref(target) => {
-                    let target = tree.id_of(*target).unwrap_or_default();
-                    patch.refs.push((update.id, property.to_string(), target));
-                }
-                _ if known
-                    && !reflection::plugin_can_write(class, &property)
-                    && !reflection::is_fixed_in_place(class) =>
-                {
-                    out.replace = true;
-                }
-                value if wire::is_tagged_plainly(value) => {
-                    if let Ok(tagged) = serde_json::to_value(value) {
-                        out.values.insert(property.to_string(), tagged);
-                    }
-                }
-                _ if !reflection::is_fixed_in_place(class) => {
-                    out.carried.push(property.to_string());
-                }
-                _ => {}
-            }
-        }
-
-        if out.replace || !out.carried.is_empty() {
-            let copy = InstanceBuilder::new(instance.class)
-                .with_name(instance.name.as_str())
-                .with_properties(
-                    instance
-                        .properties
-                        .iter()
-                        .filter(|(_, value)| !matches!(value, Variant::Ref(_)))
-                        .map(|(name, value)| (*name, value.clone())),
-                );
-            let holder = carriers.dom.root_ref();
-            out.carrier = Some(carried);
-            carried += 1;
-            carriers.roots.push(carriers.dom.insert(holder, copy));
-        }
-        if out.replace {
-            for (property, value) in &instance.properties {
-                if let Variant::Ref(target) = value
-                    && let Some(target) = tree.id_of(*target)
-                {
-                    patch.refs.push((update.id, property.to_string(), target));
-                }
-            }
-        }
-        patch.updated.push(out);
-    }
-    let replaced: Vec<Id> = patch
-        .updated
-        .iter()
-        .filter(|out| out.replace)
-        .map(|out| out.id)
-        .collect();
-    for &target in &replaced {
-        for (referrer, property) in tree.referrers(target) {
-            patch.refs.push((referrer, property.to_string(), target));
-        }
-    }
-    if !replaced.is_empty() {
-        patch.refs.sort();
-        patch.refs.dedup();
-    }
-
-    let nothing = patch.removed.is_empty()
-        && patch.added.is_empty()
-        && patch.moved.is_empty()
-        && patch.updated.is_empty()
-        && patch.refs.is_empty();
-    if nothing {
-        return None;
-    }
-    parts.push(carriers);
-    let mut bytes = Vec::new();
-    for part in parts.iter().filter(|part| !part.roots.is_empty()) {
-        let written = binary::write(&part.dom, &part.roots, Packing::Plain).ok()?;
-        patch.segments.push(written.len());
-        bytes.extend(written);
-    }
-    Some(wire::encoded(&ToPlugin::Patch(patch), &bytes))
-}
-
-/// One separately serialized part of a patch's payload: Studio keeps a reference only between
-/// instances deserialized in the same call.
-struct Part {
-    dom: WeakDom,
-    roots: Vec<Ref>,
-}
-
-impl Part {
-    fn new() -> Part {
-        Part {
-            dom: WeakDom::new(InstanceBuilder::new(HOLDER_CLASS)),
-            roots: Vec::new(),
-        }
-    }
-}
-
-/// Copies a segment's pieces into a part, in order: a whole piece with everything below it and
-/// the references among them, a piece alone as the instance without children or references.
-fn part_of(tree: &Tree, pieces: &[segments::Piece]) -> Part {
-    let mut part = Part::new();
-    let whole: Vec<Ref> = pieces
-        .iter()
-        .filter(|piece| !piece.alone)
-        .filter_map(|piece| tree.referent(piece.id))
-        .collect();
-    let mut cloned = tree
-        .dom()
-        .clone_multiple_into_external(&whole, &mut part.dom)
-        .into_iter();
-    for piece in pieces {
-        if !piece.alone {
-            part.roots.extend(cloned.next());
-            continue;
-        }
-        let Some(instance) = tree.instance(piece.id) else {
-            continue;
-        };
-        let alone = InstanceBuilder::new(instance.class)
-            .with_name(instance.name.as_str())
-            .with_properties(
-                instance
-                    .properties
-                    .iter()
-                    .filter(|(_, value)| !matches!(value, Variant::Ref(_)))
-                    .map(|(name, value)| (*name, value.clone())),
-            );
-        let holder = part.dom.root_ref();
-        part.roots.push(part.dom.insert(holder, alone));
-    }
-    part
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::binary::{self, Packing};
     use crate::core::Core;
     use crate::core::tree::tests::{grown, named};
     use crate::core::tree::{Set, Updated};
+    use rbx_dom_weak::types::Variant;
     use rbx_dom_weak::types::Vector3;
+    use rbx_dom_weak::{InstanceBuilder, Ustr, WeakDom};
     use serde_json::{Value, json};
     use std::sync::mpsc::{self, Receiver};
 
@@ -2228,336 +1558,6 @@ mod tests {
             tree.instance(pointer).unwrap().properties[&Ustr::from("Value")],
             Variant::Ref(tree.referent(shared).unwrap())
         );
-    }
-
-    #[test]
-    fn an_addition_larger_than_a_segment_is_sent_in_parts_with_crossing_references_named() {
-        let leaves = |folder: &str| -> Vec<InstanceBuilder> {
-            (0..segments::MOST_INSTANCES * 2 / 5)
-                .map(|index| InstanceBuilder::new("Part").with_name(format!("{folder}{index}")))
-                .collect()
-        };
-        let far = InstanceBuilder::new("Part").with_name("Far");
-        let near = InstanceBuilder::new("Part").with_name("Near");
-        let big = InstanceBuilder::new("Folder").with_name("Big");
-        let pointers = InstanceBuilder::new("Folder")
-            .with_name("A")
-            .with_children(leaves("A"))
-            .with_child(
-                InstanceBuilder::new("ObjectValue")
-                    .with_name("ToFar")
-                    .with_property("Value", Variant::Ref(far.referent())),
-            )
-            .with_child(
-                InstanceBuilder::new("ObjectValue")
-                    .with_name("ToNear")
-                    .with_property("Value", Variant::Ref(near.referent())),
-            )
-            .with_child(
-                InstanceBuilder::new("ObjectValue")
-                    .with_name("ToBig")
-                    .with_property("Value", Variant::Ref(big.referent())),
-            );
-        let tree = grown(
-            InstanceBuilder::new("DataModel")
-                .with_name("game")
-                .with_child(
-                    big.with_child(pointers)
-                        .with_child(
-                            InstanceBuilder::new("Folder")
-                                .with_name("B")
-                                .with_children(leaves("B"))
-                                .with_child(near),
-                        )
-                        .with_child(
-                            InstanceBuilder::new("Folder")
-                                .with_name("C")
-                                .with_children(leaves("C"))
-                                .with_child(far),
-                        ),
-                ),
-        );
-        let big = named(&tree, "game.Big");
-        let id = |path: &str| named(&tree, &format!("game.Big.{path}"));
-        let sent = Sent {
-            added: vec![big],
-            ..Sent::default()
-        };
-
-        let frame: wire::Frame<Value> = wire::decoded(&outgoing(&sent, 1, &tree).unwrap()).unwrap();
-
-        let added = frame.header["added"].as_array().unwrap();
-        let parents: Vec<i64> = added
-            .iter()
-            .map(|added| added["parent"].as_i64().unwrap())
-            .collect();
-        let game = tree.parent(big).unwrap() as i64;
-        let big_id = big as i64;
-        assert_eq!(parents, [game, big_id, big_id, big_id]);
-        assert_eq!(added[0]["ids"], json!([big, 1]));
-        let lengths: Vec<usize> = frame.header["segments"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|length| length.as_u64().unwrap() as usize)
-            .collect();
-        assert_eq!(lengths.len(), 2);
-        assert_eq!(lengths.iter().sum::<usize>(), frame.payload.len());
-        let first = binary::read(&frame.payload[..lengths[0]]).unwrap().dom;
-        let second = binary::read(&frame.payload[lengths[0]..]).unwrap().dom;
-        let names = |dom: &WeakDom| -> Vec<String> {
-            dom.root()
-                .children()
-                .iter()
-                .map(|&root| dom.get_by_ref(root).unwrap().name.clone())
-                .collect()
-        };
-        assert_eq!(names(&first), ["Big", "A", "B"]);
-        assert_eq!(names(&second), ["C"]);
-        assert!(
-            first
-                .get_by_ref(first.root().children()[0])
-                .unwrap()
-                .children()
-                .is_empty()
-        );
-        assert_eq!(
-            frame.header["refs"],
-            json!([
-                [id("A.ToFar"), "Value", id("C.Far")],
-                [id("A.ToBig"), "Value", big],
-            ])
-        );
-    }
-
-    #[test]
-    fn a_property_scripts_cannot_write_replaces_the_whole_instance() {
-        let mut window = window(Authority::Files);
-        let brick = window.id(&format!("{SHARED}.Brick"));
-        let sent = Sent {
-            updated: vec![SentUpdate {
-                id: brick,
-                renamed: false,
-                properties: vec!["Anchored".into(), "FormFactor".into()],
-            }],
-            ..Sent::default()
-        };
-        window.core.tree.apply(
-            Patch {
-                updated: vec![Updated {
-                    properties: vec![Set {
-                        property: "FormFactor".into(),
-                        value: Some(rbx_dom_weak::types::Enum::from_u32(1).into()),
-                    }],
-                    ..Updated::of(brick)
-                }],
-                ..Patch::default()
-            },
-            &mut Fragment::empty(),
-        );
-
-        let frame: wire::Frame<Value> =
-            wire::decoded(&outgoing(&sent, 1, &window.core.tree).unwrap()).unwrap();
-
-        let updated = &frame.header["updated"][0];
-        if reflection::plugin_can_write("Part", "FormFactor") {
-            return;
-        }
-        assert_eq!(updated["replace"], true);
-        assert_eq!(updated["carrier"], 0);
-        let carrier = binary::read(&frame.payload).unwrap().dom;
-        assert_eq!(
-            carrier
-                .get_by_ref(carrier.root().children()[0])
-                .unwrap()
-                .name,
-            "Brick"
-        );
-    }
-
-    #[test]
-    fn a_terrain_whose_voxels_changed_is_sent_whole_with_its_other_changes_as_values() {
-        let tree = grown(
-            InstanceBuilder::new("DataModel")
-                .with_name("game")
-                .with_child(
-                    InstanceBuilder::new("Workspace").with_child(
-                        InstanceBuilder::new("Terrain")
-                            .with_property(
-                                "SmoothGrid",
-                                Variant::BinaryString(vec![1, 5, 255].into()),
-                            )
-                            .with_property(
-                                "WaterColor",
-                                Variant::Color3(rbx_dom_weak::types::Color3::new(0.1, 0.2, 0.3)),
-                            ),
-                    ),
-                ),
-        );
-        let terrain = named(&tree, "game.Workspace.Terrain");
-        let sent = Sent {
-            updated: vec![SentUpdate {
-                id: terrain,
-                renamed: false,
-                properties: vec!["SmoothGrid".into(), "WaterColor".into()],
-            }],
-            ..Sent::default()
-        };
-
-        let frame: wire::Frame<Value> = wire::decoded(&outgoing(&sent, 1, &tree).unwrap()).unwrap();
-
-        let updated = &frame.header["updated"][0];
-        assert_eq!(updated["replace"], true);
-        assert_eq!(updated["carrier"], 0);
-        assert!(updated["values"]["WaterColor"].is_object());
-        let carrier = binary::read(&frame.payload).unwrap().dom;
-        let copy = carrier.get_by_ref(carrier.root().children()[0]).unwrap();
-        assert_eq!(copy.class, "Terrain");
-        assert_eq!(
-            copy.properties.get(&"SmoothGrid".into()),
-            Some(&Variant::BinaryString(vec![1, 5, 255].into()))
-        );
-    }
-
-    #[test]
-    fn a_terrain_whose_only_change_a_plugin_can_set_is_sent_without_its_voxels() {
-        let tree = grown(
-            InstanceBuilder::new("DataModel")
-                .with_name("game")
-                .with_child(
-                    InstanceBuilder::new("Workspace").with_child(
-                        InstanceBuilder::new("Terrain")
-                            .with_property(
-                                "SmoothGrid",
-                                Variant::BinaryString(vec![1, 5, 255].into()),
-                            )
-                            .with_property("Decoration", Variant::Bool(true)),
-                    ),
-                ),
-        );
-        let terrain = named(&tree, "game.Workspace.Terrain");
-        let sent = Sent {
-            updated: vec![SentUpdate {
-                id: terrain,
-                renamed: false,
-                properties: vec!["Decoration".into()],
-            }],
-            ..Sent::default()
-        };
-
-        let frame: wire::Frame<Value> = wire::decoded(&outgoing(&sent, 1, &tree).unwrap()).unwrap();
-
-        let updated = &frame.header["updated"][0];
-        assert!(updated.get("carrier").is_none_or(Value::is_null));
-        assert_ne!(updated["replace"], true);
-        assert!(updated["values"]["Decoration"].is_object());
-    }
-
-    #[test]
-    fn a_replaced_instance_is_pointed_at_again_by_everything_that_referred_to_it() {
-        let wheel = InstanceBuilder::new("MeshPart")
-            .with_name("Wheel")
-            .with_property("MeshId", Variant::ContentId("rbxassetid://1".into()));
-        let wheel_ref = wheel.referent();
-        let tree = grown(
-            InstanceBuilder::new("DataModel")
-                .with_name("game")
-                .with_child(
-                    InstanceBuilder::new("Workspace")
-                        .with_child(wheel)
-                        .with_child(
-                            InstanceBuilder::new("ObjectValue")
-                                .with_name("Spare")
-                                .with_property("Value", Variant::Ref(wheel_ref)),
-                        )
-                        .with_child(
-                            InstanceBuilder::new("Model")
-                                .with_name("Car")
-                                .with_property("PrimaryPart", Variant::Ref(wheel_ref)),
-                        ),
-                ),
-        );
-        let wheel = named(&tree, "game.Workspace.Wheel");
-        let sent = Sent {
-            updated: vec![SentUpdate {
-                id: wheel,
-                renamed: false,
-                properties: vec!["MeshId".into()],
-            }],
-            ..Sent::default()
-        };
-
-        let frame: wire::Frame<Value> = wire::decoded(&outgoing(&sent, 1, &tree).unwrap()).unwrap();
-
-        assert_eq!(frame.header["updated"][0]["replace"], true);
-        let refs = frame.header["refs"].as_array().unwrap();
-        assert!(refs.contains(&json!([
-            named(&tree, "game.Workspace.Spare"),
-            "Value",
-            wheel
-        ])));
-        assert!(refs.contains(&json!([
-            named(&tree, "game.Workspace.Car"),
-            "PrimaryPart",
-            wheel
-        ])));
-    }
-
-    #[test]
-    fn attributes_json_cannot_hold_travel_on_the_carrier() {
-        use rbx_dom_weak::types::{Attributes, NumberSequence, NumberSequenceKeypoint};
-        let fade = NumberSequence {
-            keypoints: vec![
-                NumberSequenceKeypoint::new(0.0, 1.0, 0.0),
-                NumberSequenceKeypoint::new(1.0, 0.0, 0.0),
-            ],
-        };
-        let with = |attributes: Attributes| {
-            grown(
-                InstanceBuilder::new("DataModel")
-                    .with_name("game")
-                    .with_child(
-                        InstanceBuilder::new("Workspace").with_child(
-                            InstanceBuilder::new("Part")
-                                .with_name("Glow")
-                                .with_property("Attributes", attributes),
-                        ),
-                    ),
-            )
-        };
-        let sent_for = |tree: &Tree| -> wire::Frame<Value> {
-            let sent = Sent {
-                updated: vec![SentUpdate {
-                    id: named(tree, "game.Workspace.Glow"),
-                    renamed: false,
-                    properties: vec!["Attributes".into()],
-                }],
-                ..Sent::default()
-            };
-            wire::decoded(&outgoing(&sent, 1, tree).unwrap()).unwrap()
-        };
-        let plain = with(Attributes::new().with("Speed", 2.0f64));
-        let mixed = with(
-            Attributes::new()
-                .with("Speed", 2.0f64)
-                .with("Fade", fade.clone()),
-        );
-
-        let plainly = sent_for(&plain);
-        let carried = sent_for(&mixed);
-
-        assert!(plainly.header["updated"][0]["attributes"]["Speed"].is_object());
-        assert!(plainly.payload.is_empty());
-        let updated = &carried.header["updated"][0];
-        assert_eq!(updated["carried"], json!(["Attributes"]));
-        assert!(updated.get("attributes").is_none_or(Value::is_null));
-        let carrier = binary::read(&carried.payload).unwrap().dom;
-        let copy = carrier.get_by_ref(carrier.root().children()[0]).unwrap();
-        let Some(Variant::Attributes(attributes)) = copy.properties.get(&"Attributes".into())
-        else {
-            panic!("the carrier holds no attributes");
-        };
-        assert_eq!(attributes.get("Fade"), Some(&Variant::NumberSequence(fade)));
     }
 
     #[test]

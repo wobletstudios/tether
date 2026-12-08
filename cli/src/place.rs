@@ -2,7 +2,7 @@ use crate::binary::{self, Packing};
 use crate::core::compare::{Anchored, Pair};
 use crate::core::tree::{Fragment, Id, Tree};
 use crate::reflection;
-use crate::server::client::anchors;
+use crate::server::join::anchors;
 use crate::wire::Step;
 use rbx_dom_weak::types::{Attributes, Ref, Variant};
 use rbx_dom_weak::{Instance, InstanceBuilder, WeakDom};

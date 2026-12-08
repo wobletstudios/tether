@@ -44,7 +44,7 @@ All **reported**.
 - Properties that become unreadable during a session, when a file is saved by a newer Studio, are not printed. Only `build` and the start of `serve` print them.
 - The message for a `globIgnorePaths` that is not a list of text reads the wrong way round.
 - `FromPlugin::Applied` is ignored, so what a window failed to apply is never shown.
-- `server::client::outgoing` drops an attribute it cannot serialise without saying so.
+- `outgoing::patch` drops an attribute it cannot serialise without saying so.
 - `Files.lost` keeps old entries after a file is reread cleanly. Nothing reads them afterwards.
 - The README says a saved file reaches Studio about 30 ms after the last write of a burst. A long burst is also cut every 250 ms (`LONGEST_BATCH`).
 

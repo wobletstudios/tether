@@ -1,5 +1,9 @@
+pub mod change;
 pub mod client;
 pub mod endpoint;
+pub mod join;
+pub mod outgoing;
+pub mod resume;
 pub mod segments;
 pub mod shape;
 pub mod socket;

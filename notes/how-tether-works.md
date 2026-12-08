@@ -937,7 +937,7 @@ Rereading a file, the Studio-wins first sync and a live Studio change all hold a
 | --- | --- | --- |
 | `compare(tree, id, fragment, node)` | One tree instance with one fragment node, then everything below both. | `Files::reread` ([Files to Studio](#tether-serve-a-saved-file-reaches-studio)) |
 | `compare_anchors(tree, fragment, anchored)` | Pairs the children of each instance whose children Studio sent, then compares every pair's properties at once, with its loose children and the roots Studio sent for them: a [wire anchor](#wire-anchor), or an instance whose children differ from the tree's ([Binding by shape](#binding-by-shape)). Extras under an open node are taken out and returned as `left_alone`. | `Client::fetched`, the first sync ([First sync](#tether-serve-the-first-sync)); `tether unpack` ([`tether unpack`](#tether-unpack)) |
-| `compare_alone(tree, pairs, fragment)` | Nothing: takes the pairs as given and compares only their own names and properties. | `server::client::changed`, a live change ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)) |
+| `compare_alone(tree, pairs, fragment)` | Nothing: takes the pairs as given and compares only their own names and properties. | `change::proposal`, a live change ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)) |
 
 Each returns a `Difference`:
 
@@ -1697,7 +1697,7 @@ The terrain is synced whenever the tree holds a `Terrain` under an anchor. A `Wo
 | --- | --- | --- |
 | Stored | its model file | The properties Studio serializes (`SmoothGrid`, `PhysicsGrid`, `Materials`, `MaterialColors`, `WaterColor` and the rest), as rbx_binary reads and writes them. |
 | Studio to files | `Terrain.changed`, called from `Capture.flush` | Serializes the bound terrain and compares the bytes with the last ones. `Capture.go` and the end of each `Terrain.load` take the terrain as it is as the baseline, so only a later edit reports a change. A change marks the terrain dirty, and `copy` serializes the terrain itself, since a copy is not known to keep its voxels. |
-| Files to Studio | `outgoing`, then `Terrain.load`, called from `Apply` | Voxel properties cannot be written by a script, so the update gets `replace` and a [carrier](#carrier). Studio cannot make or reparent a terrain, so `Apply` loads the carrier into the live terrain instead of swapping it, then sets the update's `values` and `carried` as usual. `Apply` destroys no carrier, since Studio refuses to destroy a terrain; a carrier left out of the place is dropped with the patch. |
+| Files to Studio | `outgoing::patch`, then `Terrain.load`, called from `Apply` | Voxel properties cannot be written by a script, so the update gets `replace` and a [carrier](#carrier). Studio cannot make or reparent a terrain, so `Apply` loads the carrier into the live terrain instead of swapping it, then sets the update's `values` and `carried` as usual. `Apply` destroys no carrier, since Studio refuses to destroy a terrain; a carrier left out of the place is dropped with the patch. |
 
 Voxel edits and material colours raise no signal, which is why the terrain is compared by its bytes. Checks are spaced by the larger of 1 s and 20 times the last serialize, so checking takes at most about 5% of the time.
 
@@ -2385,7 +2385,7 @@ heard(number, bytes):
 | `hello` | any | `Client::received` | [First sync](#tether-serve-the-first-sync) |
 | `tree` | `Walking`; any other state is the error `the plugin sent a tree nobody asked for` | `Client::walked` | [First sync](#tether-serve-the-first-sync) |
 | `fetched` | `Fetching`; any other state is the error `the plugin sent instances nobody asked for` | `Client::fetched` | [First sync](#tether-serve-the-first-sync) |
-| `change` | `Live` or `Resuming`, and the mode is not `files`; otherwise dropped without a reply | `server::client::changed` | [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files) |
+| `change` | `Live` or `Resuming`, and the mode is not `files`; otherwise dropped without a reply | `change::proposal` | [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files) |
 | `ready` | `Resuming`; any other state is the error `the plugin said it was ready without resuming` | `Client::received` | [A window resuming](#a-window-resuming) |
 | `applied` | any | ignored | [Files to Studio](#tether-serve-a-saved-file-reaches-studio) |
 
@@ -2475,7 +2475,7 @@ studio(Event::Closed { client }):
 
 Nothing else is undone: the tree keeps what the window's changes made, queued writes stay queued, a claimed launch key stays claimed, and nothing is sent to other windows. A window that closes during its first sync prints nothing and is not kept. A window the CLI dropped itself (an error, or a declined first sync) has already been removed, so its later `Closed` event finds nothing.
 
-`Resumable` (server/client.rs) keeps, for each window that had joined, its number and the frames that answered its latest change (`Answered`), keyed by its session: `<serving>.<number>`, where `serving` names this `serve` by process id and start time. Nothing is dropped from it but what a window resumes.
+`Resumable` (server/resume.rs) keeps, for each window that had joined, its number and the frames that answered its latest change (`Answered`), keyed by its session: `<serving>.<number>`, where `serving` names this `serve` by process id and start time. Nothing is dropped from it but what a window resumes.
 
 On the plugin's side, a socket that closes after the window joined is held (`Session.hold`): capture is paused (`Capture.pause`: changes keep collecting, nothing is sent, and a change sent without an answer stays in flight), and the [binding](#binding), anchors, `refs`, the session and the [revision](#revision) are kept. A socket that closes during a join, an error, Disconnect and an undone join clear everything (`Session.forget`). Either way the plugin reconnects by itself the next time it finds a server with the same project key, unless the window was told of an error or the user pressed Disconnect ([First sync](#first-sync-walkthrough), step 2).
 
@@ -2616,7 +2616,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
 6. **Plugin, `handlers.welcome`.** Keeps `refs` for [`fetch`](#fetch), hands `ignored` to `Ignored.learn`, shows the project and mode, sets status `syncing`, and, unless the mode is `files`, arms [capture](#capture) with `refs`, `send` and the plugin's current [revision](#revision). Armed capture records edits from now on but sends nothing until `bind` ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)).
 
-7. **`Client::pull`, `server::client::anchors`.** The pull tells the plugin which parts of the place to walk. Only instances [fixed in place](#fixed-in-place) can be found by a path that means the same in every place, so each of them becomes a wire anchor and the plugin walks the anchor's other children.
+7. **`Client::pull`, `join::anchors`.** The pull tells the plugin which parts of the place to walk. Only instances [fixed in place](#fixed-in-place) can be found by a path that means the same in every place, so each of them becomes a wire anchor and the plugin walks the anchor's other children.
 
    <details>
    <summary><code>anchors(tree):</code></summary>
@@ -2979,7 +2979,7 @@ The loop is blocked while it waits for the answer: no file event, other window o
 
 #### First sync: bind
 
-`bind` tells the plugin, for every Studio instance it walked, which id it is, or what to do with it. `server::client::bound` builds it from [`walked`](#walked), whose places were each matched with the tree by shape or read from what Studio sent.
+`bind` tells the plugin, for every Studio instance it walked, which id it is, or what to do with it. `join::bound` builds it from [`walked`](#walked), whose places were each matched with the tree by shape or read from what Studio sent.
 
 ```text
 bound(walked, tree, unplaced):
@@ -3298,9 +3298,9 @@ While `tether serve` runs, a file saved under the project is reread, turned into
     | `moved` | each `(Relocated.id, Relocated.to)` |
     | `updated` | each `Changed` as `SentUpdate { id, renamed: renamed_from is Some, properties }` |
 
-    `Client::patch` passes it to `outgoing` with the journal entry's revision, and puts the bytes, if any, in the client's outbox; the socket sends them ([`tether serve`](#tether-serve)). The client remembers nothing about what it sent.
+    `Client::patch` passes it to `outgoing::patch` with the journal entry's revision, and puts the bytes, if any, in the client's outbox; the socket sends them ([`tether serve`](#tether-serve)). The client remembers nothing about what it sent.
 
-11. **`server::client::outgoing`** (server/client.rs). Builds one `patch` [frame](#frame) from `Sent`, reading every value from the tree as it is now. The message is described in [The patch message](#the-patch-message); how each property is sent is in [How a property travels](#how-a-property-travels).
+11. **`outgoing::patch`** (server/client.rs). Builds one `patch` [frame](#frame) from `Sent`, reading every value from the tree as it is now. The message is described in [The patch message](#the-patch-message); how each property is sent is in [How a property travels](#how-a-property-travels).
 
     <details>
     <summary><code>outgoing(sent, revision, tree):</code></summary>
@@ -3475,7 +3475,7 @@ While `tether serve` runs, a file saved under the project is reread, turned into
 
 #### The patch message
 
-Every `patch` the CLI sends is built by `outgoing`: a forwarded journal entry (this flow, and the catch-up after a `bind`, see [First sync](#tether-serve-the-first-sync)), the files-win first sync ([First sync](#tether-serve-the-first-sync)), and the restoration sent to a window after its change was rejected ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)).
+Every `patch` the CLI sends is built by `outgoing::patch` (server/outgoing.rs): a forwarded journal entry (this flow, and the catch-up after a `bind`, see [First sync](#tether-serve-the-first-sync)), the files-win first sync ([First sync](#tether-serve-the-first-sync)), and the restoration sent to a window after its change was rejected ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)).
 
 The frame is a 4-byte little-endian header length, the JSON [header](#header), then the [payload](#payload) bytes (`wire::encoded`, mirrored by `Frame.luau`). The header (`ToPlugin::Patch(wire::Patch)`):
 
@@ -3777,9 +3777,9 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
 
 6. **`Session::studio` → `Session::heard`** (cli/src/commands/serve.rs). The endpoint posts the frame as `Event::Message { client, bytes }`; how it gets there is [`tether serve`](#tether-serve). `heard` builds a `Setting` (project name, mode, [authority](#authority), built place, whether another window is live) and calls `Client::received`. An `Err` prints `error: Studio: <problem>` to stderr, sends `notice { level: "error", text: <problem> }` and removes the client.
 
-7. **`Client::received`, `FromPlugin::Change`** (cli/src/server/client.rs). Ignores the change (`Ok(None)`, and no `settled` is sent) when the client is not `Live` or the serve mode is `Mode::Files`; the plugin never arms capture in files mode. Otherwise calls `changed`.
+7. **`Client::received`, `FromPlugin::Change`** (cli/src/server/client.rs). Ignores the change (`Ok(None)`, and no `settled` is sent) when the client is not `Live` or the serve mode is `Mode::Files`; the plugin never arms capture in files mode. Otherwise calls `change::proposal`.
 
-8. **`changed(change, payload, tree)`** (client.rs). Builds the [proposal](#proposal): a [patch](#patch) against the plugin's [base](#base), the [fragment](#fragment) holding the copies, and a [receipt](#receipt) of the provisional ids.
+8. **`change::proposal(change, payload, tree)`** (server/change.rs). Builds the [proposal](#proposal): a [patch](#patch) against the plugin's [base](#base), the [fragment](#fragment) holding the copies, and a [receipt](#receipt) of the provisional ids.
 
    <details>
    <summary><code>changed(change, payload, tree):</code></summary>
@@ -3994,7 +3994,7 @@ Its uses are moving a project to tether from files tether cannot read, such as a
    ```text
    walk(tree, place):
        camera = the Ref in the place's Workspace's CurrentCamera, if any
-       for anchor in server::client::anchors(tree):             # the anchors a pull asks for
+       for anchor in join::anchors(tree):             # the anchors a pull asks for
            found = resolved(place, anchor.path), or: absent += anchor.id; continue
            roots = children of found, without:
                a service, when found is the place's root
