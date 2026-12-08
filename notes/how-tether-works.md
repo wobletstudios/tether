@@ -2498,7 +2498,7 @@ The first sync takes one Studio [window](#window) from finding a `tether serve` 
 | 1 | plugin → CLI | `GET /hello` (HTTP, all 16 ports) | nothing; the answer carries `tether`, `protocol`, `project`, `key`, `launch` |
 | 2 | plugin → CLI | `GET /socket` upgrade | `Sec-WebSocket-Key` |
 | 3 | plugin → CLI | [`hello`](#hello) | `protocol`, `launch`, `place` |
-| 4 | CLI → plugin | [`welcome`](#welcome) | `protocol`, `project`, `session`, `mode`, `refs` |
+| 4 | CLI → plugin | [`welcome`](#welcome) | `protocol`, `project`, `session`, `mode`, `refs`, `ignored` |
 | 5 | CLI → plugin | [`pull`](#pull) | `anchors` |
 | 6 | plugin → CLI | `tree` | `anchors` (id, found, roots with name, class, [shape](#shape)) |
 | 7 | CLI → plugin | [`fetch`](#fetch) (only when the walk does not bind whole) | `wanted`: [spans](#span) of the plugin's walks |
@@ -2558,7 +2558,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
    ```text
    on hello { protocol, launch }:
-       if protocol != wire::PROTOCOL (5):
+       if protocol != wire::PROTOCOL (6):
            fail "the plugin speaks protocol {protocol} and this tether speaks 4; run `tether plugin install`, then restart Studio"
        send welcome { protocol: 4, project: setting.project, session: self.number,
                       mode: setting.mode.name(), refs: reflection::classes_with_references() }
@@ -2569,11 +2569,11 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
        pull(tree)
    ```
 
-   - `welcome` carries the project name for the window's header, the client's connection number as `session`, the mode's name, and `refs`: every class in the reflection database that has a reference property scripts can read, mapped to those property names (`Parent` excluded). The plugin does not check `welcome.protocol`; the check is the CLI's alone.
+   - `welcome` carries the project name for the window's header, the client's connection number as `session`, the mode's name, and `refs`: every class in the reflection database that has a reference property scripts can read, mapped to those property names (`Parent` excluded); and `ignored` (`reflection::changes_to_ignore`): each class mapped to the properties it declares whose changes capture skips, those Studio never saves (`DoesNotSerialize`) and only the engine can set ([quirk](quirks.md#studio-changes-some-properties-on-its-own-after-a-load)). The plugin does not check `welcome.protocol`; the check is the CLI's alone.
    - The launch key is claimed at most once per `serve`, by the first window whose `hello` carries it. That window is the place `--open` just built from the tree, so what matches the tree's [shape](#shape) is bound without being read ([Binding by shape](#binding-by-shape)).
    - `hello` is not tied to a state: a second `hello` on the same socket starts the first sync again.
 
-6. **Plugin, `handlers.welcome`.** Keeps `refs` for [`fetch`](#fetch), shows the project and mode, sets status `syncing`, and, unless the mode is `files`, arms [capture](#capture) with `refs`, `send` and the plugin's current [revision](#revision). Armed capture records edits from now on but sends nothing until `bind` ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)).
+6. **Plugin, `handlers.welcome`.** Keeps `refs` for [`fetch`](#fetch), hands `ignored` to `Ignored.learn`, shows the project and mode, sets status `syncing`, and, unless the mode is `files`, arms [capture](#capture) with `refs`, `send` and the plugin's current [revision](#revision). Armed capture records edits from now on but sends nothing until `bind` ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)).
 
 7. **`Client::pull`, `server::client::anchors`.** The pull tells the plugin which parts of the place to walk. Only instances [fixed in place](#fixed-in-place) can be found by a path that means the same in every place, so each of them becomes a wire anchor and the plugin walks the anchor's other children.
 
@@ -3581,6 +3581,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
        stop()                                   # disconnect, clear every set, forget the terrain's bytes, generation += 1
        generation += 1; armed = generation
        game.ItemChanged(instance, property):
+           if ignored.change(instance, property): ignore        # plugin/Ignored.luau, from welcome.ignored
            if property == "Parent" or expect.explains(instance, property, current value): ignore
            dirty[instance] = true               # bound or not; filtered at flush
        game.DescendantAdded(instance):
@@ -4291,7 +4292,7 @@ In the CLI, `commands::serve::Session`: everything the serve loop owns, which is
 
 #### welcome
 
-The CLI's answer to the `hello` message: `{ protocol, project, session, mode, refs }`, where `refs` maps each class to its reference properties, so the plugin knows which properties to send as ids.
+The CLI's answer to the `hello` message: `{ protocol, project, session, mode, refs, ignored }`, where `refs` maps each class to its reference properties, so the plugin knows which properties to send as ids, and `ignored` maps each class to the properties whose changes capture skips. A class's lists hold what it declares; `Ignored.change` adds what a class inherits by asking `IsA` of each listed class, once per class name.
 
 #### pull
 

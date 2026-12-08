@@ -5,6 +5,7 @@ local workspace = game:GetService("Workspace")
 
 local binding = require("./Binding")
 local expect = require("./Expect")
+local ignored = require("./Ignored")
 local neverSynced = require("./NeverSynced")
 local scheduler = require("./Scheduler")
 local shallow = require("./Shallow")
@@ -286,6 +287,9 @@ function capture.arm(given: Setting): ()
     table.insert(
         connections,
         itemChanged:Connect(function(instance: Instance, property: string): ()
+            if ignored.change(instance, property) then
+                return
+            end
             if property == PARENT then
                 if not expect.explains(instance, PARENT, instance.Parent) then
                     reparented(instance)

@@ -8,10 +8,11 @@ local bridge = require("./Bridge")
 local capture = require("./Capture")
 local frame = require("./Frame")
 local history = require("./History")
+local ignored = require("./Ignored")
 local upload = require("./Upload")
 local widget = require("./Widget")
 
-local PROTOCOL: number = 5
+local PROTOCOL: number = 6
 local LAUNCH_KEY_ATTRIBUTE: string = "TetherLaunch"
 local SECONDS_BETWEEN_SWEEPS: number = 3
 local SECONDS_BETWEEN_COUNTS: number = 0.5
@@ -132,6 +133,7 @@ local handlers: { [string]: (header: any, payload: buffer?) -> () } = {}
 
 function handlers.welcome(header: any): ()
     refs = header.refs
+    ignored.learn(header.ignored)
     view.project = header.project
     view.mode = header.mode
     view.status = "syncing"

@@ -206,6 +206,37 @@ pub fn provided_under(class_name: &str) -> impl Iterator<Item = &'static str> {
         .map(|provided| provided.child)
 }
 
+/// For each class that declares any, the properties whose changes the plugin ignores: those
+/// Studio never saves and only the engine can set, such as a sound's `IsLoaded` or a GUI's
+/// `AbsoluteSize`, which change on their own after a load. A subclass inherits them. An unsaved
+/// property a plugin can set is not among them, since Studio reports a real edit under such a
+/// name alone (`Model.WorldPivot`).
+pub fn changes_to_ignore() -> BTreeMap<&'static str, Vec<&'static str>> {
+    database()
+        .classes
+        .iter()
+        .map(|(&class, descriptor)| {
+            let mut names: Vec<&'static str> = descriptor
+                .properties
+                .values()
+                .filter(|found| {
+                    matches!(
+                        found.kind,
+                        PropertyKind::Canonical {
+                            serialization: PropertySerialization::DoesNotSerialize
+                        }
+                    ) && found.name != PARENT
+                        && !plugin_can_write(class, found.name)
+                })
+                .map(|found| found.name)
+                .collect();
+            names.sort_unstable();
+            (class, names)
+        })
+        .filter(|(_, names)| !names.is_empty())
+        .collect()
+}
+
 pub fn classes_with_references() -> BTreeMap<&'static str, Vec<&'static str>> {
     database()
         .classes
@@ -383,6 +414,26 @@ mod tests {
         let plastic = enum_item(enumeration, "Plastic").unwrap();
         assert_eq!(enum_item_name(enumeration, plastic), Some("Plastic"));
         assert_eq!(enum_item(enumeration, "NoSuchItem"), None);
+    }
+
+    #[test]
+    fn changes_studio_makes_on_its_own_are_ignored_and_edits_are_not() {
+        let ignored = changes_to_ignore();
+        let declares = |class: &str, name: &str| {
+            ignored
+                .get(class)
+                .is_some_and(|names| names.contains(&name))
+        };
+
+        assert!(declares("Sound", "IsLoaded"));
+        assert!(declares("Sound", "TimeLength"));
+        assert!(declares("GuiBase2d", "AbsoluteSize"));
+        assert!(declares("InputAction", "PreferredBinding"));
+        assert!(!declares("Model", "WorldPivot"));
+        assert!(!declares("BasePart", "Position"));
+        assert!(!declares("BasePart", "CFrame"));
+        assert!(!declares("GuiObject", "Size"));
+        assert!(ignored.values().flatten().all(|name| *name != PARENT));
     }
 
     #[test]

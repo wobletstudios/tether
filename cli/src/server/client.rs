@@ -188,6 +188,7 @@ impl Client {
                         session: self.number,
                         mode: setting.mode.name(),
                         refs: reflection::classes_with_references(),
+                        ignored: reflection::changes_to_ignore(),
                     },
                     &[],
                 );

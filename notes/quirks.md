@@ -15,6 +15,12 @@ How each was established:
 
 Per-instance connections were measured as the alternative (Rojo's `InstanceMap` connects `Changed`, `AttributeChanged` and `ChildAdded` on every instance). On 50,000 instances, `Changed` and `AttributeChanged` took 43 ms to connect, 13.7 MB of Lua heap and 75 MB of process memory; AnimeExpeditions has about 300,000. A handler on `ItemChanged` costs about 0.22 µs per event. Moving the camera raises about 7 events a frame and an idle window about 20 every 2 s, which capture drops.
 
+### Studio changes some properties on its own after a load
+
+**Seen** on AnimeExpeditions. For seconds after a sync, `ItemChanged` reports properties no edit touched: `Sound.IsLoaded` and `TimeLength` as about 400 sounds load, `InputAction.PreferredBinding`, and every GUI's `AbsolutePosition` and `AbsoluteSize` as it lays out. Each marked its instance dirty, so capture serialized it and the CLI compared it, to find nothing changed. Studio never saves these properties and only the engine can set them, so capture skips their changes (`Ignored.change`, plugin/Ignored.luau, from the CLI's `reflection::changes_to_ignore`).
+
+Being unsaved is not enough by itself. `harness run drive` set every writable unsaved property of the reflection database in Studio: for 24 of them the saved bytes changed while `ItemChanged` reported only that property, among them `Model.WorldPivot` (moving a pivot), `HumanoidDescription`'s body parts and colours, `TrussPart.Style`, `GuiObject.InputSink` and `IntConstrainedValue.Value`. Skipping those would lose real edits, so a property a plugin can set is never skipped. A read-only property cannot be set, so it could only miss a change Studio made to the saved place on its own while reporting nothing saved, which has not been seen.
+
 ### What `ItemChanged` does not report
 
 **Seen.**

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 
 pub const DESTROY: i64 = 0;
 pub const LEAVE_ALONE: i64 = -1;
@@ -84,6 +84,7 @@ pub enum ToPlugin {
         session: u32,
         mode: &'static str,
         refs: BTreeMap<&'static str, Vec<&'static str>>,
+        ignored: BTreeMap<&'static str, Vec<&'static str>>,
     },
     Pull {
         anchors: Vec<Anchor>,
