@@ -1,3 +1,4 @@
+pub mod json_model;
 pub mod json_module;
 pub mod meta;
 pub mod model;
@@ -11,14 +12,13 @@ pub const INIT: &str = "init";
 pub const KEPT_EMPTY: &str = ".gitkeep";
 pub const PROJECT_ENDING: &str = ".project.json";
 
-const NOT_READ: [&str; 1] = [".model.json"];
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Form {
     Project,
     Directory,
     Script(Script),
     Model,
+    JsonModel,
     Json,
     Text,
 }
@@ -34,6 +34,7 @@ pub struct Source {
 pub enum Kind {
     Script(Script),
     Model,
+    JsonModel,
     Json,
     Text,
     Project,
@@ -52,7 +53,7 @@ pub struct Named {
     pub kind: Kind,
 }
 
-const ENDINGS: [(&str, Kind); 18] = [
+const ENDINGS: [(&str, Kind); 19] = [
     (".server.luau", Kind::Script(Script::Server)),
     (".server.lua", Kind::Script(Script::Server)),
     (".client.luau", Kind::Script(Script::Client)),
@@ -67,6 +68,7 @@ const ENDINGS: [(&str, Kind); 18] = [
     (".lua", Kind::Script(Script::Module)),
     (".meta.json", Kind::Meta),
     (PROJECT_ENDING, Kind::Project),
+    (json_model::ENDING, Kind::JsonModel),
     (json_module::ENDING, Kind::Json),
     (".rbxm", Kind::Model),
     (text::ENDING, Kind::Text),
@@ -74,7 +76,7 @@ const ENDINGS: [(&str, Kind); 18] = [
 ];
 
 pub fn named(file_name: &str) -> Option<Named> {
-    if file_name == KEPT_EMPTY || NOT_READ.iter().any(|ending| file_name.ends_with(ending)) {
+    if file_name == KEPT_EMPTY {
         return None;
     }
     ENDINGS.iter().find_map(|&(ending, kind)| {
@@ -91,7 +93,9 @@ impl Form {
         let ending = match self {
             Form::Script(script) => script.ending(),
             Form::Model => model::ENDING,
-            Form::Project | Form::Directory | Form::Json | Form::Text => return None,
+            Form::Project | Form::Directory | Form::JsonModel | Form::Json | Form::Text => {
+                return None;
+            }
         };
         Some(format!("{INIT}{ending}"))
     }
@@ -158,7 +162,10 @@ mod tests {
             named("default.project.json"),
             Some(("default".to_string(), Kind::Project))
         );
-        assert_eq!(named("Car.model.json"), None);
+        assert_eq!(
+            named("Car.model.json"),
+            Some(("Car".to_string(), Kind::JsonModel))
+        );
         assert_eq!(named("README.md"), None);
         assert_eq!(named(".gitkeep"), None);
         assert_eq!(named(".luau"), None);

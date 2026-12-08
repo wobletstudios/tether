@@ -1,4 +1,4 @@
-use super::forms::{self, Form, Kind, Source, json_module, meta, model, script, text};
+use super::forms::{self, Form, Kind, Source, json_model, json_module, meta, model, script, text};
 use super::names;
 use crate::binary::Lost;
 use crate::files::json;
@@ -23,6 +23,7 @@ pub struct Described {
     pub lost: Vec<(PathBuf, Lost)>,
     pub seen: Vec<(PathBuf, u64)>,
     pub nested: Vec<Nested>,
+    pub ids: Vec<(Ref, String)>,
     children: Vec<Ustr>,
 }
 
@@ -126,6 +127,21 @@ impl Reader<'_> {
                     .into_iter()
                     .map(|lost| (path.to_path_buf(), lost))
                     .collect();
+                described.seen.push(seen);
+                return Ok(Some(described));
+            }
+            Kind::JsonModel => {
+                let model = json_model::read(&bytes, &named.stem).map_err(at)?;
+                let mut described = Described::of(
+                    model.root,
+                    &model.class,
+                    Source {
+                        form: Form::JsonModel,
+                        path: path.to_path_buf(),
+                        init: None,
+                    },
+                );
+                described.ids = model.ids;
                 described.seen.push(seen);
                 return Ok(Some(described));
             }
@@ -367,6 +383,7 @@ impl Described {
             lost: Vec::new(),
             seen: Vec::new(),
             nested: Vec::new(),
+            ids: Vec::new(),
             children: Vec::new(),
         }
     }
@@ -392,6 +409,7 @@ impl Described {
         self.lost.extend(child.lost);
         self.seen.extend(child.seen);
         self.nested.extend(child.nested);
+        self.ids.extend(child.ids);
     }
 }
 
@@ -632,7 +650,6 @@ pub mod tests {
                 "src/Flags.meta.json",
                 br#"{ "properties": { "Archivable": false } }"#,
             ),
-            ("src/Car.model.json", b"{}"),
         ]);
 
         let flags = at(&dom, "ReplicatedStorage/Shared/Flags");

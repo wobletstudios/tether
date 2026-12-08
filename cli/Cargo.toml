@@ -20,7 +20,7 @@ rbx_reflection = "7"
 rbx_reflection_database = "3"
 rbx_types = { version = "3", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 sha1 = "0.10"
 zstd = "0.13"
 

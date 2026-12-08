@@ -58,7 +58,7 @@ A Rojo project tether can read serves as it is. A project it cannot read, such a
 2. Delete the files under each `$path` folder the project names, and keep the folders.
 3. Run `tether unpack --input game.rbxl`.
 
-`unpack` treats the place file as Studio in a first sync that Studio wins. It walks the same services, leaves out what the plugin leaves out (the current camera, instances with `Archivable` off), and writes everything in tether's layout, so any subtree without scripts becomes one `.rbxm`. It also writes each service's own properties and attributes into the service's `init.meta.json`, which a live sync never does. Rojo's `Rojo_Id` and `Rojo_Target_` attributes in the place become references and are removed; one that points at nothing is removed with a warning. A service the project names but the place lacks keeps its files, with a warning. Before deleting a file or overwriting a model file it lists them and asks, as `serve` does; `--yes` skips the question.
+`unpack` treats the place file as Studio in a first sync that Studio wins. It walks the same services, leaves out what the plugin leaves out (the current camera, instances with `Archivable` off), and writes everything in tether's layout, so any subtree without scripts becomes one `.model.json` or `.rbxm`. It also writes each service's own properties and attributes into the service's `init.meta.json`, which a live sync never does. Rojo's `Rojo_Id` and `Rojo_Target_` attributes in the place become references and are removed; one that points at nothing is removed with a warning. A service the project names but the place lacks keeps its files, with a warning. Before deleting a file or overwriting a model file it lists them and asks, as `serve` does; `--yes` skips the question.
 
 Without step 2, `unpack` works on a project tether can read and changes only what differs. Directories it read stay directories, so the files keep their old layout where they already match.
 
@@ -111,12 +111,15 @@ Whatever a first sync changes in Studio is one step in Studio's undo history, "S
 | `Folder` | `Name/`, with `.gitkeep` when empty |
 | `StringValue` without children | `Name.txt` holding its `Value`, read back with `CRLF` as `LF` like a script |
 | Any other instance with a script somewhere below it | `Name/init.rbxm` holding the instance alone, and the children beside it |
-| Any other instance | `Name.rbxm` holding the whole subtree |
+| Any other instance whose subtree holds binary data (meshes, unions, terrain), an animation, a property tether cannot read or a value JSON cannot hold, or would take more than 64 KB as JSON | `Name.rbxm` holding the whole subtree |
+| Any other instance | `Name.model.json` holding the whole subtree as text |
 
 Consequences worth knowing:
 
 - Adding the first script under a model in Studio turns `Name.rbxm` into a `Name/` directory, and removing the last one turns it back. Every script is therefore a text file, except under a model file the project names with `$path` or with `syncbackRules.models`: that stays one file, scripts included.
 - `syncbackRules.models` in the project file lists instances to keep as one model file each, as globs over instance paths from the root: `"models": ["ServerStorage/Cutscenes/*/FX"]`. `*` stays within one instance name and `**` crosses any number. Its use is a deep subtree whose folders would make paths too long for Windows. The cost is that scripts inside the model file cannot be searched, diffed or formatted, so keep the globs narrow. A subtree already on disk changes form the next time tether lays it out, not when the rule is edited.
+- A subtree moves between `Name.model.json` and `Name.rbxm` whenever it is written and the rule above gives the other form, as when a mesh is added to it or it grows past 64 KB. The 64 KB limit keeps every `.model.json` short enough to review in a pull request; on AnimeExpeditions the subtrees past it are particle effects, where one `ParticleEmitter` writes about 15 KB.
+- In a `.model.json`, a reference between two of its instances names the target's `id`, as in `"PrimaryPart": { "Ref": "Body" }`. An instance gets an id only when something in the file points at it, its name at first, and keeps it through renames. Rojo reads the rest of the format but not these references.
 - Properties of scripts and folders live in `Name.meta.json` / `init.meta.json` (`properties`, `attributes`, `className`, `name`, `ignoreUnknownInstances`). A value equal to the class default is left out.
 - A script read from a `.lua` file is written back as `.luau`, and the `.lua` file is removed. That includes `init.lua`. A `.lua` file the project file names directly with `$path` keeps its name.
 - A file keeps its name until its instance is renamed. Names a filesystem refuses (`a/b`, `CON`, `init`, a trailing dot) are written with `_` and the real name goes in the meta file's `name`. Siblings that share a name, or whose names differ only by case, get `.__2`, `.__3`, as Rojo+ names them, and are read back in that order.
@@ -162,7 +165,7 @@ src/Car.rbxm was rewritten without Part.Transparency, which this tether cannot r
 - Properties of services and of nodes declared in the project file go files → Studio only. To bring service properties edited in Studio into the files, save the place to a file (File > Save to File) and run `tether unpack --input game.rbxl --services-only`.
 - Properties Studio never saves and only the engine sets, such as `Sound.IsLoaded` or a `GuiObject`'s `AbsoluteSize`.
 - Attributes and tags changed in Studio are picked up when another property of that instance changes, or while it is selected; Studio does not announce them the way it announces properties.
-- `.model.json`, `.rbxmx`, `.csv` and TOML data modules are not read.
+- `.rbxmx`, `.csv` and TOML data modules are not read.
 - `serve` needs a project whose root is a `DataModel`. `build` and `sourcemap` take any project.
 - The order of children is not synced. Children declared in the project file keep the project's order; children read from a directory are ordered by file name, with `Part.__2` before `Part.__10`.
 - Publishing through Open Cloud is not built.

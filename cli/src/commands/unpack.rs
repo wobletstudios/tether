@@ -219,7 +219,7 @@ mod tests {
             fs::read_to_string(at("src/Maths.luau")).unwrap(),
             "return 9\n"
         );
-        assert!(at("src/Car.rbxm").is_file());
+        assert!(at("src/Car.model.json").is_file());
         assert!(at("src/Door/init.rbxm").is_file());
         assert!(at("src/Door/Opens.server.luau").is_file());
     }
@@ -295,7 +295,7 @@ mod tests {
             "{\"spring\": 50}\n"
         );
         assert!(!folder.path().join("src/Codes.meta.json").exists());
-        assert!(folder.path().join("src/Holder.rbxm").is_file());
+        assert!(folder.path().join("src/Holder.model.json").is_file());
     }
 
     fn linked(name: &str, value: &str) -> Attributes {
@@ -580,7 +580,7 @@ mod tests {
         assert!(at("player/StarterPlayerScripts/init.rbxm").is_file());
         assert!(at("player/StarterPlayerScripts/Gate.client.luau").is_file());
         assert!(!at("player/StarterCharacterScripts").exists());
-        assert!(at("world/Terrain.rbxm").is_file());
+        assert!(at("world/Terrain.model.json").is_file());
 
         let Read { core, .. } = read(&project, Authority::Studio).unwrap();
         let dom = core.tree.dom();
