@@ -35,6 +35,25 @@ function binding.bind(id: number, instance: Instance): ()
     bound += 1
 end
 
+-- Binds an instance that has no id to an id nothing is bound to.
+function binding.bindNew(id: number, instance: Instance): ()
+    instances[id] = instance
+    ids[instance] = id
+    bound += 1
+end
+
+-- Gives a bound instance another id and records the id of its parent.
+function binding.rebind(instance: Instance, id: number, parent: number?): ()
+    local before: Instance? = instances[id]
+    if before ~= nil and before ~= instance then
+        binding.unbind(before)
+    end
+    instances[ids[instance]] = nil
+    instances[id] = instance
+    ids[instance] = id
+    parents[instance] = parent
+end
+
 function binding.id(instance: Instance): number?
     return ids[instance]
 end
