@@ -94,6 +94,7 @@ local function placesOf(walks: Walks): { [Instance]: Place }
         for root, instances in walked do
             for place, instance in instances do
                 places[instance] = { anchor = anchor, root = root - 1, place = place - 1 }
+                scheduler.breathe()
             end
         end
     end
@@ -143,6 +144,7 @@ local function cut(
             return
         end
         table.insert(pieces, { instance = instance, serialized = copy, alone = true, size = 1 })
+        scheduler.breathe()
         for _, child in childrenOf[instance] or {} do
             split(child)
         end
@@ -172,6 +174,7 @@ function upload.fetch(asked: any, walks: Walks, refs: { [string]: { string } }):
                 table.insert(sent, instance)
                 isSent[instance] = true
             end
+            scheduler.breathe()
         end
     end
 
@@ -213,6 +216,7 @@ function upload.fetch(asked: any, walks: Walks, refs: { [string]: { string } }):
             size += sizes[child]
         end
         sizes[instance] = size
+        scheduler.breathe()
     end
 
     local pieces: { Piece } = cut(roots, childrenOf, sizes, whole)
@@ -224,6 +228,7 @@ function upload.fetch(asked: any, walks: Walks, refs: { [string]: { string } }):
             local from: number = position[piece.instance] + 1
             for at = from, from + piece.size - 1 do
                 pieceOf[sent[at]] = index
+                scheduler.breathe()
             end
         end
     end
@@ -244,6 +249,7 @@ function upload.fetch(asked: any, walks: Walks, refs: { [string]: { string } }):
             if one ~= other then
                 leader[math.max(one, other)] = math.min(one, other)
             end
+            scheduler.breathe()
         end
     end
     local groups: { [number]: { number } } = {}
@@ -255,6 +261,7 @@ function upload.fetch(asked: any, walks: Walks, refs: { [string]: { string } }):
             table.insert(order, group)
         end
         table.insert(groups[group], index)
+        scheduler.breathe()
     end
 
     local segments: { { Piece } } = {}
@@ -277,6 +284,7 @@ function upload.fetch(asked: any, walks: Walks, refs: { [string]: { string } }):
                 local from: number = position[piece.instance] + 1
                 for at = from, from + piece.size - 1 do
                     wholeIn[sent[at]] = #segments
+                    scheduler.breathe()
                 end
             end
         end
