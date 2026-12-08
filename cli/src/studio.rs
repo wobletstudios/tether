@@ -256,11 +256,30 @@ mod tests {
             fs::write(&studio, b"").unwrap();
         }
         let installed = SystemTime::now() - Duration::from_secs(age_in_days * 24 * 60 * 60);
-        fs::File::open(&folder)
-            .unwrap()
+        opened_for_its_times(&folder)
             .set_modified(installed)
             .unwrap();
         studio
+    }
+
+    /// Opens a folder so that its times can be set: Windows opens a folder only with backup
+    /// semantics, and sets times only with the right to write attributes.
+    fn opened_for_its_times(folder: &Path) -> fs::File {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            fs::OpenOptions::new()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(folder)
+                .unwrap()
+        }
+        #[cfg(not(windows))]
+        {
+            fs::File::open(folder).unwrap()
+        }
     }
 
     struct LockedPlace {

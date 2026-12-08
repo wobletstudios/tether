@@ -350,6 +350,7 @@ fn after_interpolated_text(bytes: &[u8], mut at: usize, braces_open: &mut Vec<u3
 mod tests {
     use super::*;
     use crate::files::read::tests::laid_out;
+    use crate::files::tests::slashed;
 
     fn in_game(aliases: &[(&str, &str)]) -> Vec<InGame> {
         aliases
@@ -510,15 +511,7 @@ mod tests {
                 .map(|alias| (alias.name, alias.path))
                 .collect()
         };
-        let below_the_root = |folder: &Path| {
-            Some(
-                folder
-                    .strip_prefix(root)
-                    .ok()?
-                    .to_string_lossy()
-                    .into_owned(),
-            )
-        };
+        let below_the_root = |folder: &Path| Some(slashed(folder.strip_prefix(root).ok()?));
 
         let from_the_package = aliases
             .in_game(

@@ -695,6 +695,14 @@ pub mod tests {
     use read::tests::{laid_out, project};
     use tempfile::TempDir;
 
+    /// Spells a relative path with `/` between its parts, as the tests write paths on every system.
+    pub fn slashed(path: &Path) -> String {
+        path.components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
     pub const PROJECT: &str = r#"{
         "name": "game",
         "tree": {
@@ -930,12 +938,7 @@ pub mod tests {
                 .files
                 .paths(id)
                 .iter()
-                .map(|path| {
-                    path.strip_prefix(&project.folder)
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned()
-                })
+                .map(|path| slashed(path.strip_prefix(&project.folder).unwrap()))
                 .collect()
         };
         let tree = &synced.core.tree;

@@ -236,6 +236,7 @@ impl Layout<'_> {
 mod tests {
     use super::*;
     use crate::core::tree::tests::{grown, named};
+    use crate::files::tests::slashed;
     use crate::project::tests::parsed;
     use rbx_dom_weak::InstanceBuilder;
 
@@ -274,13 +275,7 @@ mod tests {
             .into_iter()
             .map(|placed| {
                 (
-                    placed
-                        .source
-                        .path
-                        .strip_prefix("/p/src")
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned(),
+                    slashed(placed.source.path.strip_prefix("/p/src").unwrap()),
                     placed.source.form,
                     placed.source.init.is_some(),
                 )

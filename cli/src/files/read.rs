@@ -777,10 +777,12 @@ pub mod tests {
             let folder = laid_out(files);
             let project = project(&folder, text);
             let problem = Reader { project: &project }.whole().err().unwrap();
-            problem.replace(
-                &folder.path().canonicalize().unwrap().display().to_string(),
-                "",
-            )
+            problem
+                .replace(
+                    &folder.path().canonicalize().unwrap().display().to_string(),
+                    "",
+                )
+                .replace('\\', "/")
         };
 
         assert_eq!(

@@ -1087,6 +1087,7 @@ fn claim(source: &Source, wanted: &mut HashSet<PathBuf>, folders: &mut HashSet<P
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::tests::slashed;
 
     #[test]
     fn a_step_on_a_held_file_is_tried_again_until_it_succeeds() {
@@ -1211,12 +1212,7 @@ mod tests {
     fn within(project: &Project, paths: &[PathBuf]) -> Vec<String> {
         let mut names: Vec<String> = paths
             .iter()
-            .map(|path| {
-                path.strip_prefix(&project.folder)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            })
+            .map(|path| slashed(path.strip_prefix(&project.folder).unwrap()))
             .collect();
         names.sort();
         names
@@ -1229,12 +1225,7 @@ mod tests {
                 if path.is_dir() {
                     walk(&path, root, found);
                 } else {
-                    found.push(
-                        path.strip_prefix(root)
-                            .unwrap()
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
+                    found.push(slashed(path.strip_prefix(root).unwrap()));
                 }
             }
         }
