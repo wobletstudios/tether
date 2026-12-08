@@ -7,6 +7,7 @@ local binding = require("./Binding")
 local expect = require("./Expect")
 local neverSynced = require("./NeverSynced")
 local scheduler = require("./Scheduler")
+local shallow = require("./Shallow")
 local terrain = require("./Terrain")
 
 local SECONDS_BETWEEN_FLUSHES: number = 0.2
@@ -121,24 +122,6 @@ local function reparented(instance: Instance): ()
     end
 end
 
-local function shallowCopy(instance: Instance): Instance?
-    local copied: boolean, made: any = pcall(Instance.fromExisting, instance)
-    if not copied then
-        return nil
-    end
-    if instance:IsA("LuaSourceContainer") then
-        made.Source = (instance :: any).Source
-    end
-    for name, value in instance:GetAttributes() do
-        pcall(made.SetAttribute, made, name, value)
-    end
-    for _, tag in instance:GetTags() do
-        made:AddTag(tag)
-    end
-
-    return made
-end
-
 local function flush(): ()
     local current: Setting? = setting
     if current == nil or not live or awaiting ~= nil then
@@ -239,7 +222,7 @@ local function flush(): ()
         if instance:IsA("Terrain") then
             copied = instance
         else
-            copied = shallowCopy(instance)
+            copied = shallow.copy(instance)
             if copied ~= nil then
                 table.insert(made, copied)
             end
