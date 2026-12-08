@@ -32,7 +32,7 @@ local function panel(scope: flux.Scope, props: Props): Frame
         return status == "offline" or status == "searching"
     end)
 
-    local barSpace: number = theme.buttonHeight + theme.padding
+    local barSpace: number = theme.buttonHeight + theme.padding * 2
 
     return scope:element "Frame" {
         Name = "Tether",
