@@ -11,18 +11,28 @@ local terrain = {}
 local last: string? = nil
 local nextCheck: number = 0
 
-function terrain.changed(live: Terrain): boolean
-    if os.clock() < nextCheck then
-        return false
-    end
+local function serialized(live: Terrain): string
     local started: number = os.clock()
     local bytes: string = buffer.tostring(serializationService:SerializeInstancesAsync({ live }))
     local took: number = os.clock() - started
     nextCheck = os.clock() + math.max(SECONDS_BETWEEN_CHECKS, took * CHECK_SPACING_PER_SERIALIZE)
+
+    return bytes
+end
+
+function terrain.changed(live: Terrain): boolean
+    if os.clock() < nextCheck then
+        return false
+    end
+    local bytes: string = serialized(live)
     local changed: boolean = bytes ~= last
     last = bytes
 
     return changed
+end
+
+function terrain.remember(live: Terrain): ()
+    last = serialized(live)
 end
 
 function terrain.forget(): ()
@@ -41,6 +51,7 @@ function terrain.load(live: Terrain, copy: Terrain): ()
             pcall(live.SetMaterialColor, live, material, colour)
         end
     end
+    terrain.remember(live)
 end
 
 return terrain

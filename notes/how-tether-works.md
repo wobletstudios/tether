@@ -1691,7 +1691,7 @@ The terrain is synced whenever the tree holds a `Terrain` under an anchor. A `Wo
 | Part | Where | What it does |
 | --- | --- | --- |
 | Stored | its model file | The properties Studio serializes (`SmoothGrid`, `PhysicsGrid`, `Materials`, `MaterialColors`, `WaterColor` and the rest), as rbx_binary reads and writes them. |
-| Studio to files | `Terrain.changed`, called from `Capture.flush` | Serializes the bound terrain and compares the bytes with the last ones. The first check after `go` always reports a change, so the CLI compares the terrain once per session. A change marks the terrain dirty, and `copy` serializes the terrain itself, since a copy is not known to keep its voxels. |
+| Studio to files | `Terrain.changed`, called from `Capture.flush` | Serializes the bound terrain and compares the bytes with the last ones. `Capture.go` and the end of each `Terrain.load` take the terrain as it is as the baseline, so only a later edit reports a change. A change marks the terrain dirty, and `copy` serializes the terrain itself, since a copy is not known to keep its voxels. |
 | Files to Studio | `outgoing`, then `Terrain.load`, called from `Apply` | Voxel properties cannot be written by a script, so the update gets `replace` and a [carrier](#carrier). Studio cannot make or reparent a terrain, so `Apply` loads the carrier into the live terrain instead of swapping it, then sets the update's `values` and `carried` as usual. `Apply` destroys no carrier, since Studio refuses to destroy a terrain; a carrier left out of the place is dropped with the patch. |
 
 Voxel edits and material colours raise no signal, which is why the terrain is compared by its bytes. Checks are spaced by the larger of 1 s and 20 times the last serialize, so checking takes at most about 5% of the time.
@@ -2773,7 +2773,6 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
                 for position, id in ids where id > 0: binding.settle(instances[position])          # records the parent's id
         walks = {}
         revision = message.revision
-        if mode != "files": capture.go(anchors)
         view.status = "live"; view.bound = binding.count()
     ```
 
@@ -2783,7 +2782,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
     `binding.bind` keeps one instance per id and one id per instance, unbinding whichever was bound before. `binding.settle` records the id of the instance's current parent, which capture later compares against to detect moves. The anchors were bound during `pull`.
 
-15. **The patches after `bind`, then `joined`.** The plugin applies each patch, sets its revision to the patch's, and answers `applied`, which `Client::received` ignores. See [Files to Studio](#tether-serve-a-saved-file-reaches-studio). `joined` ends the join: `History.endJoin` commits one recording named `tether join {n}`, shown as "Sync with Tether", holding everything `bind` and the patches changed, and the plugin prints its timing summary. See [Undoing a join](#undoing-a-join).
+15. **The patches after `bind`, then `joined`.** The plugin applies each patch, sets its revision to the patch's, and answers `applied`, which `Client::received` ignores. See [Files to Studio](#tether-serve-a-saved-file-reaches-studio). `joined` ends the join: `History.endJoin` commits one recording named `tether join {n}`, shown as "Sync with Tether", holding everything `bind` and the patches changed; unless the mode is `"files"`, `Capture.go` starts capture; and the plugin prints its timing summary. Capture waits for `joined` because the join's patches carry the revision `bind` gave: a change flushed before they land would be accepted as newer than them, and the patch would then write the files' value over it in Studio alone. See [Undoing a join](#undoing-a-join).
 
 16. **`Studio connected.`** `Session::heard` prints it once the client is live and was not before this message.
 
@@ -3579,7 +3578,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
    1. An [expectation](#expectation): `Apply` calls `expect.wrote(instance, property, value)` for each property, `Source` and `Parent` it sets (plugin/Expect.luau). `expect.explains(instance, property, value)` consumes the one expectation held for that pair and answers whether the current value equals it (`nil` is stored as a frozen sentinel `NOTHING`). Only the latest write per pair is held; the table is weak-keyed.
    2. A settled parent: `binding.settle(instance)` records the id of the instance's current parent (`binding.parentId`). `Apply` settles every instance it places, so when such an instance shows up in `arriving` its recorded parent equals its current one and it is not a move.
 
-2. **`Capture.go(fixed)`** (Capture.luau), called by `handlers.bind` unless the mode is `"files"`. Stores the [wire anchors](#wire-anchor) resolved during the pull in `anchors`, sets `live = true`, and calls `watchSelection()`. From arming until `go`, the sets fill but `flush` returns at once.
+2. **`Capture.go(fixed)`** (Capture.luau), called by `handlers.joined` unless the mode is `"files"`. Stores the [wire anchors](#wire-anchor) resolved during the pull in `anchors`, takes the bound terrain's bytes as the baseline of `Terrain.changed` (`Terrain.remember`), sets `live = true`, and calls `watchSelection()`. From arming until `go`, the sets fill but `flush` returns at once.
 
 3. **`flush()`** (Capture.luau), every 0.2 s. Turns the sets into one `change`. It does nothing while not live or while `awaiting` holds the sequence number of a change not yet answered by `settled`, so a window has at most one change in flight and everything that happens meanwhile accumulates.
 

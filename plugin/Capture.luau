@@ -351,6 +351,10 @@ function capture.go(fixed: { Instance }): ()
     for _, anchor in fixed do
         anchors[anchor] = true
     end
+    local liveTerrain: Terrain = workspace.Terrain
+    if binding.id(liveTerrain) ~= nil then
+        terrain.remember(liveTerrain)
+    end
     live = true
     watchSelection()
 end

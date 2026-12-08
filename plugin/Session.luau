@@ -169,16 +169,18 @@ function handlers.bind(header: any): ()
     upload.bind(header, walks)
     walks = {}
     revision = header.revision
-    if view.mode ~= FILES_ONLY then
-        capture.go(anchors)
-    end
     view.status = "live"
     view.bound = binding.count()
     render()
 end
 
+-- Capture waits for the join's last patch: a change sent before it would be taken as newer than
+-- the files the patch then writes over it, leaving Studio and the files apart.
 function handlers.joined(): ()
     history.endJoin()
+    if view.mode ~= FILES_ONLY then
+        capture.go(anchors)
+    end
     joined()
 end
 
