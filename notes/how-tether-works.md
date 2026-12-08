@@ -2700,10 +2700,10 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
         sent = [walks[wanted.anchor][wanted.root][from .. to) for wanted in asked.wanted]   # in order
         roots = [instance in sent whose parent is not in sent]
         whole = every sent instance a sent JointInstance or Constraint refers to
-        pieces = cut(roots, whole)     # a root over MOST_INSTANCES (1,000) and not in whole: a
+        pieces = cut(roots, whole)     # a root over MOST_INSTANCES (8,000) and not in whole: a
                                        # Shallow.copy alone, then its children cut the same way
         groups = pieces joined into one wherever a joint in one refers to an instance in another
-        segments = groups packed in order of their first piece, at most 1,000 instances each
+        segments = groups packed in order of their first piece, at most 8,000 instances each
                    unless one group holds more
         outward, across = [], []
         for at, instance in sent:
@@ -3541,7 +3541,9 @@ A carrier is added when `replace` is set or `carried` is not empty: a new instan
 
 #### Segments
 
-Studio deserializes a payload and parents an added root each in one call that holds the frame: on AnimeExpeditions's place, 157 MB took 752 ms to deserialize, and parenting a root of 157,175 instances took 718 ms. `segments::cut` (server/segments.rs) bounds both. It splits each added root whose subtree holds more than `MOST_INSTANCES` (1,000) into a piece alone (the instance without its children) followed by its children split the same way, then packs the pieces in order into segments of at most 1,000 instances. `Apply.patch` deserializes one segment per call and parents one piece at a time, breathing between, so a piece alone is in the place before its children are parented into it, and each parenting adds at most 1,000 instances.
+Studio deserializes a payload and parents an added root each in one call that holds the frame: on AnimeExpeditions's place, 157 MB took 752 ms to deserialize, and parenting a root of 157,175 instances took 718 ms. `segments::cut` (server/segments.rs) bounds both. It splits each added root whose subtree holds more than `MOST_INSTANCES` (8,000) into a piece alone (the instance without its children) followed by its children split the same way, then packs the pieces in order into segments of at most 8,000 instances. `Apply.patch` deserializes one segment per call and parents one piece at a time, breathing between, so a piece alone is in the place before its children are parented into it, and each parenting adds at most 8,000 instances.
+
+Each call takes at least a frame, however little it holds: an upload of AnimeExpeditions's place in segments of 1,000 made 354 calls that took 16.7 ms each, one frame apiece, 5.9 s in all, where one call took 0.6 s. Segments of 8,000 hold a frame for tens of milliseconds and take an eighth as many frames. Neither call can leave the main thread ([quirk](quirks.md#studio-serializes-and-deserializes-on-the-main-thread-only)).
 
 The patch stays one message with one revision, so a window applies it as one step of its undo history and capture's conflicts work as for any patch; a change the user makes between two segments is sent with the revision from before the patch, and the core judges it against the patch like any other.
 

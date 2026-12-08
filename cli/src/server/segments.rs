@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 /// The most instances a segment holds. Studio took about 2.5 ms to deserialize and 4.6 ms to
 /// parent each thousand instances of AnimeExpeditions's place.
-pub const MOST_INSTANCES: usize = 1000;
+pub const MOST_INSTANCES: usize = 8000;
 
 /// One root of a segment: an instance with everything below it, or the instance alone when its
 /// subtree is larger than a segment and its children follow as pieces of their own.

@@ -9,7 +9,7 @@ local shallow = require("./Shallow")
 local walk = require("./Walk")
 
 local DESTROY: number = 0
-local MOST_INSTANCES: number = 1000
+local MOST_INSTANCES: number = 8000
 local NO_PIECE: number = -1
 
 export type Walks = { [number]: { { Instance } } }

@@ -39,7 +39,11 @@ Being unsaved is not enough by itself. `harness run drive` set every writable un
 
 ### References survive only within one serialization call
 
-**Seen.** `SerializationService:SerializeInstancesAsync` keeps a reference only when its target is serialized in the same call. A large upload is still serialized in [segments](how-tether-works.md#segments) of at most 1,000 instances, one call each, because one call for AnimeExpeditions's place held a frame for 621 ms. `Upload.fetch` sends each reference a segment does not carry apart: by its target's place in the walk when the target was not sent (`Outward`, pointed at the tree instance matched there), and by position when it was (`across`). The CLI's patches do the same in the other direction (`refs`).
+**Seen.** `SerializationService:SerializeInstancesAsync` keeps a reference only when its target is serialized in the same call. A large upload is still serialized in [segments](how-tether-works.md#segments) of at most 8,000 instances, one call each, because one call for AnimeExpeditions's place held a frame for 621 ms. `Upload.fetch` sends each reference a segment does not carry apart: by its target's place in the walk when the target was not sent (`Outward`, pointed at the tree instance matched there), and by position when it was (`across`). The CLI's patches do the same in the other direction (`refs`).
+
+### Studio serializes and deserializes on the main thread only
+
+**Seen** on AnimeExpeditions's place, 300,554 instances (40.8 MB), with Studio focused. `SerializeInstancesAsync` called in a `task.spawn` took 0.61 s, during which one frame ran; `DeserializeInstancesAsync` of its bytes took 0.76 s with none. The engine does the work inside the call, and the call yields only once it is done, so spawning calls does not spread them over frames. In a script under an `Actor`, after `task.desynchronize()`, both calls fail with `Function SerializationService.SerializeInstancesAsync is not safe to call in parallel` (and the same for `DeserializeInstancesAsync`). Bounding each call's size ([segments](how-tether-works.md#segments)) is the only way to keep a frame short.
 
 ### A joint is left out when what it joins is not serialized with it
 

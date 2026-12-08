@@ -2233,7 +2233,7 @@ mod tests {
     #[test]
     fn an_addition_larger_than_a_segment_is_sent_in_parts_with_crossing_references_named() {
         let leaves = |folder: &str| -> Vec<InstanceBuilder> {
-            (0..400)
+            (0..segments::MOST_INSTANCES * 2 / 5)
                 .map(|index| InstanceBuilder::new("Part").with_name(format!("{folder}{index}")))
                 .collect()
         };
