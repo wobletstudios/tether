@@ -1,16 +1,13 @@
 --!strict
-local serializationService = game:GetService("SerializationService")
-
 local binding = require("./Binding")
 local neverSynced = require("./NeverSynced")
+local references = require("./References")
 local runs = require("./Runs")
 local scheduler = require("./Scheduler")
-local shallow = require("./Shallow")
+local segments = require("./Segments")
 local walk = require("./Walk")
 
 local DESTROY: number = 0
-local MOST_INSTANCES: number = 8000
-local NO_PIECE: number = -1
 
 export type Walks = { [number]: { { Instance } } }
 
@@ -102,69 +99,8 @@ local function placesOf(walks: Walks): { [Instance]: Place }
     return places
 end
 
-type Piece = {
-    instance: Instance,
-    serialized: Instance,
-    alone: boolean,
-    size: number,
-}
-
-local function isJoint(instance: Instance): boolean
-    return instance:IsA("JointInstance") or instance:IsA("Constraint")
-end
-
-type Reference = { property: string, target: Instance }
-
-local function referenced(instance: Instance, refs: { [string]: { string } }): { Reference }
-    local found: { Reference } = {}
-    for _, property in refs[instance.ClassName] or {} do
-        local read: boolean, target: any = pcall(function(): any
-            return (instance :: any)[property]
-        end)
-        if read and typeof(target) == "Instance" then
-            table.insert(found, { property = property, target = target })
-        end
-    end
-
-    return found
-end
-
-local function cut(
-    roots: { Instance },
-    childrenOf: { [Instance]: { Instance } },
-    sizes: { [Instance]: number },
-    whole: { [Instance]: boolean }
-): { Piece }
-    local pieces: { Piece } = {}
-    local function split(instance: Instance): ()
-        local size: number = sizes[instance]
-        local copy: Instance? = if size > MOST_INSTANCES and not whole[instance] then shallow.copy(instance) else nil
-        if copy == nil then
-            table.insert(pieces, { instance = instance, serialized = instance, alone = false, size = size })
-            return
-        end
-        table.insert(pieces, { instance = instance, serialized = copy, alone = true, size = 1 })
-        scheduler.breathe()
-        for _, child in childrenOf[instance] or {} do
-            split(child)
-        end
-    end
-    for _, root in roots do
-        split(root)
-    end
-
-    return pieces
-end
-
--- Studio keeps a reference only between instances serialized in the same call, and leaves a
--- joint or constraint out entirely when an instance it joins is not in the call. What is sent
--- goes in segments of at most MOST_INSTANCES, one call each, with every joint in the segment of
--- what it joins; a reference a segment does not carry is sent apart: by place when its target is
--- not sent, by position when it is.
-function upload.fetch(asked: any, walks: Walks, refs: { [string]: { string } }): Fetched
+local function wantedOf(asked: any, walks: Walks): { Instance }
     local sent: { Instance } = {}
-    local isSent: { [Instance]: boolean } = {}
-    scheduler.begin()
     for _, wanted in asked.wanted do
         local walked: { { Instance } } = walks[wanted.anchor] or {}
         local instances: { Instance } = walked[wanted.root + 1] or {}
@@ -172,134 +108,28 @@ function upload.fetch(asked: any, walks: Walks, refs: { [string]: { string } }):
             local instance: Instance? = instances[place]
             if instance ~= nil then
                 table.insert(sent, instance)
-                isSent[instance] = true
             end
             scheduler.breathe()
         end
     end
 
-    local position: { [Instance]: number } = {}
-    local roots: { Instance } = {}
-    local childrenOf: { [Instance]: { Instance } } = {}
-    local joints: { [Instance]: { Instance } } = {}
-    local whole: { [Instance]: boolean } = {}
-    for at, instance in sent do
-        position[instance] = at - 1
-        local parent: Instance? = instance.Parent
-        if parent ~= nil and isSent[parent] then
-            local children: { Instance }? = childrenOf[parent]
-            if children == nil then
-                childrenOf[parent] = { instance }
-            else
-                table.insert(children, instance)
-            end
-        else
-            table.insert(roots, instance)
-        end
-        if isJoint(instance) then
-            local targets: { Instance } = {}
-            for _, reference in referenced(instance, refs) do
-                if isSent[reference.target] then
-                    table.insert(targets, reference.target)
-                    whole[reference.target] = true
-                end
-            end
-            joints[instance] = targets
-        end
-        scheduler.breathe()
-    end
-    local sizes: { [Instance]: number } = {}
-    for at = #sent, 1, -1 do
-        local instance: Instance = sent[at]
-        local size: number = 1
-        for _, child in childrenOf[instance] or {} do
-            size += sizes[child]
-        end
-        sizes[instance] = size
-        scheduler.breathe()
-    end
+    return sent
+end
 
-    local pieces: { Piece } = cut(roots, childrenOf, sizes, whole)
-    local pieceOf: { [Instance]: number } = {}
-    for index, piece in pieces do
-        if piece.alone then
-            pieceOf[piece.instance] = index
-        else
-            local from: number = position[piece.instance] + 1
-            for at = from, from + piece.size - 1 do
-                pieceOf[sent[at]] = index
-                scheduler.breathe()
-            end
-        end
-    end
-    local leader: { number } = {}
-    for index in pieces do
-        leader[index] = index
-    end
-    local function find(index: number): number
-        while leader[index] ~= index do
-            leader[index] = leader[leader[index]]
-            index = leader[index]
-        end
-        return index
-    end
-    for joint, targets in joints do
-        for _, target in targets do
-            local one: number, other: number = find(pieceOf[joint]), find(pieceOf[target])
-            if one ~= other then
-                leader[math.max(one, other)] = math.min(one, other)
-            end
-            scheduler.breathe()
-        end
-    end
-    local groups: { [number]: { number } } = {}
-    local order: { number } = {}
-    for index in pieces do
-        local group: number = find(index)
-        if groups[group] == nil then
-            groups[group] = {}
-            table.insert(order, group)
-        end
-        table.insert(groups[group], index)
-        scheduler.breathe()
-    end
+type Apart = { outward: { any }, across: { any } }
 
-    local segments: { { Piece } } = {}
-    local wholeIn: { [Instance]: number } = {}
-    local held: number = 0
-    for _, group in order do
-        local size: number = 0
-        for _, index in groups[group] do
-            size += pieces[index].size
-        end
-        if #segments == 0 or held + size > MOST_INSTANCES then
-            table.insert(segments, {})
-            held = 0
-        end
-        held += size
-        for _, index in groups[group] do
-            local piece: Piece = pieces[index]
-            table.insert(segments[#segments], piece)
-            if not piece.alone then
-                local from: number = position[piece.instance] + 1
-                for at = from, from + piece.size - 1 do
-                    wholeIn[sent[at]] = #segments
-                    scheduler.breathe()
-                end
-            end
-        end
-    end
-
+local function referencesApart(packed: segments.Packed, walks: Walks, refs: { [string]: { string } }): Apart
     local outward: { any } = {}
     local across: { any } = {}
     local places: { [Instance]: Place }? = nil
-    for at, instance in sent do
-        for _, reference in referenced(instance, refs) do
+    for at, instance in packed.sent do
+        for _, reference in references.of(instance, refs) do
             local property: string, target: Instance = reference.property, reference.target
-            if isSent[target] then
-                local segment: number? = wholeIn[instance]
-                if segment == nil or wholeIn[target] ~= segment then
-                    table.insert(across, { at = at - 1, property = property, to = position[target] })
+            local targetAt: number? = packed.position[target]
+            if targetAt ~= nil then
+                local segment: number? = packed.wholeIn[instance]
+                if segment == nil or packed.wholeIn[target] ~= segment then
+                    table.insert(across, { at = at - 1, property = property, to = targetAt })
                 end
                 continue
             end
@@ -318,40 +148,24 @@ function upload.fetch(asked: any, walks: Walks, refs: { [string]: { string } }):
         scheduler.breathe()
     end
 
-    local parts: { buffer } = {}
-    local lengths: { number } = {}
-    local placed: { any } = {}
-    local total: number = 0
-    for _, segment in segments do
-        local serialized: { Instance } = {}
-        for _, piece in segment do
-            table.insert(serialized, piece.serialized)
-            local parent: Instance? = piece.instance.Parent
-            table.insert(placed, {
-                at = position[piece.instance],
-                under = if parent ~= nil and isSent[parent] then position[parent] else NO_PIECE,
-            })
-        end
-        local part: buffer = serializationService:SerializeInstancesAsync(serialized)
-        table.insert(parts, part)
-        table.insert(lengths, buffer.len(part))
-        total += buffer.len(part)
-        scheduler.breathe()
-    end
-    local payload: buffer? = nil
-    if total > 0 then
-        local joined: buffer = buffer.create(total)
-        local at: number = 0
-        for _, part in parts do
-            buffer.copy(joined, at, part)
-            at += buffer.len(part)
-        end
-        payload = joined
-    end
+    return { outward = outward, across = across }
+end
+
+function upload.fetch(asked: any, walks: Walks, refs: { [string]: { string } }): Fetched
+    scheduler.begin()
+    local packed: segments.Packed = segments.pack(wantedOf(asked, walks), refs)
+    local apart: Apart = referencesApart(packed, walks, refs)
+    local serialized: segments.Serialized = segments.serialize(packed)
 
     return {
-        header = { type = "fetched", refs = outward, across = across, segments = lengths, pieces = placed },
-        payload = payload,
+        header = {
+            type = "fetched",
+            refs = apart.outward,
+            across = apart.across,
+            segments = serialized.lengths,
+            pieces = serialized.pieces,
+        },
+        payload = serialized.payload,
     }
 end
 

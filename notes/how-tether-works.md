@@ -2693,7 +2693,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
    A place tether did not build, or one whose build is older than the journal holds, is left [unmatched](#binding-by-shape): every root of every found anchor is wanted, which is the whole place. So is a built place the files changed since, when its shape differs anywhere: the entries since the build would then also touch what Studio sends.
 
-10. **Plugin, `handlers.fetch`, `Upload.fetch`.** Serializes the instances at the wanted places of its walks.
+10. **Plugin, `handlers.fetch`, `Upload.fetch`.** Serializes the instances at the wanted places of its walks. `Segments.pack` (plugin/Segments.luau) cuts and groups them into segments, `Upload` lists the references the segments do not carry, and `Segments.serialize` makes one call per segment.
 
     ```text
     fetch(asked, walks, refs):
