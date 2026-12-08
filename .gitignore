@@ -7,3 +7,6 @@
 
 # Ferry files
 .env
+
+# What litmus writes
+/.litmus

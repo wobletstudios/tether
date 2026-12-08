@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const ROOT_NAME: &str = "Tether";
-const TESTS_FOLDER: &str = "tests";
+const TESTS_FOLDER: &str = "Tests";
 const HIDDEN_PREFIX: char = '.';
 const BYTE_ORDER_MARK: char = '\u{feff}';
 const CRLF: &str = "\r\n";
@@ -307,7 +307,7 @@ mod tests {
     #[test]
     fn tests_hidden_entries_and_other_files_are_left_out() {
         let folder = tempfile::tempdir().unwrap();
-        write(folder.path(), "tests/Frame.spec.luau", "");
+        write(folder.path(), "Tests/Frame.spec.luau", "");
         write(folder.path(), ".hidden.luau", "");
         write(folder.path(), ".git/Config.luau", "");
         write(folder.path(), "README.md", "");
@@ -323,14 +323,14 @@ mod tests {
     #[test]
     fn a_tests_folder_below_the_top_is_kept() {
         let folder = tempfile::tempdir().unwrap();
-        write(folder.path(), "Bridge/tests/Case.luau", "");
+        write(folder.path(), "Bridge/Tests/Case.luau", "");
 
         assert_eq!(
             outline(&unpacked(folder.path())),
             [
                 "Folder Tether",
                 "  Folder Bridge",
-                "    Folder tests",
+                "    Folder Tests",
                 "      ModuleScript Case"
             ]
         );

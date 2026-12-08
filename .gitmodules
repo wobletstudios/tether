@@ -1,0 +1,3 @@
+[submodule "submodules/litmus"]
+	path = submodules/litmus
+	url = https://github.com/wobletstudios/litmus

@@ -1,0 +1,3 @@
+[tools]
+lune = "lune-org/lune@0.11.1"
+litmus = "wobletstudios/litmus@0.4.2"

@@ -1,0 +1,5 @@
+[standalone]
+run = ["lune", "run"]
+lib = "submodules/litmus/lib"
+specs = ["plugin/Tests"]
+adapter = ".lune/Adapter.luau"

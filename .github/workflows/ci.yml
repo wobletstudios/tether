@@ -41,13 +41,11 @@ jobs:
   plugin:
     name: Plugin specs
     runs-on: ubuntu-latest
-    env:
-      LUNE_VERSION: 0.11.1
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          gh release download "v$LUNE_VERSION" --repo lune-org/lune --pattern "*linux-x86_64.zip" --output lune.zip
-          unzip -q lune.zip -d "$RUNNER_TEMP/lune"
-          echo "$RUNNER_TEMP/lune" >> "$GITHUB_PATH"
-      - run: lune run plugin/tests/Run.luau
+        with:
+          submodules: true
+      - uses: CompeyDev/setup-rokit@v0.2.1
+        with:
+          token: ${{ github.token }}
+      - run: litmus test --standalone
