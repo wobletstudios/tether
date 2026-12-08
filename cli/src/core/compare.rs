@@ -3,7 +3,7 @@ use super::values;
 use crate::reflection;
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{Instance, Ustr};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Difference {
@@ -155,31 +155,191 @@ fn pair_siblings(
     waiting: &mut VecDeque<Pair>,
     difference: &mut Difference,
 ) {
-    let mut unclaimed: HashMap<(&str, Ustr), VecDeque<Id>> = HashMap::new();
+    let mut groups: HashMap<(&str, Ustr), Group> = HashMap::new();
     for &child in children {
         if let Some(instance) = tree.instance(child) {
-            unclaimed
+            groups
                 .entry((instance.name.as_str(), instance.class))
                 .or_default()
-                .push_back(child);
+                .children
+                .push(child);
         }
     }
     for &node in nodes {
-        let Some(instance) = fragment.dom.get_by_ref(node) else {
+        if let Some(instance) = fragment.dom.get_by_ref(node) {
+            groups
+                .entry((instance.name.as_str(), instance.class))
+                .or_default()
+                .nodes
+                .push(node);
+        }
+    }
+    let claimed: HashMap<Ref, Id> = groups
+        .values()
+        .flat_map(|group| matched(tree, fragment, group))
+        .collect();
+    for &node in nodes {
+        if fragment.dom.get_by_ref(node).is_none() {
             continue;
-        };
-        let claimed = unclaimed
-            .get_mut(&(instance.name.as_str(), instance.class))
-            .and_then(VecDeque::pop_front);
-        match claimed {
-            Some(id) => waiting.push_back(Pair { id, node }),
+        }
+        match claimed.get(&node) {
+            Some(&id) => waiting.push_back(Pair { id, node }),
             None => difference.extra.push(Extra { parent, root: node }),
         }
     }
-    let still_unclaimed = |child: &&Id| unclaimed.values().any(|waiting| waiting.contains(child));
-    difference
-        .missing
-        .extend(children.iter().filter(still_unclaimed));
+    let taken: HashSet<Id> = claimed.values().copied().collect();
+    difference.missing.extend(
+        children
+            .iter()
+            .filter(|&&child| tree.instance(child).is_some() && !taken.contains(&child)),
+    );
+}
+
+#[derive(Default)]
+struct Group {
+    children: Vec<Id>,
+    nodes: Vec<Ref>,
+}
+
+/// Pairs siblings that share a name and class by what they hold, not by their order, which
+/// tether does not keep: the files number such siblings in the order they were first written,
+/// and a place need not list them in that order. Each child and node at the same place in their
+/// order are paired when alike, so siblings already in order cost one comparison each; the rest
+/// pair from the most alike down, order breaking ties.
+fn matched(tree: &Tree, fragment: &Fragment, group: &Group) -> Vec<(Ref, Id)> {
+    if let ([child], [node]) = (group.children.as_slice(), group.nodes.as_slice()) {
+        return vec![(*node, *child)];
+    }
+    let mut pairs = Vec::new();
+    let mut children = Vec::new();
+    let mut nodes = Vec::new();
+    for at in 0..group.children.len().max(group.nodes.len()) {
+        match (group.children.get(at), group.nodes.get(at)) {
+            (Some(&child), Some(&node))
+                if unlike_properties(tree, child, fragment, node) == 0
+                    && unlike_shapes(
+                        &shape_in_tree(tree, child),
+                        &shape_in_fragment(fragment, node),
+                    ) == 0 =>
+            {
+                pairs.push((node, child));
+            }
+            (child, node) => {
+                children.extend(child);
+                nodes.extend(node);
+            }
+        }
+    }
+    if children.is_empty() || nodes.is_empty() {
+        return pairs;
+    }
+    let child_shapes: Vec<_> = children
+        .iter()
+        .map(|&child| shape_in_tree(tree, child))
+        .collect();
+    let node_shapes: Vec<_> = nodes
+        .iter()
+        .map(|&node| shape_in_fragment(fragment, node))
+        .collect();
+    let mut scored = Vec::with_capacity(children.len() * nodes.len());
+    for (c, &child) in children.iter().enumerate() {
+        for (n, &node) in nodes.iter().enumerate() {
+            let unlikeness = unlike_properties(tree, child, fragment, node)
+                + unlike_shapes(&child_shapes[c], &node_shapes[n]);
+            scored.push((unlikeness, c, n));
+        }
+    }
+    scored.sort_unstable();
+    let mut child_taken = vec![false; children.len()];
+    let mut node_taken = vec![false; nodes.len()];
+    for (_, c, n) in scored {
+        if !child_taken[c] && !node_taken[n] {
+            child_taken[c] = true;
+            node_taken[n] = true;
+            pairs.push((nodes[n], children[c]));
+        }
+    }
+    pairs
+}
+
+/// How many of the properties either side holds disagree, leaving out references, which cannot
+/// be compared before their targets are paired, and properties either side could not read.
+fn unlike_properties(tree: &Tree, id: Id, fragment: &Fragment, node: Ref) -> usize {
+    let (Some(instance), Some(described)) = (tree.instance(id), fragment.dom.get_by_ref(node))
+    else {
+        return 0;
+    };
+    let class = instance.class.as_str();
+    let unknown = Unknown {
+        tree: tree.unknown(id),
+        fragment: fragment.unknown.get(&node).map_or(&[], Vec::as_slice),
+    };
+    instance
+        .properties
+        .keys()
+        .chain(
+            described
+                .properties
+                .keys()
+                .filter(|name| !instance.properties.contains_key(*name)),
+        )
+        .filter(|name| !unknown.tree.contains(name) && !unknown.fragment.contains(name))
+        .filter(|&name| {
+            let ours = instance.properties.get(name);
+            let theirs = described.properties.get(name);
+            let a_ref = |value: Option<&Variant>| matches!(value, Some(Variant::Ref(_)));
+            !a_ref(ours) && !a_ref(theirs) && !values::agree(class, name, ours, theirs)
+        })
+        .count()
+}
+
+/// The names and classes of an instance's children in the tree, sorted.
+fn shape_in_tree(tree: &Tree, id: Id) -> Vec<(&str, &str)> {
+    let mut shape: Vec<_> = tree
+        .children(id)
+        .into_iter()
+        .filter_map(|child| tree.instance(child))
+        .map(|child| (child.name.as_str(), child.class.as_str()))
+        .collect();
+    shape.sort_unstable();
+    shape
+}
+
+/// The names and classes of a node's children in the fragment, sorted.
+fn shape_in_fragment(fragment: &Fragment, node: Ref) -> Vec<(&str, &str)> {
+    let mut shape: Vec<_> = fragment
+        .dom
+        .get_by_ref(node)
+        .map(|described| described.children())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|&child| fragment.dom.get_by_ref(child))
+        .map(|child| (child.name.as_str(), child.class.as_str()))
+        .collect();
+    shape.sort_unstable();
+    shape
+}
+
+/// How many children one sorted shape has that the other lacks, counted on both sides.
+fn unlike_shapes(one: &[(&str, &str)], other: &[(&str, &str)]) -> usize {
+    let (mut i, mut j, mut unlike) = (0, 0, 0);
+    while i < one.len() && j < other.len() {
+        match one[i].cmp(&other[j]) {
+            std::cmp::Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Less => {
+                unlike += 1;
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                unlike += 1;
+                j += 1;
+            }
+        }
+    }
+    unlike + (one.len() - i) + (other.len() - j)
 }
 
 fn compare_properties(tree: &Tree, fragment: &Fragment, difference: &mut Difference) {
@@ -477,7 +637,7 @@ mod tests {
     }
 
     #[test]
-    fn siblings_with_one_name_pair_in_the_order_they_appear() {
+    fn alike_siblings_with_one_name_pair_in_the_order_they_appear() {
         let twins = |first: bool, second: bool| {
             InstanceBuilder::new("Folder")
                 .with_child(InstanceBuilder::new("Part").with_property("Anchored", first))
@@ -490,6 +650,52 @@ mod tests {
 
         assert_eq!(difference.differing.len(), 1);
         assert_eq!(difference.differing[0].id, tree.children(1)[1]);
+    }
+
+    #[test]
+    fn siblings_with_one_name_pair_with_the_one_most_like_them_whatever_their_order() {
+        let parts = |transparencies: [f32; 3]| {
+            transparencies.into_iter().fold(
+                InstanceBuilder::new("Folder"),
+                |folder, transparency| {
+                    folder.with_child(
+                        InstanceBuilder::new("Part").with_property("Transparency", transparency),
+                    )
+                },
+            )
+        };
+        let tree = grown(parts([0.1, 0.2, 0.3]));
+
+        let difference = against(&tree, &Fragment::of(parts([0.3, 0.25, 0.1])));
+
+        assert_eq!(difference.differing.len(), 1);
+        assert_eq!(difference.differing[0].id, tree.children(1)[1]);
+        assert_eq!(difference.differing[0].properties, ["Transparency"]);
+    }
+
+    #[test]
+    fn siblings_alike_in_properties_pair_by_their_children() {
+        let model = |child: &str| {
+            InstanceBuilder::new("Model").with_child(InstanceBuilder::new("Part").with_name(child))
+        };
+        let tree = grown(
+            InstanceBuilder::new("Folder")
+                .with_child(model("Wheel"))
+                .with_child(model("Door")),
+        );
+
+        let difference = against(
+            &tree,
+            &Fragment::of(
+                InstanceBuilder::new("Folder")
+                    .with_child(model("Door"))
+                    .with_child(model("Wheel")),
+            ),
+        );
+
+        assert!(difference.differing.is_empty());
+        assert!(difference.missing.is_empty());
+        assert!(difference.extra.is_empty());
     }
 
     #[test]
