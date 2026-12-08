@@ -10,6 +10,10 @@ const ENTRY: &str = "init.server.luau";
 
 const NAME: &str = "TetherHarness";
 
+const ACTOR: &str = "actor";
+
+const SCRIPT_ENDING: &str = ".server.luau";
+
 pub fn run(arguments: &[String]) -> Result<(), String> {
     let file = plugins_folder()?.join(format!("{NAME}.rbxm"));
     match arguments {
@@ -63,11 +67,25 @@ fn modules(folder: &Path) -> Result<Vec<InstanceBuilder>, String> {
         let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
         };
+        let script = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(SCRIPT_ENDING));
         if path.is_dir() {
+            let class = match path.extension() {
+                Some(extension) if extension == ACTOR => "Actor",
+                _ => "Folder",
+            };
             packed.push(
-                InstanceBuilder::new("Folder")
+                InstanceBuilder::new(class)
                     .with_name(stem)
                     .with_children(modules(&path)?),
+            );
+        } else if let Some(name) = script.filter(|_| !path.ends_with(ENTRY)) {
+            packed.push(
+                InstanceBuilder::new("Script")
+                    .with_name(name)
+                    .with_property("Source", read(&path)?),
             );
         } else if path
             .extension()
@@ -146,8 +164,18 @@ mod tests {
                 ("ModuleScript", "Frames"),
                 ("ModuleScript", "Grafts"),
                 ("ModuleScript", "Measure"),
+                ("Actor", "ParallelWorker"),
+                ("Actor", "ParallelWorker2"),
+                ("Actor", "ParallelWorker3"),
+                ("Actor", "ParallelWorker4"),
                 ("ModuleScript", "Server")
             ]
+        );
+        let worker = dom.get_by_ref(script.children()[4]).unwrap();
+        let inside = dom.get_by_ref(worker.children()[0]).unwrap();
+        assert_eq!(
+            (inside.class.as_str(), inside.name.as_str()),
+            ("Script", "Worker")
         );
 
         let experiments = dom.get_by_ref(script.children()[0]).unwrap();

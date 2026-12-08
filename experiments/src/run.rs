@@ -88,8 +88,14 @@ pub fn serve(session: &mut Session, mut request: Request) -> Result<(), String> 
     if let Some(key) = socket_key(&request) {
         let accept = Header::from_bytes("Sec-WebSocket-Accept", socket::accept_key(&key))
             .map_err(|()| "the accept key is not a header value".to_string())?;
+        let dropping = request.url() == "/drop";
         let mut stream = request.upgrade("websocket", Response::empty(101).with_header(accept));
-        if let Err(error) = socket::echo(&mut stream) {
+        let ended = if dropping {
+            socket::drop(&mut stream)
+        } else {
+            socket::echo(&mut stream)
+        };
+        if let Err(error) = ended {
             eprintln!("the socket ended: {error}");
         }
         return Ok(());
@@ -253,7 +259,7 @@ fn recipe(query: &str) -> Result<generate::Recipe, String> {
 }
 
 fn socket_key(request: &Request) -> Option<String> {
-    if request.url() != "/socket" {
+    if request.url() != "/socket" && request.url() != "/drop" {
         return None;
     }
     request

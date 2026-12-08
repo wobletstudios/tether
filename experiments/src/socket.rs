@@ -1,7 +1,12 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use sha1::{Digest, Sha1};
+use rbx_dom_weak::{InstanceBuilder, WeakDom};
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
 
 const HANDSHAKE_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -48,6 +53,110 @@ pub fn echo<S: Read + Write>(stream: &mut S) -> io::Result<()> {
             reply.append(&mut message);
             write_frame(stream, BINARY, &reply)?;
         }
+    }
+}
+
+pub fn drop<S: Read + Write>(stream: &mut S) -> io::Result<()> {
+    let workers = thread::available_parallelism().map_or(4, |count| count.get());
+    let (sender, receiver) = mpsc::channel::<Vec<u8>>();
+    let receiver = Arc::new(Mutex::new(receiver));
+    let mut handles = Vec::new();
+    for _ in 0..workers {
+        let receiver = Arc::clone(&receiver);
+        handles.push(thread::spawn(move || {
+            let mut read = Vec::new();
+            let mut busy = Duration::ZERO;
+            loop {
+                let next = receiver.lock().unwrap().recv();
+                let Ok(bytes) = next else { break };
+                let started = Instant::now();
+                read.push(rbx_binary::from_reader(bytes.as_slice()).map_err(|error| error.to_string()));
+                busy += started.elapsed();
+            }
+            (read, busy)
+        }));
+    }
+
+    let mut sender = Some(sender);
+    let mut message = Vec::new();
+    let mut first: Option<Instant> = None;
+    let mut last = Instant::now();
+    let mut segments = 0;
+    let mut bytes = 0;
+    loop {
+        let frame = read_frame(stream)?;
+        match frame.opcode {
+            TEXT | BINARY | CONTINUATION => {}
+            CLOSE => return write_frame(stream, CLOSE, &[]),
+            PING => {
+                write_frame(stream, PONG, &frame.payload)?;
+                continue;
+            }
+            _ => continue,
+        }
+        message.extend_from_slice(&frame.payload);
+        if !frame.last {
+            continue;
+        }
+        if message != b"done" {
+            first.get_or_insert_with(Instant::now);
+            last = Instant::now();
+            segments += 1;
+            bytes += message.len();
+            if let Some(sender) = &sender {
+                sender.send(std::mem::take(&mut message)).unwrap();
+            }
+            continue;
+        }
+        message.clear();
+
+        let finished = Instant::now();
+        sender.take();
+        let mut doms = Vec::new();
+        let mut busy = Duration::ZERO;
+        let mut problem = None;
+        for handle in handles.drain(..) {
+            let (read, spent) = handle.join().unwrap();
+            busy += spent;
+            for dom in read {
+                match dom {
+                    Ok(dom) => doms.push(dom),
+                    Err(error) => problem = Some(error),
+                }
+            }
+        }
+        let read_after = finished.elapsed();
+
+        let stitching = Instant::now();
+        let mut whole = WeakDom::new(InstanceBuilder::new("Folder"));
+        let root = whole.root_ref();
+        for mut dom in doms {
+            for child in dom.root().children().to_vec() {
+                dom.transfer(child, &mut whole, root);
+            }
+        }
+        let stitched = stitching.elapsed();
+
+        let numbering = Instant::now();
+        let mut ids = HashMap::new();
+        for (place, instance) in whole.descendants().enumerate() {
+            ids.insert(instance.referent(), place as u64);
+        }
+        let numbered = numbering.elapsed();
+
+        let ms = |duration: Duration| duration.as_secs_f64() * 1000.0;
+        let reply = format!(
+            "tether side: {segments} segments, {:.1} MB, {} instances{}; arrived over {:.0} ms; reading took {:.0} ms of work on {workers} threads and finished {:.0} ms after the last segment; one tree in {:.0} ms; an id for each in {:.0} ms",
+            bytes as f64 / 1e6,
+            ids.len() - 1,
+            problem.map_or(String::new(), |error| format!(" (a segment failed: {error})")),
+            ms(last - first.unwrap_or(last)),
+            ms(busy),
+            ms(read_after),
+            ms(stitched),
+            ms(numbered),
+        );
+        write_frame(stream, TEXT, reply.as_bytes())?;
     }
 }
 
