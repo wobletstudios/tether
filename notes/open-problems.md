@@ -113,6 +113,14 @@ The size matters twice. luau-lsp reloads the whole file each time it changes. An
 2. List every instance outside model files. This keeps completion for folders and models a project stores as files, at about twice the size of option 1.
 3. Keep the full tree and build it off the loop thread. This keeps every instance for completion, but luau-lsp still reloads 17 MB.
 
+### 13. Syncing AnimeExpeditions's files into an empty place stalls in several places
+
+**Seen in Studio, not yet measured.** Joining an empty Studio place to a server on AnimeExpeditions's files works and is faster than Rojo, but Studio pauses at several points along the way. The goal is a sync that stays smooth in any case, however large the place or the change.
+
+Find each pause before fixing any. The join's summary line in Output (`Synced N instances in X s: connecting, reading, comparing, binding`) splits only the first part; time the rest the same way: the CLI building each patch, sending it, Studio deserializing the payload, `Apply.patch`, and the terrain load and its first check. Then look in each slow step for work that grows with the whole place rather than with the change.
+
+The reference lookup for a [replace](how-tether-works.md#how-a-property-travels) was one such: walking the tree for references to a replaced instance took about 150 ms on a 330,000-instance tree, and an index kept by the tree (`Tree::referrers`) answers in under a microsecond, for about 25 ms more when the tree is built. Other walks of the whole tree on each change are candidates for the same treatment.
+
 ## Windows
 
 tether has never run on Windows. These come from reading the code against how Windows behaves.
