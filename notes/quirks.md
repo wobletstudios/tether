@@ -51,6 +51,18 @@ Per-instance connections were measured as the alternative (Rojo's `InstanceMap` 
 
 **Read.** NTFS gives a file or folder whose name does not fit the 8.3 format a short alias such as `FLOWER~2`, on the system drive by default, and Windows matches a path against those aliases as well as long names. A folder `Model~2` could resolve to a sibling whose alias is `MODEL~2`, and its instance's files would land in that sibling. Every alias contains `~`, so `names::among` numbers with `.__2`, `.__3`, the form Rojo+ moved to for the same reason; AnimeExpeditions' Rojo+ files already use it. `names::stem` turns a real name ending in `.__` and digits into `___` and digits, so numbering is never misread.
 
+### Some properties only a new instance can take
+
+**Seen.** A plugin cannot set properties such as `MeshPart.MeshId`; only Studio's loader can, when it makes an instance. A change to one is sent with `replace`: the CLI builds a copy holding every property from the files, Studio deserializes it, and `Apply` moves the children onto it and swaps it in. The instance is then a different object. The CLI re-points every reference in the synced tree at the copy (`Tree::referrers`, which the tree keeps so that finding them needs no walk). A reference from an instance tether does not sync, Studio's selection, and another plugin's connections still see the old one. Copies left out of the place are not destroyed (see the terrain below) and are collected with the patch.
+
+### The reflection database is wrong about some properties
+
+**Seen.** The database marks some properties as unwritable by scripts that a plugin can set, `Terrain.Decoration` among them. Trusting it sent them by `replace`, which for a terrain lost them. `WRITABLE_FROM_A_PLUGIN` (`cli/src/reflection.rs`) lists the 33 that `harness run writable` found writable in Studio 0.749. Rerun it after a Studio update and copy the result in.
+
+### There is only one terrain
+
+**Seen.** Studio cannot make, re-parent or destroy a `Terrain`, even a deserialized one outside the place ("Cannot change Parent of type Terrain", "Cannot Destroy() Terrain"). So a terrain from the files is pasted into the live one (`Terrain.load`: `CopyRegion`, `Clear`, `PasteRegion`, material colours) instead of swapped in, and a `Terrain.rbxm` that appears beside a `Workspace` becomes the terrain it already holds (`Files::provided_in_its_place`), never a second one. Voxel edits raise no signal, so the plugin compares the terrain's serialized bytes about once a second, and after a paste it sends the terrain back once.
+
 ## Joining
 
 ### Matching a built place by shape
