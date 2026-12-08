@@ -27,6 +27,7 @@ tether, explained for someone about to read or change its code: first the system
   - [`tether serve`: a saved file reaches Studio](#tether-serve-a-saved-file-reaches-studio)
   - [`tether serve`: an edit in Studio reaches the files](#tether-serve-an-edit-in-studio-reaches-the-files)
   - [`tether unpack`](#tether-unpack)
+  - [`tether setup`, `tether diff` and `tether merge`](#tether-setup-tether-diff-and-tether-merge)
 - [Part 3: Terms](#part-3-terms)
   - [Terms: the project and its files](#terms-the-project-and-its-files)
   - [Terms: model files](#terms-model-files)
@@ -1571,7 +1572,7 @@ Not known:
 
 Each command, followed through the code in the order things run. `tether serve` takes four sections: the command itself, then one for each thing that happens while it runs.
 
-Arguments are parsed by `arguments::parse` (`cli/src/arguments.rs`) for every command: options in any order, a repeated option keeping its last value, an unknown one refused as "`<option>` is not an option of `tether <command>`" and a missing value as "`<option>` needs a value". `main` prints a parse error as `error: <problem>`, a blank line and the whole help text, and any other `Err` as `error: <problem>`, then exits with failure.
+Arguments are parsed by `arguments::parse` (`cli/src/arguments.rs`) for every command but `plugin`, `diff`, `merge` and `setup`, which take their words in a fixed order: options in any order, a repeated option keeping its last value, an unknown one refused as "`<option>` is not an option of `tether <command>`" and a missing value as "`<option>` needs a value". `main` prints a parse error as `error: <problem>`, a blank line and the whole help text, and any other `Err` as `error: <problem>`, then exits with failure.
 
 ### `tether build`
 
@@ -3512,6 +3513,43 @@ Its uses are moving a project to tether from files tether cannot read, such as a
 | An anchor the place lacks | Warned in the Tether window. | Warned on stderr. |
 | Rejections | Put back in Studio. | Nothing to put back; the notes are printed. |
 | Afterwards | Live sync. | Exits. |
+
+### `tether setup`, `tether diff` and `tether merge`
+
+Git cannot show or merge a binary file. These three commands let it hand `.rbxm` files to tether: `setup` wires git up, and git then runs `diff` as a [textconv](https://git-scm.com/docs/gitattributes#_performing_text_diffs_of_binary_files) and `merge` as a [merge driver](https://git-scm.com/docs/gitattributes#_defining_a_custom_merge_driver). GitHub runs neither, so a conflict in a pull request is merged locally.
+
+#### `tether setup`
+
+`commands::setup::setup` (cli/src/commands/setup.rs) finds the repository's root with `git rev-parse --show-toplevel`. `with_drivers` rewrites each `.gitattributes` line whose pattern is `*.rbxm`: its `diff` and `merge` attributes are replaced by `diff=tether merge=tether`, placed after the pattern, and every other attribute (Git LFS's `filter=lfs`, `-text`) stays. Without such a line it adds `*.rbxm diff=tether merge=tether -text`. The file keeps its line endings, and is written only when it changed. Then `git config --local` sets:
+
+| Key | Value |
+| --- | --- |
+| `diff.tether.textconv` | `tether diff` |
+| `diff.tether.cachetextconv` | `true` |
+| `merge.tether.name` | `tether's merge of Roblox model files` |
+| `merge.tether.driver` | `tether merge %O %A %B` |
+
+The git config is the clone's own, which git never shares, so each clone runs `setup` once. `tether` must be on the `PATH` git sees.
+
+#### `tether diff`
+
+`commands::diff::diff(file)` prints nothing for an empty file. Otherwise it reads the file with `binary::read` and prints, for each [lost](#lost) property, `// <Lost::says()>`, then each top-level instance as a [JSON model](#json-models) named by its own name, so the root has no `name`. Before writing, `shown` replaces each value a JSON model would not show well with a `String`: a non-empty `BinaryString` or `SharedString` by `<n> bytes, hash <16 hex digits>` (`read::hash`), and a value `json::resolved` would not read back by its Rust debug form (`Float32(NaN)`). Git gives a textconv the file itself, not its Git LFS pointer.
+
+#### `tether merge`
+
+`commands::merge::merge(Merge { ancestor, ours, theirs, output })` (cli/src/commands/merge.rs); `output` is `ours` unless `--output` is given.
+
+1. **Read the sides.** `side(role, file)`: git hands a merge driver Git LFS pointers, so a file starting with `version https://git-lfs.github.com/spec/v1` is first turned into the file it points at with `git lfs smudge`. A side is refused when it is empty (both sides added the file), holds a property tether cannot read (the merge would drop it), or holds other than one top-level instance.
+2. **Merge.** `merged(ancestor, ours, theirs)` makes a `Core` with `Authority::Files` and accepts the ancestor as the tree. It compares each side with that tree (`compare::compare`, then `Difference::toward_tree`), both before either is applied, then accepts ours as `Origin::Files` and theirs as `Origin::Client(0)`, both from the same base revision. The journal therefore rejects each change of theirs to something ours changed since the ancestor ([Accepting a patch](#accepting-a-patch)); each rejection is a conflict, named by `conflict` (`Car.Wheel.Transparency`, `the name of …`, `…, which theirs removed`, `where … is`, `…, which theirs added`, `…, which ours removed`).
+3. **Write.** The tree's root is written with `binary::write` (LZ4), through `git lfs clean` when ours was a pointer, so the result is stored in Git LFS and the output is its pointer.
+
+| Outcome | Output | Exit |
+| --- | --- | --- |
+| No conflict | the merge | 0 |
+| Conflicts | the merge, with ours kept for each conflict | 1, `error: both sides changed these, so ours was kept:` and one conflict per line |
+| A side refused | ours, unchanged | 1, `error: <role>: <problem>; the file is left as ours` |
+
+Git prints the driver's stderr, and treats a non-zero exit as a conflict, leaving the output in the working tree. `git lfs merge-driver` would do the LFS steps too, but it hides what the driver prints.
 
 ## Part 3: Terms
 

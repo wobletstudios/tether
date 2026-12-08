@@ -35,6 +35,9 @@ The Tether window shows Syncing until the first sync has applied in Studio, then
 | `tether unpack --input game.rbxl` | Writes a place into the project's files, as a first sync that Studio wins would, services' own properties included. |
 | `tether sourcemap [--output FILE] [--watch]` | Writes a Rojo-format sourcemap for `luau-lsp`: scripts and the instances that hold them, or every instance with `--include-non-scripts`. |
 | `tether plugin install` / `uninstall` | Adds or removes the Studio plugin. `install --output FILE` writes it to FILE instead, for a setup script that places plugins itself. |
+| `tether setup` | Lets git diff and merge `.rbxm` files through tether, in this clone. See [Model files in git](#model-files-in-git). |
+| `tether diff FILE` | Prints a model file as text. Git runs it to show a `.rbxm` change. |
+| `tether merge ANCESTOR OURS THEIRS [--output FILE]` | Merges two versions of a model file. Git runs it to merge a `.rbxm`. |
 
 | Option | Applies to | Meaning |
 | --- | --- | --- |
@@ -129,6 +132,16 @@ Consequences worth knowing:
 - A nested project is read as Rojo reads it: a `$path` to a `*.project.json`, a `*.project.json` file in a folder, or a folder holding `default.project.json` (as each Wally package does) becomes that project's tree, named by its `name`, with its own `globIgnorePaths` and `emitLegacyScripts`. What it names with `$path` is pinned, as the outer project's paths are. Editing a nested project file while serving asks for a restart.
 - A require through a `.luaurc` alias reaches Studio as a `@game` path, because Studio resolves only `@game` and `@self`. With `"packages": "./Packages"` in `.luaurc` and that folder at `ReplicatedStorage/Packages`, `require("@packages/Signal")` in a file is `require("@game/ReplicatedStorage/Packages/Signal")` in Studio and in a built place. The alias is looked up in the nearest `.luaurc` above the file, as Luau does, and only an alias whose folder is in the tree is changed. Coming back, a `@game` path that an alias covers is written to the file with that alias, the deepest one when several do, even when the path was typed as `@game/...`. Scripts inside a model file keep their `@game` paths. A changed `.luaurc` needs a restart.
 - A `.json` file becomes a `ModuleScript` that returns its data, with the same generated source as Rojo's. It is read-only from Studio: an edit to its source or name, or a move, is put back with a notice, and nothing can be added under it. Its other properties go to its meta file, and removing it deletes the file.
+
+## Model files in git
+
+A `.rbxm` is binary, so git can neither show nor merge a change to it by itself. `tether setup`, run once in each clone, hands both jobs to tether: it sets `diff=tether merge=tether` on the `*.rbxm` line of `.gitattributes` (keeping Git LFS's `filter=lfs`), and defines both drivers in the clone's own git config, which git never shares. Commit `.gitattributes`.
+
+- `git diff` and `git log -p` show a `.rbxm` as its instances in `.model.json` form, with binary data as its length and hash.
+- `git merge` merges a `.rbxm` instance by instance and property by property. Where both sides changed the same property, name, parent, or an instance one side removed, the file keeps ours, git marks it as conflicted, and tether lists each conflict. A file tether cannot fully read, or that both sides added, is left as ours to merge by hand.
+- Files in Git LFS work: tether takes each version out of LFS and stores the merge back in it.
+
+GitHub runs neither driver. When a pull request reports a conflict in a `.rbxm`, merge the base branch into it locally, where tether merges the file, and push. Merge rather than rebase, so each conflict is met once.
 
 ## Model files that are newer than tether
 

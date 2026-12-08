@@ -1,3 +1,4 @@
+use crate::commands::merge::Merge;
 use crate::commands::serve::{Serve, Watched};
 use crate::commands::unpack::Unpack;
 use crate::commands::{Build, Plugin, Sourcemap};
@@ -21,10 +22,18 @@ Usage:
                    [--include-non-scripts]
   tether plugin    install [--output FILE] | uninstall
   tether diff      FILE
+  tether merge     ANCESTOR OURS THEIRS [--output FILE]
+  tether setup
   tether help
 
 For git:
   diff              Prints a model file as text, for git's textconv.
+  merge             Merges two versions of a model file with the version they
+                    share, instance by instance and property by property, for a
+                    git merge driver. Where both changed the same thing, OURS
+                    is kept and the merge fails, naming each conflict.
+  setup             Names tether's diff and merge for *.rbxm in .gitattributes,
+                    and defines them in this clone's git config.
 
 Options:
   --project FILE    The project file, or a folder holding default.project.json.
@@ -53,7 +62,7 @@ Options:
                     files up to what the engine saves.
   --output FILE     Where to write. `sourcemap` prints when it is left out;
                     `plugin install` writes there instead of Studio's plugins
-                    folder.
+                    folder; `merge` writes there instead of over OURS.
   --watch           `sourcemap` keeps --output up to date until stopped.
   --strict          `build` fails when a model file was not fully read.
 ";
@@ -66,6 +75,8 @@ pub enum Command {
     KeepSourcemap(Watched),
     Plugin(Plugin),
     Diff(PathBuf),
+    Merge(Merge),
+    Setup,
     Help,
     Version,
 }
@@ -111,6 +122,30 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             return match rest {
                 [file] => Ok(Command::Diff(file.into())),
                 _ => Err("`tether diff` takes one model file".to_string()),
+            };
+        }
+        "merge" => {
+            let (files, output) = match rest {
+                [files @ .., option, output] if option == "--output" => (files, Some(output)),
+                files => (files, None),
+            };
+            return match files {
+                [ancestor, ours, theirs] => Ok(Command::Merge(Merge {
+                    ancestor: ancestor.into(),
+                    ours: ours.into(),
+                    theirs: theirs.into(),
+                    output: output.unwrap_or(ours).into(),
+                })),
+                _ => Err(
+                    "`tether merge` takes ANCESTOR OURS THEIRS and optionally --output FILE"
+                        .to_string(),
+                ),
+            };
+        }
+        "setup" => {
+            return match rest {
+                [] => Ok(Command::Setup),
+                _ => Err("`tether setup` takes no options".to_string()),
             };
         }
         "serve" => &[
@@ -271,6 +306,28 @@ mod tests {
 
         assert_eq!(sourcemap.project, PathBuf::from("default.project.json"));
         assert_eq!(sourcemap.output, None);
+    }
+
+    #[test]
+    fn merge_writes_over_ours_unless_given_an_output() {
+        let Ok(Command::Merge(over_ours)) = parsed(&["merge", "base", "ours", "theirs"]) else {
+            panic!("not a merge");
+        };
+        let Ok(Command::Merge(elsewhere)) =
+            parsed(&["merge", "base", "ours", "theirs", "--output", "out"])
+        else {
+            panic!("not a merge");
+        };
+
+        assert_eq!(over_ours.output, PathBuf::from("ours"));
+        assert_eq!(elsewhere.output, PathBuf::from("out"));
+        assert_eq!(elsewhere.theirs, PathBuf::from("theirs"));
+        assert!(parsed(&["merge", "base", "ours"]).is_err());
+        assert!(matches!(
+            parsed(&["diff", "Car.rbxm"]),
+            Ok(Command::Diff(_))
+        ));
+        assert!(matches!(parsed(&["setup"]), Ok(Command::Setup)));
     }
 
     #[test]

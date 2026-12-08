@@ -33,6 +33,8 @@ fn main() -> ExitCode {
         Ok(Command::Sourcemap(sourcemap)) => commands::sourcemap(&sourcemap),
         Ok(Command::Unpack(unpack)) => commands::unpack::unpack(&unpack),
         Ok(Command::Diff(file)) => commands::diff::diff(&file),
+        Ok(Command::Merge(merge)) => commands::merge::merge(&merge),
+        Ok(Command::Setup) => commands::setup::setup(),
         Err(problem) => Err(format!("{problem}\n\n{}", arguments::HELP)),
     };
     match done {

@@ -1,5 +1,7 @@
 pub mod diff;
+pub mod merge;
 pub mod serve;
+pub mod setup;
 pub mod trace;
 pub mod unpack;
 
