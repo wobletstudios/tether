@@ -3741,7 +3741,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
    - Each new instance gets a [provisional id](#provisional-id): negative, counting down from -1 for the life of the plugin, bound at once so that its children, its references and later moves can name it. Its children's `parent` is therefore the parent's provisional id.
    - `scheduler.breathe()` (plugin/Scheduler.luau, the [scheduler](#scheduler)) yields a frame (`task.wait()`) whenever more than `SECONDS_OF_WORK_A_FRAME` = 0.004 s have passed since `scheduler.begin()` or the last yield. It is called after each copy.
 
-4. **`copy(instance, parentId)`** inside `flush`. Makes one shallow copy and lists it.
+4. **`copy(instance, parentId)`** inside `copyChanged`, a step of `flush`. Makes one shallow copy and lists it.
 
    <details>
    <summary><code>copy(instance, parentId):</code></summary>

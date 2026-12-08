@@ -125,16 +125,12 @@ local function reparented(instance: Instance): ()
     end
 end
 
-local function flush(): ()
-    local current: Setting? = setting
-    if current == nil or not live or awaiting ~= nil then
-        return
-    end
+local function noteWhatRaisesNoSignal(): boolean
     local checking: number = generation
     local liveTerrain: Terrain = workspace.Terrain
     if binding.id(liveTerrain) ~= nil and terrain.changed(liveTerrain) then
         if checking ~= generation then
-            return
+            return false
         end
         dirty[liveTerrain] = true
     end
@@ -145,11 +141,11 @@ local function flush(): ()
             dirty[instance] = true
         end
     end
-    if next(dirty) == nil and next(fresh) == nil and next(leaving) == nil and next(arriving) == nil then
-        return
-    end
-    scheduler.begin()
 
+    return true
+end
+
+local function takeRemovals(): { number }
     local removed: { number } = {}
     local removedIds: { [number]: boolean } = {}
     local gone: { Instance } = {}
@@ -181,6 +177,12 @@ local function flush(): ()
     end
     table.clear(leaving)
 
+    return removed
+end
+
+type Additions = { added: { Instance }, taken: { [Instance]: boolean } }
+
+local function takeAdditions(): Additions
     local taken: { [Instance]: boolean } = {}
     local added: { Instance } = {}
     local settling: boolean = true
@@ -201,6 +203,10 @@ local function flush(): ()
         nextProvisional -= 1
     end
 
+    return { added = added, taken = taken }
+end
+
+local function takeMoves(taken: { [Instance]: boolean }): { any }
     local moved: { any } = {}
     for instance in arriving do
         local id: number? = binding.id(instance)
@@ -215,6 +221,12 @@ local function flush(): ()
     end
     table.clear(arriving)
 
+    return moved
+end
+
+type Copied = { copies: { Instance }, made: { Instance }, listed: { any } }
+
+local function copyChanged(added: { Instance }, refs: { [string]: { string } }): Copied
     local copies: { Instance } = {}
     local made: { Instance } = {}
     local listed: { any } = {}
@@ -237,7 +249,7 @@ local function flush(): ()
         table.insert(listed, {
             id = binding.id(instance),
             parent = parentId,
-            refs = refsOf(instance, current.refs),
+            refs = refsOf(instance, refs),
         })
         scheduler.breathe()
     end
@@ -256,15 +268,18 @@ local function flush(): ()
     end
     table.clear(dirty)
 
-    if #removed == 0 and #moved == 0 and #listed == 0 then
-        return
-    end
+    return { copies = copies, made = made, listed = listed }
+end
+
+local function send(current: Setting, removed: { number }, moved: { any }, copied: Copied): ()
     sequence += 1
     awaiting = sequence
     local sending: number = generation
-    local payload: buffer? = if #copies > 0 then serializationService:SerializeInstancesAsync(copies) else nil
-    for _, copied in made do
-        copied:Destroy()
+    local payload: buffer? = if #copied.copies > 0
+        then serializationService:SerializeInstancesAsync(copied.copies)
+        else nil
+    for _, made in copied.made do
+        made:Destroy()
     end
     if sending ~= generation then
         return
@@ -275,10 +290,33 @@ local function flush(): ()
         seq = sequence,
         removed = removed,
         moved = moved,
-        copies = listed,
+        copies = copied.listed,
     }
     inFlight = { header = header, payload = payload }
     current.send(header, payload)
+end
+
+local function flush(): ()
+    local current: Setting? = setting
+    if current == nil or not live or awaiting ~= nil then
+        return
+    end
+    if not noteWhatRaisesNoSignal() then
+        return
+    end
+    if next(dirty) == nil and next(fresh) == nil and next(leaving) == nil and next(arriving) == nil then
+        return
+    end
+    scheduler.begin()
+
+    local removed: { number } = takeRemovals()
+    local additions: Additions = takeAdditions()
+    local moved: { any } = takeMoves(additions.taken)
+    local copied: Copied = copyChanged(additions.added, current.refs)
+    if #removed == 0 and #moved == 0 and #copied.listed == 0 then
+        return
+    end
+    send(current, removed, moved, copied)
 end
 
 function capture.arm(given: Setting): ()

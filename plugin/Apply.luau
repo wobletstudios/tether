@@ -121,10 +121,7 @@ local function unbindBelow(instance: Instance): ()
     end
 end
 
-function apply.patch(header: any, payload: buffer?): Outcome
-    local failed: { string } = {}
-    local sources: { [LuaSourceContainer]: Overwritten } = {}
-    scheduler.begin()
+local function deserialized(header: any, payload: buffer?): { Instance }
     local roots: { Instance } = {}
     local at: number = 0
     for _, length in header.segments do
@@ -140,7 +137,13 @@ function apply.patch(header: any, payload: buffer?): Outcome
         scheduler.breathe()
     end
 
-    local waitingForAParent: { { root: Instance, parent: number, instances: { Instance } } } = {}
+    return roots
+end
+
+type Waiting = { root: Instance, parent: number, instances: { Instance } }
+
+local function bindAdded(header: any, roots: { Instance }, failed: { string }): { Waiting }
+    local waiting: { Waiting } = {}
     for index, added in header.added do
         local root: Instance? = roots[index]
         if root == nil then
@@ -154,9 +157,69 @@ function apply.patch(header: any, payload: buffer?): Outcome
                 binding.bind(id, arrived)
             end
         end
-        table.insert(waitingForAParent, { root = root, parent = added.parent, instances = below.instances })
+        table.insert(waiting, { root = root, parent = added.parent, instances = below.instances })
     end
 
+    return waiting
+end
+
+local function update(
+    instance: Instance,
+    updated: any,
+    carrier: Instance?,
+    failed: { string },
+    sources: { [LuaSourceContainer]: Overwritten }
+): ()
+    if updated.name ~= nil then
+        set(instance, NAME, updated.name, failed)
+    end
+    for property, tagged in updated.values or {} do
+        local decoded = values.decode(tagged)
+        if decoded.known then
+            set(instance, property, decoded.value, failed)
+        else
+            table.insert(failed, `{instance:GetFullName()}.{property}`)
+        end
+    end
+    if carrier ~= nil then
+        for _, property in updated.carried or {} do
+            if property == ATTRIBUTES then
+                replaceAttributes(instance, carrier:GetAttributes(), failed)
+                continue
+            end
+            local read: boolean, value: any = pcall(function(): any
+                return (carrier :: any)[property]
+            end)
+            if read then
+                set(instance, property, value, failed)
+            else
+                table.insert(failed, `{instance:GetFullName()}.{property}`)
+            end
+        end
+    end
+    if updated.source ~= nil then
+        local script: LuaSourceContainer = instance :: LuaSourceContainer
+        local earlier: Overwritten? = sources[script]
+        sources[script] = {
+            before = if earlier ~= nil then earlier.before else (script :: any).Source,
+            after = updated.source,
+        }
+        setSource(instance, updated.source, failed)
+    end
+    if updated.tags ~= nil then
+        setTags(instance, updated.tags)
+    end
+    if updated.attributes ~= nil then
+        setAttributes(instance, updated.attributes, failed)
+    end
+end
+
+local function updateAll(
+    header: any,
+    roots: { Instance },
+    failed: { string },
+    sources: { [LuaSourceContainer]: Overwritten }
+): ()
     for _, updated in header.updated do
         local instance: Instance? = binding.instance(updated.id)
         if instance == nil then
@@ -173,52 +236,12 @@ function apply.patch(header: any, payload: buffer?): Outcome
                 continue
             end
         end
-
-        if updated.name ~= nil then
-            set(instance, NAME, updated.name, failed)
-        end
-        for property, tagged in updated.values or {} do
-            local decoded = values.decode(tagged)
-            if decoded.known then
-                set(instance, property, decoded.value, failed)
-            else
-                table.insert(failed, `{instance:GetFullName()}.{property}`)
-            end
-        end
-        if carrier ~= nil then
-            for _, property in updated.carried or {} do
-                if property == ATTRIBUTES then
-                    replaceAttributes(instance, carrier:GetAttributes(), failed)
-                    continue
-                end
-                local read: boolean, value: any = pcall(function(): any
-                    return (carrier :: any)[property]
-                end)
-                if read then
-                    set(instance, property, value, failed)
-                else
-                    table.insert(failed, `{instance:GetFullName()}.{property}`)
-                end
-            end
-        end
-        if updated.source ~= nil then
-            local script: LuaSourceContainer = instance :: LuaSourceContainer
-            local earlier: Overwritten? = sources[script]
-            sources[script] = {
-                before = if earlier ~= nil then earlier.before else (script :: any).Source,
-                after = updated.source,
-            }
-            setSource(instance, updated.source, failed)
-        end
-        if updated.tags ~= nil then
-            setTags(instance, updated.tags)
-        end
-        if updated.attributes ~= nil then
-            setAttributes(instance, updated.attributes, failed)
-        end
+        update(instance, updated, carrier, failed, sources)
         scheduler.breathe()
     end
+end
 
+local function moveAll(header: any, failed: { string }): ()
     for _, moved in header.moved do
         local instance: Instance? = binding.instance(moved[1])
         local parent: Instance? = binding.instance(moved[2])
@@ -227,28 +250,34 @@ function apply.patch(header: any, payload: buffer?): Outcome
             binding.settle(instance)
         end
     end
+end
 
-    for _, waiting in waitingForAParent do
-        local parent: Instance? = binding.instance(waiting.parent)
+local function parentAdded(waiting: { Waiting }, failed: { string }): ()
+    for _, added in waiting do
+        local parent: Instance? = binding.instance(added.parent)
         if parent == nil then
-            unbindBelow(waiting.root)
-            table.insert(failed, `the parent of {waiting.root.Name} is not in this place`)
+            unbindBelow(added.root)
+            table.insert(failed, `the parent of {added.root.Name} is not in this place`)
             continue
         end
-        waiting.root.Parent = parent
-        for _, instance in waiting.instances do
+        added.root.Parent = parent
+        for _, instance in added.instances do
             binding.settle(instance)
         end
         scheduler.breathe()
     end
+end
 
+local function pointAll(header: any, failed: { string }): ()
     for _, pointed in header.refs do
         local instance: Instance? = binding.instance(pointed[1])
         if instance ~= nil then
             set(instance, pointed[2], if pointed[3] == 0 then nil else binding.instance(pointed[3]), failed)
         end
     end
+end
 
+local function removeAll(header: any): ()
     for _, id in header.removed do
         local instance: Instance? = binding.instance(id)
         if instance ~= nil then
@@ -259,6 +288,20 @@ function apply.patch(header: any, payload: buffer?): Outcome
         end
         scheduler.breathe()
     end
+end
+
+function apply.patch(header: any, payload: buffer?): Outcome
+    local failed: { string } = {}
+    local sources: { [LuaSourceContainer]: Overwritten } = {}
+    scheduler.begin()
+
+    local roots: { Instance } = deserialized(header, payload)
+    local waiting: { Waiting } = bindAdded(header, roots, failed)
+    updateAll(header, roots, failed, sources)
+    moveAll(header, failed)
+    parentAdded(waiting, failed)
+    pointAll(header, failed)
+    removeAll(header)
 
     return { failed = failed, sources = sources }
 end
