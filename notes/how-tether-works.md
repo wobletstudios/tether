@@ -857,16 +857,25 @@ pair_below(queue):
         pair_siblings(tree children of pair.id, fragment children of pair.node)
 
 pair_siblings(parent, children, nodes):
-    group the tree children by (name, class), each group in child order
+    group the tree children and the nodes by (name, class), each side in its own order
+    for each group: matched(group)
     for node in nodes, in order:
-        if its (name, class) group has a child left: take the first, queue the pair
+        if matched paired it: queue the pair
         else: extra += { parent, root: node }                  # the whole fragment subtree is added
-    missing += every child left in any group, in child order
+    missing += every child matched left unpaired, in child order
+
+matched(group):
+    one child and one node: pair them
+    for each position k: pair the k-th child and k-th node if alike
+    score each leftover child against each leftover node:
+        unlike_properties                                      # properties that disagree, but references
+        + unlike_shapes                                        # children (by name and class) one side lacks
+    pair from the lowest score up, ties in order, each side used once
 ```
 
 </details>
 
-Pairing is by name and class, never by position, so reordering siblings is not a difference. Siblings sharing a name and class pair in the order they appear on each side. A renamed instance therefore does not pair below the compared root: it shows up as one missing and one extra, and so does an instance whose class changed. Only the root of `compare`, and the pairs handed to `compare_alone`, can differ by name.
+Pairing is by name and class, never by position, so reordering siblings is not a difference. Siblings sharing a name and class pair by what they hold (`matched`): tether keeps no order, the files number such siblings in the order they were first written, and a place need not list them in that order, so pairing them by position would swap their contents between files whenever the two orders disagree, as in an unpack of a place from elsewhere. Siblings already in the same order cost one comparison each; only those out of order are scored against each other, which for a group of n costs n² comparisons of one instance and its children's names. A renamed instance therefore does not pair below the compared root: it shows up as one missing and one extra, and so does an instance whose class changed. Only the root of `compare`, and the pairs handed to `compare_alone`, can differ by name.
 
 ##### Which properties are compared
 
@@ -2516,7 +2525,7 @@ files_win = match setting.mode:
 
 `core::compare::compare_anchors` pairs as `compare` does ([How instances are paired](#how-instances-are-paired)), starting from each anchor's (or differing instance's) loose children against the root nodes Studio sent for it, and compares properties ([Which properties are compared](#which-properties-are-compared)) only after every anchor is paired, so a reference into another anchor finds its pair.
 
-- A [pair](#pair) is a tree id and a fragment node taken to be the same instance. Order among siblings is ignored except between siblings with the same name and class, which pair in the order they appear.
+- A [pair](#pair) is a tree id and a fragment node taken to be the same instance. Order among siblings is ignored; siblings with the same name and class pair with the one most like them, order breaking ties.
 - A Studio instance with the same name as a tree instance but another class is one missing and one extra. An extra's whole subtree is unpaired; nothing below it is compared.
 - An extra under an [open node](#open-node) is taken out of the difference and returned as `left_alone`, so Studio keeps it.
 

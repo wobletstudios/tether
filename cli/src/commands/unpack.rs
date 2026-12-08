@@ -286,6 +286,73 @@ mod tests {
         assert!(at("src/Door/Opens.server.luau").is_file());
     }
 
+    fn barrage(transparency: f32) -> InstanceBuilder {
+        InstanceBuilder::new("Part")
+            .with_name("Barrage")
+            .with_property("Transparency", transparency)
+    }
+
+    fn barrage_file(transparency: f32) -> String {
+        format!(
+            r#"{{ "name": "Barrage", "className": "Part", "properties": {{ "Transparency": {transparency} }} }}"#
+        )
+    }
+
+    fn transparency_in(folder: &tempfile::TempDir, file: &str) -> Variant {
+        read_back(&folder.path().join(file))
+            .root()
+            .properties
+            .get(&"Transparency".into())
+            .cloned()
+            .unwrap()
+    }
+
+    fn the_place_with_both_barrages() -> InstanceBuilder {
+        InstanceBuilder::new("DataModel").with_child(
+            InstanceBuilder::new("ReplicatedStorage")
+                .with_child(barrage(0.9))
+                .with_child(barrage(0.5)),
+        )
+    }
+
+    #[test]
+    fn same_named_siblings_in_another_order_than_their_files_keep_their_files() {
+        let first = barrage_file(0.5);
+        let second = barrage_file(0.9);
+        let folder = laid_out(&[
+            ("src/Barrage.model.json", first.as_bytes()),
+            ("src/Barrage.__2.model.json", second.as_bytes()),
+        ]);
+
+        unpacked(&folder, the_place_with_both_barrages());
+
+        assert_eq!(
+            fs::read_to_string(folder.path().join("src/Barrage.model.json")).unwrap(),
+            first
+        );
+        assert_eq!(
+            fs::read_to_string(folder.path().join("src/Barrage.__2.model.json")).unwrap(),
+            second
+        );
+    }
+
+    #[test]
+    fn a_kept_sibling_keeps_its_file_when_a_same_named_one_is_added_before_it() {
+        let kept = barrage_file(0.5);
+        let folder = laid_out(&[("src/Barrage.__2.model.json", kept.as_bytes())]);
+
+        unpacked(&folder, the_place_with_both_barrages());
+
+        assert_eq!(
+            transparency_in(&folder, "src/Barrage.__2.model.json"),
+            Variant::Float32(0.5)
+        );
+        assert_eq!(
+            transparency_in(&folder, "src/Barrage.model.json"),
+            Variant::Float32(0.9)
+        );
+    }
+
     #[test]
     fn files_the_place_lacks_are_deleted_and_files_it_matches_are_kept() {
         let folder = laid_out(&[
