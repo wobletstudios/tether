@@ -86,6 +86,7 @@ Whatever a first sync changes in Studio is one step in Studio's undo history, "S
   - Renaming, moving or deleting something the project file names (a service, a `$path` root) is put back in Studio, with a notice in the Tether window.
   - Editing a property of a node declared in the project file is put back, without a notice.
   - An instance added where the files take no children stays in Studio but is not saved, with a notice in the Tether window. That is under a node marked `$ignoreUnknownInstances`, under a node declared in the project file, and under a script file the project names directly.
+- A window whose connection drops, as when the computer sleeps, picks up where it was when it reconnects to the same `serve`: what changed on either side meanwhile is exchanged, without syncing the whole place again. Restarting `serve` makes the next connection a first sync.
 - Several Studio windows can connect to one `serve`. In two-way mode, a window that connects while another is live takes the tree as it stands, as if files had won, whatever `--auth` says.
 - Each project gets its own port in 34900–34915, so up to 16 projects serve at once.
 - Changing the project file while serving asks for a restart.

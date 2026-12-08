@@ -4,7 +4,7 @@ use crate::core::tree::{Applied, Tree};
 use crate::core::{Authority, Core, Rejected};
 use crate::files::{Files, watch};
 use crate::project::Project;
-use crate::server::client::{Built, Client, Mode, Receipt, Setting};
+use crate::server::client::{Built, Client, Mode, Receipt, Resumable, Setting};
 use crate::server::endpoint::{self, Event, Identity};
 use crate::sourcemap::{self, Listed};
 use crate::{place, plugin, studio};
@@ -47,6 +47,7 @@ struct Session<'a> {
     core: Core,
     files: Files<'a>,
     clients: HashMap<u32, Client>,
+    resumable: Resumable,
     built: Option<Built>,
     mode: Mode,
     agrees_to_everything: bool,
@@ -120,6 +121,7 @@ pub fn serve(arguments: &Serve) -> Result<(), String> {
         core,
         files,
         clients: HashMap::new(),
+        resumable: Resumable::new(),
         built,
         mode: arguments.mode,
         agrees_to_everything: arguments.yes,
@@ -165,6 +167,7 @@ pub fn keep_a_sourcemap(arguments: &Watched) -> Result<(), String> {
         core,
         files,
         clients: HashMap::new(),
+        resumable: Resumable::new(),
         built: None,
         mode: Mode::Files,
         agrees_to_everything: false,
@@ -274,12 +277,11 @@ impl Session<'_> {
                 self.clients.insert(client, Client::new(client, outbox));
             }
             Event::Closed { client } => {
-                if self
-                    .clients
-                    .remove(&client)
-                    .is_some_and(|client| client.is_live())
-                {
-                    println!("Studio disconnected.");
+                if let Some(client) = self.clients.remove(&client) {
+                    if client.is_live() {
+                        println!("Studio disconnected.");
+                    }
+                    self.resumable.keep(client);
                 }
             }
             Event::Message { client, bytes } => self.heard(client, &bytes),
@@ -304,6 +306,7 @@ impl Session<'_> {
             built: self.built.as_mut(),
             another_is_live,
             unrecorded: &|id| files.is_unrecorded(tree, id),
+            resumable: &mut self.resumable,
         };
         let proposal = match client.received(bytes, &self.core.tree, &self.core.journal, setting) {
             Ok(proposal) => proposal,
@@ -526,6 +529,7 @@ mod tests {
             core,
             files,
             clients: HashMap::new(),
+            resumable: Resumable::new(),
             built: None,
             mode: Mode::TwoWay,
             agrees_to_everything: true,
@@ -706,6 +710,56 @@ mod tests {
             brick.properties.get(&"Anchored".into()),
             Some(&Variant::Bool(true))
         );
+    }
+
+    #[test]
+    fn a_window_whose_socket_drops_resumes_on_a_new_one_and_hears_what_the_files_changed() {
+        let folder = laid_out(&[("src/Maths.luau", b"return 9\n")]);
+        let project = project(&folder, PROJECT);
+        let mut session = session(&project, Authority::Studio);
+        let sent = opened(&mut session);
+        says(
+            &mut session,
+            json!({ "type": "hello", "protocol": wire::PROTOCOL }),
+            &[],
+        );
+        let welcome = heard(&sent).remove(0);
+        uploads(&mut session, shared_in_studio());
+        session
+            .files
+            .write(&session.core.tree, session.core.journal.revision());
+        let left_at = session.core.journal.revision();
+        session.studio(Event::Closed { client: WINDOW });
+
+        let saved = folder.path().canonicalize().unwrap().join("src/Maths.luau");
+        fs::write(&saved, "return 10\n").unwrap();
+        session.files_changed(&[saved]);
+        let (outbox, sent) = mpsc::channel();
+        let reopened = WINDOW + 1;
+        session.studio(Event::Opened {
+            client: reopened,
+            outbox,
+        });
+        let hello = json!({
+            "type": "hello", "protocol": wire::PROTOCOL,
+            "resume": { "session": welcome.header["session"], "revision": left_at }
+        });
+        for header in [hello, json!({ "type": "ready" })] {
+            session.studio(Event::Message {
+                client: reopened,
+                bytes: wire::encoded(&header, &[]),
+            });
+        }
+
+        let heard = heard(&sent);
+        let kinds: Vec<&Value> = heard.iter().map(|heard| &heard.header["type"]).collect();
+        assert_eq!(kinds, ["welcome", "patch", "joined"]);
+        let maths = named(&session.core.tree, &format!("{SHARED}.Maths"));
+        assert_eq!(
+            heard[1].header["updated"],
+            json!([{ "id": maths, "source": "return 10\n" }])
+        );
+        assert!(session.clients[&reopened].is_live());
     }
 
     #[test]

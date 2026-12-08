@@ -75,13 +75,12 @@ All **reported**, except the last, which is **read**.
 
 Measured on AnimeExpeditions: 300,892 instances, 17,045 files.
 
-### 9. Reconnecting runs the whole first sync again
+### 9. A restarted serve runs the whole first sync again
 
-**Read.** When the socket closes, the plugin's `forget` (`plugin/Session.luau`) clears every binding and stops capture, and the CLI drops the client. Reconnecting is a new first sync: the plugin walks the place, serializes every synced root in one `SerializeInstancesAsync` call and uploads it, and the CLI compares all of it with the tree. Binding by shape skips the upload only for a place `--open` built. Edits made in Studio while disconnected are found by that comparison, so nothing is lost; the cost is time. A disconnect happens when Studio or the laptop sleeps, when the socket drops, and whenever `serve` is restarted.
+**Read.** A window whose socket drops resumes its session when it reconnects to the same `serve` ([A window resuming](how-tether-works.md#a-window-resuming)). A restarted `serve` gives every instance new ids and knows no session, so the plugin walks the place, uploads every synced root and the CLI compares all of it with the tree: about 9.5 s on AnimeExpeditions, 6.8 s of it uploading. Edits made in Studio meanwhile are found by that comparison, so nothing is lost; the cost is time.
 
-1. Measure the first sync on AnimeExpeditions before choosing. If it takes a few seconds, keep it as it is (recommended first step).
-2. Resume a dropped socket. The CLI keeps a closed client's ids and revision for a while, keyed by a session token sent in `welcome`. The plugin keeps its bindings and leaves capture armed while offline. On reconnect it sends `hello` with the token and its revision. When the journal still reaches back to that revision, the CLI sends the patches since then and the plugin sends what it captured, so nothing is walked or uploaded. Otherwise it falls back to a first sync. This covers sleep and dropped sockets. A restarted `serve` gives every instance new ids, so it still needs a first sync.
-3. Make the first sync cheaper instead: upload only roots whose shape differs from the tree, and bind the rest by shape as `--open` does. This also helps a restarted `serve`. It trusts the shape alone for every root whose structure matches, so property edits made while disconnected would be missed unless the plugin also sends a cheap fingerprint of each root.
+1. Make the first sync cheaper: upload only roots whose shape differs from the tree, and bind the rest by shape as `--open` does. It trusts the shape alone for every root whose structure matches, so property edits made while disconnected would be missed unless the plugin also sends a cheap fingerprint of each root.
+2. Leave it: a restart is something the user does on purpose.
 
 ### 13. Syncing AnimeExpeditions's files into an empty place stalls in several places
 

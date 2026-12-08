@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 
 pub const DESTROY: i64 = 0;
 pub const LEAVE_ALONE: i64 = -1;
@@ -26,7 +26,10 @@ pub enum FromPlugin {
         launch: Option<String>,
         #[serde(default)]
         place: String,
+        #[serde(default)]
+        resume: Option<Resume>,
     },
+    Ready,
     Tree {
         #[serde(default)]
         anchors: Vec<Uploaded>,
@@ -36,6 +39,16 @@ pub enum FromPlugin {
     Applied {
         revision: Revision,
     },
+}
+
+/// What a window that dropped while live sends to pick up where it was: the session its welcome
+/// named, the revision of the last patch it applied, and the change it sent without an answer.
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct Resume {
+    pub session: String,
+    pub revision: Revision,
+    #[serde(default)]
+    pub awaiting: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -81,10 +94,12 @@ pub enum ToPlugin {
     Welcome {
         protocol: u32,
         project: String,
-        session: u32,
+        session: String,
         mode: &'static str,
         refs: BTreeMap<&'static str, Vec<&'static str>>,
         ignored: BTreeMap<&'static str, Vec<&'static str>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resumed: Option<Resumed>,
     },
     Pull {
         anchors: Vec<Anchor>,
@@ -106,6 +121,13 @@ pub enum ToPlugin {
         level: &'static str,
         text: String,
     },
+}
+
+/// Tells a window its session resumed, and whether to send again the change it is awaiting an
+/// answer to, which tether never received.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Resumed {
+    pub resend: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq)]

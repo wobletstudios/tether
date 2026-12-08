@@ -12,7 +12,7 @@ local ignored = require("./Ignored")
 local upload = require("./Upload")
 local widget = require("./Widget")
 
-local PROTOCOL: number = 6
+local PROTOCOL: number = 7
 local LAUNCH_KEY_ATTRIBUTE: string = "TetherLaunch"
 local SECONDS_BETWEEN_SWEEPS: number = 3
 local SECONDS_BETWEEN_COUNTS: number = 0.5
@@ -49,6 +49,8 @@ local reconnectTo: string? = nil
 local launchKey: string = ""
 local launchKeyIsSpent: boolean = false
 local join: Join? = nil
+local sessionName: string? = nil
+local hasJoined: boolean = false
 
 local function render(): ()
     if mounted ~= nil then
@@ -113,10 +115,24 @@ local function forget(): ()
     binding.clear()
     walks = {}
     anchors = {}
+    sessionName = nil
+    hasJoined = false
     connection = nil
     view.status = "offline"
     view.mode = nil
     view.bound = 0
+    render()
+end
+
+-- Keeps the bindings and what capture collects, so that reconnecting to the same serve resumes
+-- the session instead of syncing the whole place again.
+local function hold(): ()
+    history.endJoin()
+    join = nil
+    view.joining = nil
+    capture.pause()
+    connection = nil
+    view.status = "offline"
     render()
 end
 
@@ -132,6 +148,23 @@ end
 local handlers: { [string]: (header: any, payload: buffer?) -> () } = {}
 
 function handlers.welcome(header: any): ()
+    if header.resumed ~= nil then
+        joinStep("resuming", "Sending what changed in Studio while Tether was away")
+        view.status = "syncing"
+        render()
+        capture.resume(header.resumed.resend, function(): ()
+            joinStep("catching up", "Applying what changed in the files while Tether was away")
+            send({ type = "ready" })
+        end)
+        return
+    end
+    if hasJoined then
+        capture.stop()
+        binding.clear()
+        anchors = {}
+        hasJoined = false
+    end
+    sessionName = header.session
     refs = header.refs
     ignored.learn(header.ignored)
     view.project = header.project
@@ -178,6 +211,7 @@ end
 -- Capture waits for the join's last patch: a change sent before it would be taken as newer than
 -- the files the patch then writes over it, leaving Studio and the files apart.
 function handlers.joined(): ()
+    hasJoined = true
     history.endJoin()
     if view.mode ~= FILES_ONLY then
         capture.go(anchors)
@@ -221,7 +255,12 @@ function handlers.notice(header: any): ()
 end
 
 local function connect(server: bridge.Server): ()
-    leave()
+    local resuming: boolean = hasJoined and sessionName ~= nil and server.key == reconnectTo
+    if resuming then
+        generation += 1
+    else
+        leave()
+    end
     local mine: number = generation
     local inbox: { string } = {}
     local working: boolean = false
@@ -251,7 +290,15 @@ local function connect(server: bridge.Server): ()
     connection = bridge.connect(server.port, {
         opened = function(): ()
             if mine == generation then
-                send({ type = "hello", protocol = PROTOCOL, launch = launchKey, place = game.Name })
+                send({
+                    type = "hello",
+                    protocol = PROTOCOL,
+                    launch = launchKey,
+                    place = game.Name,
+                    resume = if resuming
+                        then { session = sessionName, revision = revision, awaiting = capture.awaiting() }
+                        else nil,
+                })
             end
         end,
         message = function(message: string): ()
@@ -273,7 +320,11 @@ local function connect(server: bridge.Server): ()
                 return
             end
             generation += 1
-            forget()
+            if hasJoined then
+                hold()
+            else
+                forget()
+            end
             if why ~= nil then
                 note("warn", `Lost the Tether server: {why}`)
             end

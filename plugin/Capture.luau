@@ -34,6 +34,8 @@ local connections: { RBXScriptConnection } = {}
 local setting: Setting? = nil
 local live: boolean = false
 local awaiting: number? = nil
+local inFlight: { header: { [string]: any }, payload: buffer? }? = nil
+local whenAllSettled: (() -> ())? = nil
 local sequence: number = 0
 local nextProvisional: number = -1
 local provisional: { [number]: Instance } = {}
@@ -267,14 +269,16 @@ local function flush(): ()
     if sending ~= generation then
         return
     end
-    current.send({
+    local header: { [string]: any } = {
         type = "change",
         base = current.revision(),
         seq = sequence,
         removed = removed,
         moved = moved,
         copies = listed,
-    }, payload)
+    }
+    inFlight = { header = header, payload = payload }
+    current.send(header, payload)
 end
 
 function capture.arm(given: Setting): ()
@@ -329,6 +333,11 @@ function capture.arm(given: Setting): ()
             if armed == generation then
                 flush()
             end
+            local settledAll: (() -> ())? = whenAllSettled
+            if armed == generation and live and awaiting == nil and settledAll ~= nil then
+                whenAllSettled = nil
+                settledAll()
+            end
         end
     end)
 end
@@ -371,7 +380,30 @@ function capture.settled(message: any): ()
     end
     if awaiting == message.seq then
         awaiting = nil
+        inFlight = nil
     end
+end
+
+-- While the socket is down, changes keep collecting and nothing is sent; a change sent just
+-- before it dropped stays in flight, since tether may or may not have received it.
+function capture.pause(): ()
+    live = false
+end
+
+function capture.awaiting(): number?
+    return awaiting
+end
+
+-- Sends what collected while paused, first sending again the change in flight when tether never
+-- received it, and calls `allSettled` once tether has answered everything.
+function capture.resume(resend: boolean, allSettled: () -> ()): ()
+    local current: Setting? = setting
+    local pending = inFlight
+    if resend and current ~= nil and pending ~= nil then
+        current.send(pending.header, pending.payload)
+    end
+    whenAllSettled = allSettled
+    live = true
 end
 
 function capture.stop(): ()
@@ -394,6 +426,8 @@ function capture.stop(): ()
     setting = nil
     live = false
     awaiting = nil
+    inFlight = nil
+    whenAllSettled = nil
 end
 
 return capture

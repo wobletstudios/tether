@@ -37,6 +37,7 @@ pub struct Setting<'a> {
     pub built: Option<&'a mut Built>,
     pub another_is_live: bool,
     pub unrecorded: &'a dyn Fn(Id) -> bool,
+    pub resumable: &'a mut Resumable,
 }
 
 pub struct Client {
@@ -45,6 +46,7 @@ pub struct Client {
     state: State,
     asked: Vec<Id>,
     built_at: Option<Revision>,
+    answered: Option<Answered>,
 }
 
 enum State {
@@ -52,7 +54,29 @@ enum State {
     Walking,
     Fetching(Box<Fetching>),
     Settling,
+    Resuming { since: Revision },
     Live,
+}
+
+/// The frames that answered a window's latest change, kept to send again when the socket
+/// dropped before they arrived.
+#[derive(Clone)]
+struct Answered {
+    seq: u64,
+    frames: Vec<Vec<u8>>,
+}
+
+/// The windows that dropped while live, which a window reconnecting to this serve can resume
+/// instead of joining again. A session names this serve as well as the window, so a window that
+/// reconnects to a restarted serve joins from the start.
+pub struct Resumable {
+    serving: String,
+    dropped: HashMap<String, Dropped>,
+}
+
+struct Dropped {
+    number: u32,
+    answered: Option<Answered>,
 }
 
 /// What a joining window walked, kept while Studio sends the parts of it that differ.
@@ -132,6 +156,7 @@ impl Client {
             state: State::Greeting,
             asked: Vec::new(),
             built_at: None,
+            answered: None,
         }
     }
 
@@ -141,6 +166,11 @@ impl Client {
 
     pub fn is_live(&self) -> bool {
         matches!(self.state, State::Live)
+    }
+
+    /// Whether the window had joined, so that it may resume if its socket drops.
+    pub fn has_joined(&self) -> bool {
+        matches!(self.state, State::Live | State::Resuming { .. })
     }
 
     pub fn notice(&self, level: &'static str, text: String) {
@@ -173,7 +203,10 @@ impl Client {
         }
         match frame.header {
             FromPlugin::Hello {
-                protocol, launch, ..
+                protocol,
+                launch,
+                resume,
+                ..
             } => {
                 if protocol != wire::PROTOCOL {
                     return Err(format!(
@@ -181,17 +214,14 @@ impl Client {
                         wire::PROTOCOL
                     ));
                 }
-                self.send(
-                    &ToPlugin::Welcome {
-                        protocol: wire::PROTOCOL,
-                        project: setting.project.to_string(),
-                        session: self.number,
-                        mode: setting.mode.name(),
-                        refs: reflection::classes_with_references(),
-                        ignored: reflection::changes_to_ignore(),
-                    },
-                    &[],
-                );
+                if let Some(resume) = resume
+                    && let Some(dropped) = setting.resumable.dropped.remove(&resume.session)
+                    && journal.since(resume.revision).is_some()
+                {
+                    self.resumed(dropped, &resume, &setting);
+                    return Ok(None);
+                }
+                self.welcome(&setting, None);
                 self.built_at = match (launch, setting.built) {
                     (Some(key), Some(built)) if key == built.key && !built.claimed => {
                         built.claimed = true;
@@ -202,6 +232,19 @@ impl Client {
                 self.pull(tree);
                 Ok(None)
             }
+            FromPlugin::Ready => match self.state {
+                State::Resuming { since } => {
+                    let entries = journal.since(since).ok_or(
+                        "the files changed too much while Studio was away; connect again to sync",
+                    )?;
+                    for entry in entries {
+                        self.entry_from_elsewhere(entry, tree);
+                    }
+                    self.joined();
+                    Ok(None)
+                }
+                _ => Err("the plugin said it was ready without resuming".to_string()),
+            },
             FromPlugin::Tree { anchors } if matches!(self.state, State::Walking) => {
                 self.walked(anchors, tree, journal)?;
                 Ok(None)
@@ -225,7 +268,7 @@ impl Client {
                         change.copies.len()
                     )
                 });
-                if !self.is_live() || setting.mode == Mode::Files {
+                if !self.has_joined() || setting.mode == Mode::Files {
                     return Ok(None);
                 }
                 changed(change, &frame.payload, tree).map(Some)
@@ -295,19 +338,26 @@ impl Client {
             }
             Receipt::Live(proposed) => {
                 // The window finds what it added by provisional id only until `settled` arrives.
-                self.patch(&restored, now, tree);
                 let ids = proposed
                     .ids
                     .iter()
                     .map(|&(proposed, node)| (proposed, tree.id_of(node).unwrap_or(0)))
                     .collect();
-                self.send(
+                let mut frames: Vec<Vec<u8>> = outgoing(&restored, now, tree).into_iter().collect();
+                frames.push(wire::encoded(
                     &ToPlugin::Settled {
                         seq: proposed.seq,
                         ids,
                     },
                     &[],
-                );
+                ));
+                for frame in &frames {
+                    let _ = self.outbox.send(frame.clone());
+                }
+                self.answered = Some(Answered {
+                    seq: proposed.seq,
+                    frames,
+                });
             }
         }
         for name in gone {
@@ -319,9 +369,61 @@ impl Client {
     }
 
     pub fn entry(&mut self, entry: &Entry, tree: &Tree) {
-        if self.is_live() && entry.origin != self.origin() {
+        if self.is_live() {
+            self.entry_from_elsewhere(entry, tree);
+        }
+    }
+
+    /// Forwards a journal entry to the window unless the window made it.
+    fn entry_from_elsewhere(&self, entry: &Entry, tree: &Tree) {
+        if entry.origin != self.origin() {
             self.forward(&entry.applied, entry.revision, tree);
         }
+    }
+
+    /// Greets the window: names its session, and says whether it resumed one.
+    fn welcome(&self, setting: &Setting, resumed: Option<wire::Resumed>) {
+        self.send(
+            &ToPlugin::Welcome {
+                protocol: wire::PROTOCOL,
+                project: setting.project.to_string(),
+                session: setting.resumable.session(self.number),
+                mode: setting.mode.name(),
+                refs: reflection::classes_with_references(),
+                ignored: reflection::changes_to_ignore(),
+                resumed,
+            },
+            &[],
+        );
+    }
+
+    /// Takes over a dropped window's session. The window first sends what changed in Studio
+    /// while it was away and says it is ready; only then is it sent what the tree took since its
+    /// revision, so a conflict between the two is settled by the authority as it is while live.
+    fn resumed(&mut self, dropped: Dropped, resume: &wire::Resume, setting: &Setting) {
+        crate::commands::trace::line(|| {
+            format!(
+                "Studio {} resumes as Studio {}",
+                self.number, dropped.number
+            )
+        });
+        self.number = dropped.number;
+        self.state = State::Resuming {
+            since: resume.revision,
+        };
+        let answered_seq = dropped.answered.as_ref().map(|answered| answered.seq);
+        let resend = resume
+            .awaiting
+            .is_some_and(|awaiting| Some(awaiting) != answered_seq);
+        self.welcome(setting, Some(wire::Resumed { resend }));
+        if let Some(answered) = &dropped.answered
+            && resume.awaiting == Some(answered.seq)
+        {
+            for frame in &answered.frames {
+                let _ = self.outbox.send(frame.clone());
+            }
+        }
+        self.answered = dropped.answered;
     }
 
     /// Sends the window a change the tree took from elsewhere.
@@ -639,6 +741,37 @@ impl Client {
             crate::commands::trace::line(|| format!("told Studio {} to bind", self.number));
         }
         let _ = self.outbox.send(wire::encoded(message, payload));
+    }
+}
+
+impl Resumable {
+    /// Starts a store whose sessions name this serve by its process and the time it started.
+    pub fn new() -> Resumable {
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        Resumable {
+            serving: format!("{:x}-{started:x}", std::process::id()),
+            dropped: HashMap::new(),
+        }
+    }
+
+    /// The session a window's welcome names, by its number.
+    fn session(&self, number: u32) -> String {
+        format!("{}.{number}", self.serving)
+    }
+
+    /// Keeps a window whose socket closed, when it had joined, so that it may resume.
+    pub fn keep(&mut self, client: Client) {
+        if client.has_joined() {
+            self.dropped.insert(
+                self.session(client.number),
+                Dropped {
+                    number: client.number,
+                    answered: client.answered,
+                },
+            );
+        }
     }
 }
 
@@ -1162,6 +1295,7 @@ mod tests {
         built: Option<Built>,
         another_is_live: bool,
         unrecorded: Vec<Id>,
+        resumable: Resumable,
     }
 
     struct Heard {
@@ -1213,6 +1347,7 @@ mod tests {
             built: None,
             another_is_live: false,
             unrecorded: Vec::new(),
+            resumable: Resumable::new(),
         }
     }
 
@@ -1226,6 +1361,7 @@ mod tests {
                 built: self.built.as_mut(),
                 another_is_live: self.another_is_live,
                 unrecorded: &|id| unrecorded.contains(&id),
+                resumable: &mut self.resumable,
             };
             self.client.received(
                 &wire::encoded(&header, payload),
@@ -1302,6 +1438,57 @@ mod tests {
         fn id(&self, path: &str) -> Id {
             named(&self.core.tree, path)
         }
+
+        /// Closes the window's socket and opens a new one, as numbered by the endpoint.
+        fn reconnects(&mut self, number: u32) {
+            let (outbox, sent) = mpsc::channel();
+            let dropped = std::mem::replace(&mut self.client, Client::new(number, outbox));
+            self.resumable.keep(dropped);
+            self.sent = sent;
+        }
+
+        fn resumes(&mut self, session: &Value, revision: Revision, awaiting: Value) -> Vec<Heard> {
+            self.says(
+                json!({
+                    "type": "hello", "protocol": wire::PROTOCOL,
+                    "resume": { "session": session, "revision": revision, "awaiting": awaiting }
+                }),
+                &[],
+            )
+        }
+
+        fn files_set(&mut self, id: Id, property: &str, value: Variant) {
+            let revision = self.core.journal.revision();
+            self.core.accept(
+                Origin::Files,
+                revision,
+                Patch {
+                    updated: vec![Updated {
+                        properties: vec![Set {
+                            property: property.into(),
+                            value: Some(value),
+                        }],
+                        ..Updated::of(id)
+                    }],
+                    ..Patch::default()
+                },
+                &mut Fragment::empty(),
+            );
+        }
+
+        fn studio_sets_brick(&mut self, base: Revision, seq: u64, anchored: bool) -> Vec<Heard> {
+            let brick = self.id(&format!("{SHARED}.Brick"));
+            let copies = WeakDom::new(
+                InstanceBuilder::new("Part")
+                    .with_name("Brick")
+                    .with_property("Anchored", anchored),
+            );
+            let payload = binary::write(&copies, &[copies.root_ref()], Packing::Plain).unwrap();
+            self.says(
+                json!({ "type": "change", "base": base, "seq": seq, "copies": [{ "id": brick, "refs": [] }] }),
+                &payload,
+            )
+        }
     }
 
     fn shape(fragment: &Fragment, root: Ref) -> Vec<usize> {
@@ -1360,6 +1547,7 @@ mod tests {
                     built: None,
                     another_is_live: false,
                     unrecorded: &|_| false,
+                    resumable: &mut Resumable::new(),
                 },
             )
             .err()
@@ -1915,6 +2103,74 @@ mod tests {
             heard[0].header["updated"],
             json!([{ "id": maths, "source": "return 5" }])
         );
+    }
+
+    #[test]
+    fn a_window_that_dropped_while_live_resumes_and_hears_the_files_after_sending_its_own_changes()
+    {
+        let mut window = window(Authority::Studio);
+        let session = window.hello()[0].header["session"].clone();
+        window.uploads(vec![shared()]);
+        let left_at = window.core.journal.revision();
+        window.reconnects(8);
+        let maths = window.id(&format!("{SHARED}.Maths"));
+        window.files_set(maths, "Source", Variant::String("return 5".to_string()));
+
+        let welcomed = window.resumes(&session, left_at, Value::Null);
+        assert_eq!(kinds(&welcomed), ["welcome"]);
+        assert_eq!(welcomed[0].header["resumed"], json!({ "resend": false }));
+        assert_eq!(welcomed[0].header["session"], session);
+        assert_eq!(window.client.origin(), Origin::Client(7));
+
+        let answered = window.studio_sets_brick(left_at, 3, false);
+        assert_eq!(kinds(&answered), ["settled"]);
+        let caught_up = window.says(json!({ "type": "ready" }), &[]);
+
+        assert_eq!(kinds(&caught_up), ["patch", "joined"]);
+        assert_eq!(
+            caught_up[0].header["updated"],
+            json!([{ "id": maths, "source": "return 5" }])
+        );
+        assert!(window.client.is_live());
+        let brick = window.id(&format!("{SHARED}.Brick"));
+        assert_eq!(
+            window.core.tree.instance(brick).unwrap().properties[&Ustr::from("Anchored")],
+            Variant::Bool(false)
+        );
+    }
+
+    #[test]
+    fn a_window_reconnecting_with_a_session_this_serve_did_not_start_joins_from_the_start() {
+        let mut window = window(Authority::Studio);
+        window.hello();
+        window.uploads(vec![shared()]);
+        window.reconnects(8);
+
+        let heard = window.resumes(&json!("elsewhere.7"), 0, Value::Null);
+
+        assert_eq!(kinds(&heard), ["welcome", "pull"]);
+        assert_eq!(heard[0].header.get("resumed"), None);
+    }
+
+    #[test]
+    fn a_change_whose_answer_was_lost_is_answered_again_and_one_never_received_is_asked_for_again()
+    {
+        let mut window = window(Authority::Studio);
+        let session = window.hello()[0].header["session"].clone();
+        window.uploads(vec![shared()]);
+        let base = window.core.journal.revision();
+        window.studio_sets_brick(base, 3, false);
+        window.reconnects(8);
+
+        let heard = window.resumes(&session, base, json!(3));
+        assert_eq!(kinds(&heard), ["welcome", "settled"]);
+        assert_eq!(heard[0].header["resumed"], json!({ "resend": false }));
+        assert_eq!(heard[1].header["seq"], 3);
+
+        window.reconnects(9);
+        let heard = window.resumes(&session, base, json!(4));
+        assert_eq!(kinds(&heard), ["welcome"]);
+        assert_eq!(heard[0].header["resumed"], json!({ "resend": true }));
     }
 
     #[test]

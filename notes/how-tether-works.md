@@ -2385,7 +2385,8 @@ heard(number, bytes):
 | `hello` | any | `Client::received` | [First sync](#tether-serve-the-first-sync) |
 | `tree` | `Walking`; any other state is the error `the plugin sent a tree nobody asked for` | `Client::walked` | [First sync](#tether-serve-the-first-sync) |
 | `fetched` | `Fetching`; any other state is the error `the plugin sent instances nobody asked for` | `Client::fetched` | [First sync](#tether-serve-the-first-sync) |
-| `change` | `Live`, and the mode is not `files`; otherwise dropped without a reply | `server::client::changed` | [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files) |
+| `change` | `Live` or `Resuming`, and the mode is not `files`; otherwise dropped without a reply | `server::client::changed` | [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files) |
+| `ready` | `Resuming`; any other state is the error `the plugin said it was ready without resuming` | `Client::received` | [A window resuming](#a-window-resuming) |
 | `applied` | any | ignored | [Files to Studio](#tether-serve-a-saved-file-reaches-studio) |
 
 A header that does not decode, or names no known type, is an error and drops the window. The [receipt](#receipt) decides what `Client::settled` replies: `Receipt::First` is the first sync ([First sync](#which-side-wins)), `Receipt::Live` a live change ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)). `files.fitted` and `files.reflect` are owned by those two files as well. Every change put back is said to the window that sent the proposal and printed in the terminal as `warn: <note>`: the notes `fitted` returns, then one per step `Core::accept` rejected (`unkept`; a step on an instance that is gone says nothing).
@@ -2469,9 +2470,46 @@ Any number of Studio windows can connect; each socket is one `Client`, keyed by 
 studio(Event::Closed { client }):
     removed = clients.remove(client)
     if removed was live: print "Studio disconnected."
+    resumable.keep(removed)          # only when it had joined: state Live or Resuming
 ```
 
-Nothing else is undone: the tree keeps what the window's changes made, queued writes stay queued, a claimed launch key stays claimed, and nothing is sent to other windows. A window that closes during its first sync prints nothing. A window the CLI dropped itself (an error, or a declined first sync) has already been removed, so its later `Closed` event finds nothing. On the plugin's side, the socket closing clears the [binding](#binding) and stops [capture](#capture) (`Session.forget`), and the plugin reconnects by itself the next time it finds a server with the same project key, unless the window was told of an error or the user pressed Disconnect ([First sync](#first-sync-walkthrough), step 2).
+Nothing else is undone: the tree keeps what the window's changes made, queued writes stay queued, a claimed launch key stays claimed, and nothing is sent to other windows. A window that closes during its first sync prints nothing and is not kept. A window the CLI dropped itself (an error, or a declined first sync) has already been removed, so its later `Closed` event finds nothing.
+
+`Resumable` (server/client.rs) keeps, for each window that had joined, its number and the frames that answered its latest change (`Answered`), keyed by its session: `<serving>.<number>`, where `serving` names this `serve` by process id and start time. Nothing is dropped from it but what a window resumes.
+
+On the plugin's side, a socket that closes after the window joined is held (`Session.hold`): capture is paused (`Capture.pause`: changes keep collecting, nothing is sent, and a change sent without an answer stays in flight), and the [binding](#binding), anchors, `refs`, the session and the [revision](#revision) are kept. A socket that closes during a join, an error, Disconnect and an undone join clear everything (`Session.forget`). Either way the plugin reconnects by itself the next time it finds a server with the same project key, unless the window was told of an error or the user pressed Disconnect ([First sync](#first-sync-walkthrough), step 2).
+
+#### A window resuming
+
+A held window that reconnects to a server with the same key sends its session in `hello`, and when this `serve` kept that session and the [journal](#journal) still reaches back to the window's revision, nothing is walked or uploaded:
+
+```text
+plugin hello { ..., resume: { session, revision, awaiting } }  # awaiting: the seq of the change in flight
+
+Client::received(hello with resume):
+    dropped = resumable.dropped.remove(session), else a first sync
+    journal.since(revision) must be some, else a first sync
+    number = dropped.number                     # the window keeps its origin
+    state  = Resuming { since: revision }
+    send welcome { ..., resumed: { resend: awaiting is some and is not dropped.answered.seq } }
+    if awaiting == dropped.answered.seq: send dropped.answered.frames again   # the answer the socket lost
+
+plugin handlers.welcome(resumed):
+    Capture.resume(resend, allSettled):
+        if resend: send the change in flight again          # tether never received it
+        live = true                                         # the flush loop sends what collected
+        allSettled, once a flush finds nothing to send and nothing is awaited: send ready
+
+Client::received(ready) in Resuming { since }:
+    for entry in journal.since(since) not made by this window: forward it as a patch
+    joined()                                    # state Live; send joined
+```
+
+Studio's changes go first so that a conflict with the files is settled by the [authority](#authority), with the window's old revision as the [base](#base), exactly as for a live change; forwarding the files' entries first would overwrite in Studio what the window changed before capture sent it. A forwarded entry carries the tree's current values, so an entry Studio's change overrode sends what Studio set.
+
+Measured on AnimeExpeditions, a held window resumed in 0.1 to 0.5 s where a first sync takes about 9.5 s; a Folder added and a script edited in Studio while it was away reached the files, and a file edited meanwhile reached Studio.
+
+A restarted `serve` has a new `serving`, so its windows find no session and join from the start. A window whose new socket says `hello` before the CLI has handled its old socket's `Closed` finds no session either and joins from the start.
 
 #### How the command ends
 
@@ -2498,8 +2536,8 @@ The first sync takes one Studio [window](#window) from finding a `tether serve` 
 | --- | --- | --- | --- |
 | 1 | plugin → CLI | `GET /hello` (HTTP, all 16 ports) | nothing; the answer carries `tether`, `protocol`, `project`, `key`, `launch` |
 | 2 | plugin → CLI | `GET /socket` upgrade | `Sec-WebSocket-Key` |
-| 3 | plugin → CLI | [`hello`](#hello) | `protocol`, `launch`, `place` |
-| 4 | CLI → plugin | [`welcome`](#welcome) | `protocol`, `project`, `session`, `mode`, `refs`, `ignored` |
+| 3 | plugin → CLI | [`hello`](#hello) | `protocol`, `launch`, `place`, and `resume` from a held window |
+| 4 | CLI → plugin | [`welcome`](#welcome) | `protocol`, `project`, `session`, `mode`, `refs`, `ignored`, and `resumed` when the window resumes ([A window resuming](#a-window-resuming)) |
 | 5 | CLI → plugin | [`pull`](#pull) | `anchors` |
 | 6 | plugin → CLI | `tree` | `anchors` (id, found, roots with name, class, [shape](#shape)) |
 | 7 | CLI → plugin | [`fetch`](#fetch) (only when the walk does not bind whole) | `wanted`: [spans](#span) of the plugin's walks |
@@ -2559,10 +2597,12 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
    ```text
    on hello { protocol, launch }:
-       if protocol != wire::PROTOCOL (6):
-           fail "the plugin speaks protocol {protocol} and this tether speaks 4; run `tether plugin install`, then restart Studio"
-       send welcome { protocol: 4, project: setting.project, session: self.number,
-                      mode: setting.mode.name(), refs: reflection::classes_with_references() }
+       if protocol != wire::PROTOCOL (7):
+           fail "the plugin speaks protocol {protocol} and this tether speaks 7; run `tether plugin install`, then restart Studio"
+       if resume names a session resumable kept: resume it ([A window resuming](#a-window-resuming)); return
+       send welcome { protocol: 7, project: setting.project, session: resumable.session(self.number),
+                      mode: setting.mode.name(), refs: reflection::classes_with_references(),
+                      ignored: reflection::changes_to_ignore() }
        built_at = if launch == setting.built.key and not setting.built.claimed:
                       setting.built.claimed = true
                       setting.built.revision
@@ -2570,7 +2610,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
        pull(tree)
    ```
 
-   - `welcome` carries the project name for the window's header, the client's connection number as `session`, the mode's name, and `refs`: every class in the reflection database that has a reference property scripts can read, mapped to those property names (`Parent` excluded); and `ignored` (`reflection::changes_to_ignore`): each class mapped to the properties it declares whose changes capture skips, those Studio never saves (`DoesNotSerialize`) and only the engine can set ([quirk](quirks.md#studio-changes-some-properties-on-its-own-after-a-load)). The plugin does not check `welcome.protocol`; the check is the CLI's alone.
+   - `welcome` carries the project name for the window's header, the session, which names this `serve` and the client's connection number, the mode's name, and `refs`: every class in the reflection database that has a reference property scripts can read, mapped to those property names (`Parent` excluded); and `ignored` (`reflection::changes_to_ignore`): each class mapped to the properties it declares whose changes capture skips, those Studio never saves (`DoesNotSerialize`) and only the engine can set ([quirk](quirks.md#studio-changes-some-properties-on-its-own-after-a-load)). The plugin does not check `welcome.protocol`; the check is the CLI's alone.
    - The launch key is claimed at most once per `serve`, by the first window whose `hello` carries it. That window is the place `--open` just built from the tree, so what matches the tree's [shape](#shape) is bound without being read ([Binding by shape](#binding-by-shape)).
    - `hello` is not tied to a state: a second `hello` on the same socket starts the first sync again.
 
@@ -3003,7 +3043,7 @@ align(t, s):                                              # tree place t, Studio
 | --- | --- |
 | `number` | The connection number; the window's origin is `Origin::Client(number)`. |
 | `outbox` | The sender to this socket's writer thread. |
-| `state` | `Live`. The states run `Greeting` → `Walking` → `Live` when the walk binds whole, or `Walking` → `Fetching` → `Live` (files win) or `Settling` → `Live` (Studio wins, until `Client::settled`). |
+| `state` | `Live`. The states run `Greeting` → `Walking` → `Live` when the walk binds whole, or `Walking` → `Fetching` → `Live` (files win) or `Settling` → `Live` (Studio wins, until `Client::settled`); a window that resumes runs `Greeting` → `Resuming` → `Live`. |
 | `asked` | The anchor ids of the last `pull`. |
 | `built_at` | The built revision when this window claimed the launch key, else `None`. |
 
@@ -4252,7 +4292,7 @@ The HTTP server on `127.0.0.1` (`server/endpoint.rs`). Its port is the first fre
 
 #### hello
 
-Two things. The `/hello` answer is the JSON the [endpoint](#endpoint) gives a [sweep](#sweep): `{ tether, protocol, project, key, launch }`. The `hello` message is the first [frame](#frame) a plugin sends on its [socket](#socket): `{ protocol, launch, place }`.
+Two things. The `/hello` answer is the JSON the [endpoint](#endpoint) gives a [sweep](#sweep): `{ tether, protocol, project, key, launch }`. The `hello` message is the first [frame](#frame) a plugin sends on its [socket](#socket): `{ protocol, launch, place, resume }`, where a held window's `resume` is `{ session, revision, awaiting }` ([A window resuming](#a-window-resuming)).
 
 #### sweep
 
@@ -4296,7 +4336,7 @@ In the CLI, `commands::serve::Session`: everything the serve loop owns, which is
 
 #### state
 
-`Client.state`: `Greeting` (nothing heard yet), `Walking` (asked for [shapes](#shape)), `Fetching` (asked for [spans](#span), holding the matching), `Settling` (Studio's place proposed to the core) or `Live`.
+`Client.state`: `Greeting` (nothing heard yet), `Walking` (asked for [shapes](#shape)), `Fetching` (asked for [spans](#span), holding the matching), `Settling` (Studio's place proposed to the core), `Resuming` (a dropped window's session taken over, waiting for `ready`) or `Live`.
 
 #### setting
 
@@ -4314,7 +4354,7 @@ In the CLI, `commands::serve::Session`: everything the serve loop owns, which is
 
 #### welcome
 
-The CLI's answer to the `hello` message: `{ protocol, project, session, mode, refs, ignored }`, where `refs` maps each class to its reference properties, so the plugin knows which properties to send as ids, and `ignored` maps each class to the properties whose changes capture skips. A class's lists hold what it declares; `Ignored.change` adds what a class inherits by asking `IsA` of each listed class, once per class name.
+The CLI's answer to the `hello` message: `{ protocol, project, session, mode, refs, ignored, resumed }`, where `session` names this `serve` and the window, `resumed` (`{ resend }`) is present only when the window resumed a session, `refs` maps each class to its reference properties, so the plugin knows which properties to send as ids, and `ignored` maps each class to the properties whose changes capture skips. A class's lists hold what it declares; `Ignored.change` adds what a class inherits by asking `IsA` of each listed class, once per class name.
 
 #### pull
 
