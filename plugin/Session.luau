@@ -9,6 +9,7 @@ local capture = require("./Capture")
 local frame = require("./Frame")
 local history = require("./History")
 local ignored = require("./Ignored")
+local joinTimer = require("./JoinTimer")
 local upload = require("./Upload")
 local widget = require("./Widget")
 
@@ -21,13 +22,6 @@ local FILES_ONLY: string = "files"
 local SECONDS_SHOWING_JOINED: number = 5
 
 local session = {}
-
-type Join = {
-    started: number,
-    stepStarted: number,
-    step: string,
-    took: { string },
-}
 
 local view: widget.View = {
     status = "searching",
@@ -48,7 +42,6 @@ local anchors: { Instance } = {}
 local reconnectTo: string? = nil
 local launchKey: string = ""
 local launchKeyIsSpent: boolean = false
-local join: Join? = nil
 local sessionName: string? = nil
 local hasJoined: boolean = false
 
@@ -74,29 +67,18 @@ local function send(header: { [string]: any }, payload: buffer?): ()
 end
 
 local function joinStep(step: string, text: string): ()
-    local now: number = os.clock()
-    local current: Join? = join
-    if current == nil then
-        join = { started = now, stepStarted = now, step = step, took = {} }
-    else
-        table.insert(current.took, string.format("%s %.1f s", current.step, now - current.stepStarted))
-        current.stepStarted = now
-        current.step = step
-    end
+    joinTimer.step(step)
     view.joining = text
     render()
 end
 
 local function joined(): ()
-    local current: Join? = join
-    if current == nil then
+    local finished: joinTimer.Finished? = joinTimer.finish()
+    if finished == nil then
         return
     end
-    join = nil
-    local now: number = os.clock()
-    table.insert(current.took, string.format("%s %.1f s", current.step, now - current.stepStarted))
-    local summary: string = string.format("Synced %d instances in %.1f s", view.bound, now - current.started)
-    print(`[Tether] {summary}: {table.concat(current.took, ", ")}`)
+    local summary: string = string.format("Synced %d instances in %.1f s", view.bound, finished.seconds)
+    print(`[Tether] {summary}: {finished.steps}`)
     view.joining = summary
     render()
     task.delay(SECONDS_SHOWING_JOINED, function(): ()
@@ -109,7 +91,7 @@ end
 
 local function forget(): ()
     history.endJoin()
-    join = nil
+    joinTimer.cancel()
     view.joining = nil
     capture.stop()
     binding.clear()
@@ -128,7 +110,7 @@ end
 -- the session instead of syncing the whole place again.
 local function hold(): ()
     history.endJoin()
-    join = nil
+    joinTimer.cancel()
     view.joining = nil
     capture.pause()
     connection = nil
@@ -221,7 +203,7 @@ function handlers.joined(): ()
 end
 
 function handlers.patch(header: any, payload: buffer?): ()
-    if join ~= nil then
+    if joinTimer.isRunning() then
         joinStep("applying", "Applying the files' changes")
     elseif view.status == "live" then
         view.status = "syncing"
@@ -237,7 +219,7 @@ function handlers.patch(header: any, payload: buffer?): ()
         note("warn", `Studio would not take {failed}`)
     end
     view.bound = binding.count()
-    if join == nil and view.status == "syncing" then
+    if not joinTimer.isRunning() and view.status == "syncing" then
         view.status = "live"
     end
     render()
