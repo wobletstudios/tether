@@ -14,6 +14,7 @@ local walk = require("./Walk")
 
 local SECONDS_BETWEEN_FLUSHES: number = 0.2
 local SECONDS_OF_WORK_A_FRAME: number = 0.008
+local SECONDS_OF_SWEEPING_A_STEP: number = 0.004
 local PARENT: string = "Parent"
 local TAG_SEPARATOR: string = "\0"
 
@@ -68,6 +69,7 @@ local generation: number = 0
 local gathering: boolean = false
 local disturbed: boolean = false
 local drain: Drain? = nil
+local joined: boolean = false
 
 local function read(instance: Instance, property: string): any
     local found: boolean, value: any = pcall(function(): any
@@ -104,6 +106,17 @@ end
 local function isSynced(instance: Instance): boolean
     local parent: Instance? = instance.Parent
     return parent ~= nil and binding.id(parent) ~= nil and instance:IsDescendantOf(game)
+end
+
+-- A new instance whose parent has no id is reached by the walk of whatever is above it, so only
+-- the top of what was added is kept. Until the first sync has bound the place, a parent may get
+-- its id after its child was added, so every new instance is kept.
+local function mayStartAWalk(instance: Instance): boolean
+    if not joined then
+        return true
+    end
+    local parent: Instance? = instance.Parent
+    return parent ~= nil and binding.id(parent) ~= nil
 end
 
 local function takesRoot(instance: Instance): boolean
@@ -208,13 +221,14 @@ local function takeAdditions(refs: { [string]: { string } }, walkedPastASegment:
     fresh = {}
     local isNeverSynced: (instance: Instance, class: string) -> boolean = neverSynced.rule()
     local sent: walk.Sent = walk.nothing()
+    binding.abandon()
     local taking: walk.Taking = {
         refs = refs,
         isLeftOut = function(child: Instance, class: string): boolean
             return binding.id(child) ~= nil or isNeverSynced(child, class) or binding.isLeftAlone(child)
         end,
         took = function(instance: Instance, at: number): ()
-            binding.bindNew(-at, instance)
+            binding.bindNext(instance)
             if at > segments.MOST_INSTANCES then
                 walkedPastASegment(at)
             end
@@ -277,17 +291,9 @@ local function takeCarriers(): { segments.Carrier }
 end
 
 local function putBack(additions: walk.Sent, carriers: { segments.Carrier }): ()
-    for _, instance in additions.instances do
-        local id: number? = binding.id(instance)
-        if id ~= nil and id < 0 then
-            binding.unbind(instance)
-        end
-    end
-    for _, instance in additions.instances do
-        local parent: Instance? = instance.Parent
-        if parent ~= nil and binding.id(parent) ~= nil then
-            fresh[instance] = true
-        end
+    binding.abandon()
+    for _, top in additions.tops do
+        fresh[additions.instances[top]] = true
     end
     for _, carrier in carriers do
         dirty[carrier.instance] = true
@@ -444,7 +450,9 @@ function capture.arm(given: Setting): ()
         game.DescendantAdded:Connect(function(instance: Instance): ()
             noteWhatDisturbs(instance)
             if binding.id(instance) == nil then
-                fresh[instance] = true
+                if mayStartAWalk(instance) then
+                    fresh[instance] = true
+                end
             elseif not expect.explains(instance, PARENT, instance.Parent) then
                 arriving[instance] = true
             end
@@ -465,6 +473,13 @@ function capture.arm(given: Setting): ()
     local function step(): ()
         if armed == generation then
             flush()
+        end
+        local nothingWaits: boolean = next(dirty) == nil
+            and next(fresh) == nil
+            and next(leaving) == nil
+            and next(arriving) == nil
+        if armed == generation and awaiting == nil and nothingWaits then
+            binding.sweep(SECONDS_OF_SWEEPING_A_STEP)
         end
         local settledAll: (() -> ())? = whenAllSettled
         if armed == generation and live and awaiting == nil and settledAll ~= nil then
@@ -500,6 +515,7 @@ function capture.go(fixed: { Instance }): ()
         terrain.remember(liveTerrain)
     end
     live = true
+    joined = true
     watchSelection()
 end
 
@@ -604,6 +620,7 @@ function capture.stop(): ()
     terrain.forget()
     setting = nil
     live = false
+    joined = false
     awaiting = nil
     inFlight = nil
     whenAllSettled = nil

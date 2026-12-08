@@ -19,6 +19,8 @@ export type Sent = {
     apart: { [number]: boolean },
     -- Places of the instances whose class has reference properties.
     pointing: { number },
+    -- Places of the instances the walks began at.
+    tops: { number },
 }
 
 export type Taking = {
@@ -30,7 +32,7 @@ export type Taking = {
 local walk = {}
 
 function walk.nothing(): Sent
-    return { instances = {}, parent = {}, size = {}, apart = {}, pointing = {} }
+    return { instances = {}, parent = {}, size = {}, apart = {}, pointing = {}, tops = {} }
 end
 
 -- Adds `root` and everything below it that is not left out to `sent`, telling `took` of each
@@ -71,6 +73,7 @@ function walk.into(sent: Sent, root: Instance, taking: Taking): ()
         end
         size[at] = held
     end
+    table.insert(sent.tops, #instances + 1)
     visit(root, root.ClassName, nil)
 end
 
@@ -88,11 +91,14 @@ function walk.listed(instances: { Instance }, refs: { [string]: { string } }): L
     end
     local parent: { [number]: number } = {}
     local pointing: { number } = {}
+    local tops: { number } = {}
     for place, instance in instances do
         local above: Instance? = instance.Parent
         local aboveAt: number? = if above ~= nil then at[above] else nil
         if aboveAt ~= nil then
             parent[place] = aboveAt
+        else
+            table.insert(tops, place)
         end
         if refs[instance.ClassName] ~= nil then
             table.insert(pointing, place)
@@ -109,7 +115,7 @@ function walk.listed(instances: { Instance }, refs: { [string]: { string } }): L
     end
 
     return {
-        sent = { instances = instances, parent = parent, size = size, apart = {}, pointing = pointing },
+        sent = { instances = instances, parent = parent, size = size, apart = {}, pointing = pointing, tops = tops },
         at = at,
     }
 end
