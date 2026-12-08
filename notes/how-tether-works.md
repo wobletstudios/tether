@@ -801,7 +801,7 @@ An open node is an instance whose unknown children are left alone (from `ignoreU
 | `Rename { id }` | `unmet`, when the name is not the requested one (a lost `renamed_since`); `Files::fitted`, for a [pinned](#pinned) instance or one read from a JSON file | The instance keeps the tree's name. | Rewrites the files that carry the name. | Sends the current name back. |
 | `Removal { id }` | `unmet`, when the tree still holds it (a lost `touched_since`); `Files::fitted`, for a pinned instance | The instance stays, with whatever another origin did inside it. | Lays the subtree out again as if it had just arrived. | Sends the subtree back as an addition with its existing ids. |
 | `Move { id }` | `unmet`, when the instance is not under the requested parent (the parent is gone, or the move would close a loop); `Files::fitted` | The instance stays where it is. | Nothing; the files view never proposes a move, since a move on disk is read as a removal and an addition. | Sends a move back to its current parent. |
-| `Addition { root, name }` | `unmet`, when the added subtree is not in the tree (its parent is gone) | Nothing was added. | Nothing; a new file under a parent that is gone stays on disk unread, and tether never deletes a file it has not [seen](#seen). | Destroys the instance by its provisional id, and says so in a notice. |
+| `Addition { root, name }` | `unmet`, when the added subtree is not in the tree (its parent is gone) | Nothing was added. | Nothing; a new file under a parent that is gone stays on disk unread, and tether never deletes a file it has not [seen](#seen). | Destroys the instance by the address of its position in the change, and says so in a notice. |
 | `Missing { id }` | `unmet`: an update or a move naming an id that is gone, unless the same patch removed it | The target no longer exists, so there is nothing to put back. | Nothing. | Nothing. |
 
 The files column is detailed in [Putting a rejected file change back](#putting-a-rejected-file-change-back); the window column in [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files), step 11.
@@ -1772,7 +1772,7 @@ Puts the Studio plugin where Studio loads plugins from, or takes it away. The pl
 | `<Folder>/` with `init.server.luau` | `Script <Folder>`, the folder's entries as its children |
 | `<Folder>/` with `init.luau` (and no `init.server.luau`) | `ModuleScript <Folder>`, the folder's entries as its children (`Widget/`, `Packages/Flux/`) |
 | `<Folder>/` with neither | `Folder <Folder>` (`Packages/`) |
-| `plugin/tests/` | left out (only at the top: a `tests` folder deeper down is kept) |
+| `plugin/Tests/` | left out (only at the top: a `Tests` folder deeper down is kept) |
 | names starting with `.` | left out, files and folders |
 | any other file (`.md`, `.lua`, `.json`, …) | left out |
 | `init.luau` beside `init.server.luau` | `ModuleScript` named `init`, a child, since only the server script became the folder's instance |
@@ -2240,9 +2240,9 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
 #### First sync: walkthrough
 
-1. **`init.server.luau`, `Session.start`** (`plugin/Session.luau`). The plugin runs only when `RunService:IsEdit()` is true, so a play test does not connect. `Session.start` reads the attribute `TetherLaunch` on `ServerStorage` into `launchKey` (empty when absent or not a string), then removes the attribute, so that no join sees it as an attribute of the place that differs from the files. It mounts the widget, which is shown a `View` (`status`, `project`, `mode`, `bound`, `joining`, `servers`, `notices`) and may call two `Actions`: `connect(port)` and `disconnect()`. Then it starts two loops: every 3 s (`SECONDS_BETWEEN_SWEEPS`), `look()` when there is no connection; every 0.5 s, the bound count is refreshed in the view while live.
+1. **`init.server.luau`, `Session.start`** (`plugin/Session.luau`). The plugin runs only when `RunService:IsEdit()` is true, so a play test does not connect. `Session.start` reads the attribute `TetherLaunch` on `ServerStorage` into `launchKey` (empty when absent or not a string), then removes the attribute, so that no join sees it as an attribute of the place that differs from the files. It mounts the widget, which is shown a `View` (`status`, `project`, `mode`, `bound`, `joining`, `servers`, `notices`) and may call two `Actions`: `connect(port)` and `disconnect()`. Then it starts two loops: every 3 s (`SECONDS_BETWEEN_SWEEPS`), `look()` when there is no connection; every 0.5 s (`SECONDS_BETWEEN_COUNTS`), the bound count is refreshed while live, and a [drain](#tether-serve-an-edit-in-studio-reaches-the-files) shows as Syncing with its step.
 
-2. **`Session.look`, `Bridge.sweep`** (`plugin/Bridge.luau`). The sweep asks every port at once for the `/hello` answer, so the plugin needs no setting for which port a project uses.
+2. **`Session.look`, `Bridge.sweep`** (`plugin/Wire/Bridge.luau`). The sweep asks every port at once for the `/hello` answer, so the plugin needs no setting for which port a project uses.
 
    `sweep` asks every port from 34900 to 34915 at once, keeps the answers with status 200 whose body decodes to a table with a `tether` field, and sorts them by port. `look` lists them in the view (status `searching` when none, else `offline`), unless a connection was made meanwhile.
 
@@ -2254,7 +2254,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
 3. **`Session.connect`, `Bridge.connect`.** Unless it is resuming ([A window resuming](#a-window-resuming)), `connect` first calls `leave()`, which closes any current connection and clears the binding; either way it bumps `generation`, and every callback of the new connection checks it still has the current [generation](#generation), so a late message from an old [socket](#socket) is ignored. It sets `reconnectTo = server.key`, status `connecting`, starts the join timer, and opens a WebSocket to `ws://127.0.0.1:{port}/socket` with `HttpService:CreateWebStreamClient`. On the CLI, the upgrade posts `Event::Opened`, and `Session::studio` adds a `Client` in state `Greeting`.
 
-4. **`hello`.** When the socket opens, the plugin sends `{ type: "hello", protocol: 7, launch: launchKey, place: game.Name, resume }`. `launch` is sent even when empty or spent. The CLI reads `place` but does nothing with it. Incoming messages are handled one at a time, in order ([Files to Studio](#files-to-studio-walkthrough), step 12).
+4. **`hello`.** When the socket opens, the plugin sends `{ type: "hello", protocol: 8, launch: launchKey, place: game.Name, resume }`. `launch` is sent even when empty or spent. The CLI reads `place` but does nothing with it. Incoming messages are handled one at a time, in order ([Files to Studio](#files-to-studio-walkthrough), step 12).
 
 5. **`Client::received`, `hello`** (`cli/src/server/client.rs`).
 
@@ -2263,7 +2263,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
        if protocol != wire::PROTOCOL (8):
            fail "the plugin speaks protocol {protocol} and this tether speaks 8; run `tether plugin install`, then restart Studio"
        if resume names a session resumable kept and the journal reaches it: resume it; return
-       send welcome { protocol: 7, project: setting.project, session: resumable.session(self.number),
+       send welcome { protocol: 8, project: setting.project, session: resumable.session(self.number),
                       mode: setting.mode.name(), refs: reflection::classes_with_references(),
                       ignored: reflection::changes_to_ignore() }
        built_at = if launch == setting.built.key and not setting.built.claimed:
@@ -2304,7 +2304,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
    The root `DataModel` is the anchor with the empty path; each service in the tree is an anchor whose path is one step. `names` lists the anchor's [loose children](#loose-child). `open` is whether the anchor is an [open node](#open-node). `terrain` is whether one of them is a `Terrain`, the only way a terrain is walked ([Syncing the terrain](#syncing-the-terrain)).
 
-8. **Plugin, `handlers.pull`, `Upload.pull`** (`plugin/Upload.luau`, `Walk.luau`, `NeverSynced.luau`).
+8. **Plugin, `handlers.pull`, `Upload.pull`** (`plugin/Upload.luau`, `Packet/Walk.luau`, `NeverSynced.luau`).
 
    <details>
    <summary><code>pull(asked):</code></summary>
@@ -2355,7 +2355,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
    A place tether did not build, or one whose build is older than the journal holds, is left [unmatched](#binding-by-shape): every root of every found anchor is wanted, which is the whole place. So is a built place the files changed since, when its shape differs anywhere: the entries since the build would then also touch what Studio sends.
 
-10. **Plugin, `handlers.fetch`, `Upload.fetch`.** Serializes the instances at the wanted places of its walks. `wantedOf` gathers them; `Segments.pack` (`plugin/Segments.luau`) cuts and groups them into segments and lists the references the segments do not hold; `Segments.serialize` makes one call per segment and hands each segment's bytes to `handlers.fetch`, which sends them as a [`part`](#part) frame.
+10. **Plugin, `handlers.fetch`, `Upload.fetch`.** Serializes the instances at the wanted places of its walks. `wantedOf` gathers them; `Segments.pack` (`plugin/Packet/Segments.luau`) cuts and groups them into segments and lists the references the segments do not hold; `Segments.serialize` makes one call per segment and hands each segment's bytes to `handlers.fetch`, which sends them as a [`part`](#part) frame.
 
     ```text
     fetch(asked, walks, refs, part):
@@ -2480,7 +2480,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
     </details>
 
-    `binding.bind` keeps one instance per id and one id per instance, unbinding whichever was bound before. `binding.settle` records the id of the instance's current parent, which capture later compares against to detect moves.
+    `binding.bind` keeps one instance per id and one id per instance, unbinding whichever was bound before. `binding.settle` records the id of the instance's current parent, which capture later compares against to detect moves. The ids tether gives are positive and kept in `settled`. Negative ids are given in order from -1 by `binding.bindNext` and kept apart in the list `provisional`, where place n holds the instance with id -n, so the sign of an id says which of the two it is; only -1 to -`given` are alive: `binding.abandon()` sets `given` to zero, so every instance bound to a negative id reads as unbound at once, without a visit. Giving an id again takes it from whichever instance held it, so no instance holds a dead id that is alive for another. The dead ids not given again lie between -`given` and -`deadThrough`, and `binding.sweep(seconds)` takes them out of the tables from the far end; capture calls it for 4 ms a step when nothing waits to be sent and no change is in flight.
 
 15. **The patches after `bind`, then `joined`.** The plugin applies each patch ([Files to Studio](#tether-serve-a-saved-file-reaches-studio)), sets its revision to the patch's, and answers `applied`. `joined` ends the join: `History.endJoin` commits one recording named `tether join {n}`, shown as "Sync with Tether", holding everything `bind` and the patches changed; unless the mode is `"files"`, `Capture.go` starts capture; the status turns `live`; and `JoinTimer.finish` gives the timing summary the plugin prints (`[Tether] Synced {n} instances in {s} s: {step} {s} s, …`) and shows for 5 s. The status stays `syncing` until then, since the patches after `bind` can take seconds to apply across frames. Capture waits for `joined` because the join's patches carry the revision `bind` gave: a change flushed before they land would be accepted as newer than them, and the patch would then write the files' value over it in Studio alone.
 
@@ -2630,6 +2630,7 @@ align(t, s):                                              # tree place t, Studio
 | `state` | `Live`. The states run `Greeting` → `Walking` → `Live` when the walk binds whole, or `Walking` → `Fetching` → `Live` (files win) or `Settling` → `Live` (Studio wins, until `Client::settled`); a window that resumes runs `Greeting` → `Resuming` → `Live`. |
 | `asked` | The anchor ids of the last `pull`. |
 | `built_at` | The built revision when this window claimed the launch key, else `None`. |
+| `parts` | The payload of the `part` frames received for the latest `seq`, taken by the next `fetched` or `change`. |
 | `answered` | The frames that answered its latest change, kept in case the socket drops before they arrive ([A window resuming](#a-window-resuming)). |
 
 From now on `Client::entry` forwards every journal entry from another origin, and `change` messages are accepted unless the mode is `files`.
@@ -2659,7 +2660,7 @@ Every failure below drops the window: the CLI prints `error: Studio: {problem}` 
 | `the plugin listed different pieces than it sent` | `segments::stitched`: the segments hold another number of top-level instances than the delivery has pieces |
 | `Studio serialized fewer instances than the plugin walked`, `Studio serialized more instances than the plugin walked` | `segments::stitched`: the pieces leave a position unfilled or fill one twice, as when Studio left an instance out of a segment or the place changed after the walk |
 | `the plugin put a piece under one walked after it` | `segments::stitched`: a piece's `under` names a position that is not before its own |
-| a `binary::read` error | `join::arrived`: the payload does not decode |
+| a `binary::read` error | `segments::stitched`: a segment does not decode |
 | `the plugin said it was ready without resuming` | `ready` in any state but `Resuming` |
 | `the files changed too much while Studio was away; connect again to sync` | `ready`: the journal no longer reaches the window's revision |
 | a frame or JSON error | `wire::decoded`: the message is cut short or its header does not parse |
@@ -2985,7 +2986,7 @@ While `tether serve` runs, a file saved under the project is reread, turned into
 
 Every `patch` the CLI sends is built by `outgoing::patch` (server/outgoing.rs): a forwarded journal entry (this flow, the catch-up after a `bind`, and a resuming window's catch-up), the files-win first sync, and the restoration sent to a window after its change was rejected ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)).
 
-The frame is a 4-byte little-endian header length, the JSON [header](#header), then the [payload](#payload) bytes (`wire::encoded`, mirrored by `Frame.luau`). The header (`ToPlugin::Patch(wire::Patch)`):
+The frame is a 4-byte little-endian header length, the JSON [header](#header), then the [payload](#payload) bytes (`wire::encoded`, mirrored by `Wire/Frame.luau`). The header (`ToPlugin::Patch(wire::Patch)`):
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -3054,7 +3055,7 @@ Studio deserializes a payload and parents an added root each in one call that ho
 
 **Positions.** The sender numbers the instances it delivers from 0 in the order it walked them, a parent before everything below it. Each top-level instance of a segment is a piece `{ at, under }`: it fills the positions from `at` on with everything below it, in the order walked, skipping the positions other pieces fill. A piece alone followed by its children's pieces fills a run of positions one after another; a piece sent apart from the subtree around it, as a joint is (below), takes its place inside that subtree's run. `under` is the [address](#address) of the piece's parent.
 
-**The plugin's cut**, `Segments.pack(given)` (plugin/Segments.luau), for an upload ([First sync](#first-sync-walkthrough), step 10) and a change ([Studio to files](#studio-to-files-walkthrough), step 3):
+**The plugin's cut**, `Segments.pack(given)` (plugin/Packet/Segments.luau), for an upload ([First sync](#first-sync-walkthrough), step 10) and a change ([Studio to files](#studio-to-files-walkthrough), step 3):
 
 ```text
 pack({ sent, placeOf, carriers, refs, under }):
@@ -3082,9 +3083,9 @@ pack({ sent, placeOf, carriers, refs, under }):
         target is sent: unless both are in whole pieces of one segment:
                             refs += { from: address, property, to: address }
         else:           leaving += { from: position, property, target }     # the caller names the target
-    carriers: a last segment of their own; carrier i is one piece at position #sent + i - 1, under 0;
+    carriers: segments of their own after the rest, at most 8,000 each; carrier i is one piece at position #sent + i - 1, under 0;
               each of its instance's references is listed in refs or leaving
-    return { count = #sent + #carriers, position, segments, refs, leaving }
+    return { count = #sent + #carriers, segments, refs, leaving }
 ```
 
 - An instance is `apart` when Studio would serialize something with it that is not sent: it goes as a copy, and so does every instance above it.
@@ -3111,7 +3112,7 @@ stitched(payload, delivery, alone):
             nothing is open: a piece is still to start -> fail "...fewer instances..."; else stop
         fail unless len(at) == delivery.count
     for each piece in order of position:
-        parent = at[the position `under` names], which must be before the piece's own, else the root
+        parent = at[position_of(under)] when `under` is a position (fail unless it is before the piece's own), else the dom's root
         move the piece under parent
     a parent that had children before it was given a piece: its children are put in order of position
     return Stitched { read: whole, at, pieces: nodes }
@@ -3121,7 +3122,7 @@ The pieces must fill the positions `0 .. count` exactly once. An instance Studio
 
 The patch stays one message with one revision, so a window applies it as one step of its undo history and capture's conflicts work as for any patch; a change the user makes between two segments is sent with the revision from before the patch, and the core judges it against the patch like any other.
 
-A reference survives only between instances deserialized in the same call, and a piece alone is copied without references. A reference travels in the `.rbxm` only when the instance and its target are both in whole pieces of one segment; every other one is listed in `refs`, which `Apply` sets after everything is parented.
+A reference survives only between instances deserialized in the same call, and a piece alone is copied without references. A reference travels in the `.rbxm` only when the instance and its target are both in whole pieces of one segment; every other one is listed in `delivery.refs`, which `Apply` sets after everything is parented.
 
 #### Keeping tether's own writes out of capture
 
@@ -3225,7 +3226,8 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
            dirty[instance] = true               # bound or not; filtered at flush
        game.DescendantAdded(instance):
            noteWhatDisturbs(instance)
-           if binding.id(instance) == nil: fresh[instance] = true
+           if binding.id(instance) == nil:
+               fresh[instance] = true if mayStartAWalk(instance)    # its parent has an id, or the first sync is not over
            elif not expect.explains(instance, "Parent", instance.Parent): arriving[instance] = true
        game.DescendantRemoving(instance):
            noteWhatDisturbs(instance)
@@ -3233,6 +3235,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
        Selection.SelectionChanged: watchSelection()
        spawn: while armed == generation:
            wait 0.2 s; flush()   # in pcall: an error calls setting.failed and ends the loop
+           if nothing is awaited and every set is empty: binding.sweep(0.004)
            if live, nothing is awaited and a resume waits for it: call allSettled   # A window resuming
 
    reparented(instance):
@@ -3249,13 +3252,13 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
    | Signal | Catches | Why it is needed |
    | --- | --- | --- |
    | `game.ItemChanged` | Any property or `Name` set on any instance in the place, and every `Parent` change. | The one place-wide report of property edits. It is also the only report of a move inside the place: an instance that never leaves `game` raises no `DescendantAdded` or `DescendantRemoving` on it. |
-   | `game.DescendantAdded` | An unbound instance entering the place (insert, paste, duplicate), and a bound instance entering it again. | New instances become `fresh`; a bound instance arriving somewhere is a move candidate. |
+   | `game.DescendantAdded` | An unbound instance entering the place (insert, paste, duplicate), and a bound instance entering it again. | A new instance becomes `fresh` when its parent has an id, so a paste or drop queues only its top and the walk of that reaches the rest; until `Capture.go` ends the first sync every new instance is queued, since a parent may be bound after its child was added. A bound instance arriving somewhere is a move candidate. |
    | `game.DescendantRemoving` | A bound instance leaving the place. | Puts it in both `leaving` and `arriving`, so that the flush can tell a deletion (no synced parent any more) from a re-parenting (it arrived under a bound parent). |
    | `Selection.SelectionChanged` → `watchSelection` | The selection. | Attributes and tags are captured only for selected instances: each selected bound instance gets an `AttributeChanged` connection that marks it dirty, and its tags (joined with `"\0"`) are remembered and compared at every flush. Studio does not announce them through `ItemChanged` as it does properties. |
 
    Writes the plugin made itself are kept out by expectations and settled parents ([Keeping tether's own writes out of capture](#keeping-tethers-own-writes-out-of-capture)).
 
-2. **`Capture.go(fixed)`**, called by `handlers.joined` unless the mode is `"files"`. Stores the [wire anchors](#wire-anchor) resolved during the pull in `anchors`, takes the bound terrain's bytes as the baseline of `Terrain.changed` (`Terrain.remember`), sets `live = true`, and calls `watchSelection()`. From arming until `go`, the sets fill but `flush` returns at once.
+2. **`Capture.go(fixed)`**, called by `handlers.joined` unless the mode is `"files"`. Stores the [wire anchors](#wire-anchor) resolved during the pull in `anchors`, takes the bound terrain's bytes as the baseline of `Terrain.changed` (`Terrain.remember`), sets `live` and `joined`, after which a new instance is queued only when its parent has an id, and calls `watchSelection()`. From arming until `go`, the sets fill but `flush` returns at once.
 
 3. **`flush()`**, every 0.2 s. Turns the sets into one `change`: every new subtree whole, a [carrier](#carrier) for each changed instance, the removals and the moves. It does nothing while not live or while `awaiting` holds the sequence number of a change not yet answered by `settled`, so a window has at most one change in flight and everything that happens meanwhile accumulates.
 
@@ -3283,15 +3286,18 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
 
        additions = takeAdditions():
            arrived = fresh; fresh = {}
+           binding.abandon()                         # the addresses start at -1 again
            for i in arrived: if binding.id(i) == nil and takesRoot(i): walk.into(sent, i, taking)
-           walk.into visits i (plugin/Walk.luau), recording what Segments.pack reads:
+           walk.into visits i (plugin/Packet/Walk.luau), recording what Segments.pack reads:
                instances += i; parent, size, pointing    # at its place, counted from 1
-               binding.bindNew(-place, i)                # the address of its position
+               binding.bindNext(i)                       # gives -place, the address of its position
                for child in i:GetChildren():
                    bound, never synced or left alone -> apart[place] = true, and so above it
                    else                              -> visit(child)
+               if place > 8,000: drain = drain or { step = "walking", sent = 0, since = start of flush, ... }
+                                 drain.total = place
 
-       if #additions.instances > 8,000: drain = { total = #additions.instances, sent = 0, since = now, ... }
+       if drain: drain.step = "serializing"
        packed   = segments.pack({ sent = additions, placeOf = i -> -binding.id(i) when that id is negative,
                                   carriers, refs = setting.refs,
                                   under = i -> binding.id(i.Parent) or 0 })        # see Segments
@@ -3320,15 +3326,15 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
        if removed and moved are empty and packed.count == 0: return
        for { from, property, target } in packed.leaving:        # a reference to an instance not sent
            if binding.id(target) > 0: delivery.refs += { from: address(from), property, to: that id }
-       updated = [{ id = binding.id(carrier.instance), carrier = #additions.sent + index - 1 } per carrier]
+       updated = [{ id = binding.id(carrier.instance), carrier = #additions.instances + index - 1 } per carrier]
        header = { type = "change", base = setting.revision(), seq, removed, moved, updated, delivery }
        awaiting = seq
-       inFlight = { seq, parts, header, sent = additions.sent, movedUnderSent, sentAt = now }
+       inFlight = { seq, parts, header, sent = additions, movedUnderSent, sentAt = now }
        setting.send(header)
 
    putBack(additions, carriers):
-       unbind every instance of additions.sent still bound to a negative address
-       fresh[i] = true for each of them whose parent is bound
+       binding.abandon()                         # every negative address is dead at once; reused or swept later
+       fresh[i] = true for each instance a walk began at (additions.tops)
        dirty[carrier.instance] = true for each carrier
    ```
 
@@ -3337,14 +3343,14 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
    - `isSynced(i)`: `i` has a parent, the parent is bound, and `i` is a descendant of `game`.
    - `takesRoot(i)`: false when `i` is [never synced](#never-synced), a service or [left alone](#leave-alone); false when it has no parent or is outside `game`; otherwise true when its parent is bound and not left alone. Studio refuses to serialize a service ([quirk](quirks.md#a-service-cannot-be-serialized)), and one that Studio creates while a session is live (`Teams`, on first use) arrives as a fresh instance under `game`.
    - A new subtree is sent whole, in the walk's order, as one delivery: a drop of 1.15 million instances is one walk, one `pack`, 152 serialize calls and one `change`. In a session on a scratch project it took 7.9 s from the drop to `settled` (walking 2.4, packing 1.1, serializing 0.8, waiting on tether 3.6) with no frame of 50 ms or more from the plugin's work. Each instance is walked once however deep it is: the walk recurses from each fresh root whose parent is bound, and a fresh instance below one is bound by the time the loop reaches it.
-   - Each new instance is bound at once to the [address](#address) of its position, negative, so that its references, later moves under it and the `settled` answer can name it, and so that the signals of step 1 see it as bound. A change to where one of them is, or a new instance under one, while the flush walks, packs and serializes means the bytes may not hold what was walked: `noteWhatDisturbs` sets `disturbed`, and the flush unbinds them, puts everything back in `fresh` and `dirty`, and sends no `change`. The parts already sent carry that flush's `seq`, and the CLI discards them when a part or a change with another `seq` arrives.
+   - Each new instance is bound at once to the [address](#address) of its position, negative, so that its references, later moves under it and the `settled` answer can name it, and so that the signals of step 1 see it as bound. A change to where one of them is, or a new instance under one, while the flush walks, packs and serializes means the bytes may not hold what was walked: `noteWhatDisturbs` sets `disturbed`, and the flush abandons their addresses, puts the top of each new subtree back in `fresh` and each changed instance back in `dirty`, and sends no `change`. The parts already sent carry that flush's `seq`, and the CLI discards them when a part or a change with another `seq` arrives.
    - A reference from a sent instance to one that is not sent is listed in `delivery.refs` by the target's id when the target is bound, so a pasted weld keeps pointing at the part it joined. A target that is not bound is not listed, and the CLI reads the property as the segment holds it.
-   - A walk that passes 8,000 new instances starts a drain: `Capture.drain()` holds `{ step, total, sent, since, finished, walking, packing, serializing, waiting }`. `step` is `walking` while `total` counts the instances walked so far, `serializing` while `sent` counts the instances of the parts sent, and `resolving` from the end of serializing until `settled` has answered the change and every id is bound, which sets `finished`. Every 0.5 s the session shows Syncing while a drain runs on a Live window and puts `Reading changes`, `Serializing: <total - sent> instances remaining` or `Resolving` in the toast. Once it finishes it shows `Synced <total> new instances in <s> s` for 5 s before going back to Live, and prints that line to the Output with the seconds spent walking, packing, serializing and waiting on tether.
+   - A walk that passes 8,000 new instances starts a drain: `Capture.drain()` holds `{ step, total, sent, since, finished, walking, packing, serializing, waiting }`. `step` is `walking` while `total` counts the instances walked so far, `serializing` while `sent` counts the instances of the parts sent, and `resolving` from the end of serializing until `settled` has answered the change and every id is bound, which sets `finished`. Every 0.5 s the session shows Syncing while a drain runs on a Live window and puts `Reading changes`, `Serializing: <total - sent> instances remaining` or `Resolving` in the toast. Once it finishes the window goes back to Live and the toast shows `Synced <total> new instances in <s> s` for 5 s; that line is printed to the Output with the seconds spent walking, packing, serializing and waiting on tether.
    - Removals list only the topmost removed instance of each removed subtree; the CLI removes the subtree.
    - A wire anchor is never removed, moved or copied, so property edits to services and other wire anchors never leave Studio.
    - `scheduler.breathe()` (plugin/Scheduler.luau, the [scheduler](#scheduler)) yields a frame whenever more than the seconds given to `scheduler.begin` have passed since it or the last yield: 0.008 s in a flush and in `Capture.settled`, 0.004 s by default. Capture calls it after each instance walked and each carrier made; `Segments.pack` calls it inside each of its loops.
 
-4. **`shallow.copy(instance)`** (plugin/Shallow.luau) makes each carrier, and each copy `Segments.pack` sends alone.
+4. **`shallow.copy(instance)`** (plugin/Packet/Shallow.luau) makes each carrier, and each copy `Segments.pack` sends alone.
 
    ```text
    shallow.copy(instance):
@@ -3357,7 +3363,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
 
    A copy carries the instance's own properties, never its children (the terrain carries them too, and the CLI reads it alone): `Instance.fromExisting` does not copy `Source`, attributes or tags, so they are set by hand. A carrier is serialized without the instances it points at, so each of its references is listed in `delivery.refs`, by id when the target is bound, by address when the target is in the same change.
 
-5. **`send(header, payload)`** (Session.luau) encodes each frame with `Frame.encode` (plugin/Frame.luau). The fields are in [The `change` message](#the-change-message).
+5. **`send(header, payload)`** (Session.luau) encodes each frame with `Frame.encode` (plugin/Wire/Frame.luau). The fields are in [The `change` message](#the-change-message).
 
 ##### In the CLI
 
@@ -3927,7 +3933,7 @@ The channel whose messages a [socket](#socket)'s writer thread sends. The [clien
 
 #### frame
 
-One message on the socket: a 4-byte little-endian length, a [header](#header) of that length, then the [payload](#payload) (`wire.rs`, `Frame.luau`). Not a WebSocket frame.
+One message on the socket: a 4-byte little-endian length, a [header](#header) of that length, then the [payload](#payload) (`wire.rs`, `Wire/Frame.luau`). Not a WebSocket frame.
 
 #### header
 
@@ -3951,11 +3957,11 @@ An instance's place in a [delivery](#delivery), counted from 0 in the order the 
 
 #### address
 
-A number naming an instance to the other side (`wire::Address`): above 0, the id the tree holds it under; below 0, the [position](#position) `-1 - address` of the same delivery (`wire::address_of`, `wire::position_of`; `Segments.address` in the plugin, whose positions count from 1); 0, nothing.
+A number naming an instance to the other side (`wire::Address`): above 0, the id the tree holds it under; below 0, the [position](#position) `-1 - address` of the same delivery (`wire::address_of`, `wire::position_of`; `Segments.address` in the plugin; the plugin's places in a walk count from 1, so the instance at place n has address -n); 0, nothing.
 
 #### client
 
-`server::client::Client`: the CLI's half of one [window](#window). It holds the connection number, the [outbox](#outbox), the [state](#state), what it asked the window to walk, the built revision when it claimed the launch key, and the frames that answered its latest change. Its [origin](#origin) is `Origin::Client(number)`.
+`server::client::Client`: the CLI's half of one [window](#window). It holds the connection number, the [outbox](#outbox), the [state](#state), what it asked the window to walk, the built revision when it claimed the launch key, the [parts](#part) it holds for the message they precede, and the frames that answered its latest change. Its [origin](#origin) is `Origin::Client(number)`.
 
 #### window
 
@@ -4107,7 +4113,7 @@ A value the plugin is about to write, recorded by `Expect.wrote(instance, proper
 
 #### carrier
 
-A childless copy of an instance that already has an id, sent as a piece of its own after the added pieces of a [delivery](#delivery), with `under` 0. In a patch: a copy of the tree's instance holding the properties that cannot be sent as JSON values; the plugin copies the listed properties from it, or swaps it in for the old instance when the update says `replace`. In a [change message](#change-message): a copy of a changed instance, made with `Instance.fromExisting` and then given its `Source`, attributes and tags by hand, which the CLI compares with the tree's instance alone.
+A childless copy of an instance that already has an id (a terrain's is the terrain itself), sent as a piece of its own after the added pieces of a [delivery](#delivery), with `under` 0. In a patch: a copy of the tree's instance holding the properties that cannot be sent as JSON values; the plugin copies the listed properties from it, or swaps it in for the old instance when the update says `replace`. In a [change message](#change-message): a copy of a changed instance, made with `Instance.fromExisting` and then given its `Source`, attributes and tags by hand, which the CLI compares with the tree's instance alone.
 
 #### generation
 

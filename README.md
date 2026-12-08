@@ -9,7 +9,7 @@ It reads Rojo's project format (`default.project.json`, `init` files, `.meta.jso
 | Part | State |
 | --- | --- |
 | CLI (`cli/`) | Unit and integration tests throughout, including a scripted Studio window driving a whole session. CI runs them on Linux and Windows. |
-| Studio plugin (`plugin/`) | Run in Studio on macOS against a place of about 300,000 instances. Type-checks under `luau-lsp` in strict mode with the new solver; the pure modules have specs in `plugin/tests/`, which CI runs. |
+| Studio plugin (`plugin/`) | Run in Studio on macOS against a place of about 300,000 instances. Type-checks under `luau-lsp` in strict mode with the new solver; the modules listed in `notes/litmus.md` have specs in `plugin/Tests/`, which CI runs. |
 | Windows | Paths and the Studio launch are written for it and tested in CI, but tether has never been used on Windows. |
 
 ## Getting started
@@ -195,7 +195,7 @@ The CLI owns one tree of instances (`cli/src/core`). Files and each Studio windo
 
 Every change, from either side, is a patch against a revision of the tree. The core accepts what still applies, rejects the rest by name, and the origin is told what to put back. Because a write to disk is a projection of the tree rather than a queue of edits, a burst of Studio changes costs one write per file.
 
-The plugin talks to the CLI over one WebSocket on localhost. Instances cross it as `.rbxm` bytes, produced and consumed by Studio's own serializer, so the plugin never needs a table of property types. Messages are a JSON header followed by that payload.
+The plugin talks to the CLI over one WebSocket on localhost. Instances cross it as `.rbxm` bytes, produced and consumed by Studio's own serializer, so the plugin never needs a table of property types. Messages are a JSON header followed by that payload; the plugin sends its instances ahead of the message, one `part` frame per segment.
 
 | Path | Holds |
 | --- | --- |
@@ -204,20 +204,22 @@ The plugin talks to the CLI over one WebSocket on localhost. Instances cross it 
 | `cli/src/binary` | Reading `.rbxm` with a list of what was skipped; in-place patching. |
 | `cli/src/server` | The local endpoint, the wire format, the per-window session. |
 | `cli/src/studio.rs`, `cli/src/plugin` | Finding and launching Studio; packing and installing the plugin. |
-| `plugin/` | The Studio plugin. `tests/` is left out of the packed plugin. |
+| `plugin/` | The Studio plugin. `Packet/` turns a tree into what is sent, `Wire/` is the socket and its encoding, `Widget/` the window. `Tests/` is left out of the packed plugin. |
 | `experiments/` | The experiment harness the design was measured with. |
 
 ## Developing
 
 ```sh
 cd cli && cargo test                 # the CLI
-lune run plugin/tests/Run.luau       # the plugin's pure modules
+litmus test --standalone             # the plugin's specs, on Lune
 ```
+
+The specs need the tools `rokit.toml` pins (`rokit install`) and the litmus library (`git submodule update --init`).
 
 The plugin is packed into the binary at build time from `plugin/`, so `tether plugin install` always installs the plugin that matches the CLI.
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`: `cargo fmt`, `clippy` with warnings as errors and the tests, on Linux and Windows, and the plugin's specs. Pushing a tag `vX.Y.Z` that matches `version` in `cli/Cargo.toml` runs `.github/workflows/release.yml`, which builds `tether` for Linux x86-64, macOS arm64 and x86-64, and Windows x86-64, and publishes them as a GitHub release, one zip each, named as Rokit expects. The repo is private, so Rokit needs a GitHub token to install from it.
 
-The plugin's images are in `images/`. After adding or changing one, run `ferry sync`: it uploads the new images to the group in `ferry.toml` and writes their asset ids to `plugin/ImageIds.luau`, and `ferry.lock.toml` remembers what was uploaded. Commit all three. Ferry is installed globally (`rokit add --global wobletstudios/ferry`) and reads its Open Cloud key from `FERRY_API_KEY`, or from a `.env` file in the repo root, which git ignores.
+The plugin's images are in `images/`. After adding or changing one, run `ferry sync`: it uploads the new images to the group in `ferry.toml` and writes their asset ids to `plugin/Widget/ImageIds.luau`, and `ferry.lock.toml` remembers what was uploaded. Commit all three. Ferry is installed globally (`rokit add --global wobletstudios/ferry`) and reads its Open Cloud key from `FERRY_API_KEY`, or from a `.env` file in the repo root, which git ignores.
 
 `default.project.json` and `.vscode/settings.json` are for the Luau language server only. The project file marks the repo as Roblox code. The settings turn on the new type solver, which Flux in `plugin/Packages` is written for, and stop the server from calling `rojo`, which this repo does not pin. The build reads neither.
