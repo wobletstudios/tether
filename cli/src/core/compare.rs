@@ -72,44 +72,22 @@ pub fn compare(tree: &Tree, id: Id, fragment: &Fragment, node: Ref) -> Differenc
     difference
 }
 
-pub fn compare_children(
-    tree: &Tree,
-    parent: Id,
-    children: &[Id],
-    fragment: &Fragment,
-    nodes: &[Ref],
-) -> Difference {
-    let mut difference = Difference::default();
-    let mut waiting = VecDeque::new();
-    pair_siblings(
-        tree,
-        fragment,
-        parent,
-        children,
-        nodes,
-        &mut waiting,
-        &mut difference,
-    );
-    pair_below(tree, fragment, waiting, &mut difference);
-    compare_properties(tree, fragment, &mut difference);
-    difference
-}
-
 pub fn compare_anchors(tree: &Tree, fragment: &Fragment, anchored: &[Anchored]) -> Compared {
     let mut difference = Difference::default();
     for anchor in anchored {
-        let below = compare_children(
+        let mut waiting = VecDeque::new();
+        pair_siblings(
             tree,
+            fragment,
             anchor.id,
             &loose_children(tree, anchor.id),
-            fragment,
             &anchor.roots,
+            &mut waiting,
+            &mut difference,
         );
-        difference.pairs.extend(below.pairs);
-        difference.missing.extend(below.missing);
-        difference.extra.extend(below.extra);
-        difference.differing.extend(below.differing);
+        pair_below(tree, fragment, waiting, &mut difference);
     }
+    compare_properties(tree, fragment, &mut difference);
     let mut left_alone = Vec::new();
     difference.extra.retain(|extra| {
         let kept = tree.is_open(extra.parent);
@@ -588,17 +566,64 @@ mod tests {
     }
 
     #[test]
-    fn a_list_of_children_pairs_against_only_the_children_named() {
+    fn a_ref_into_another_anchor_is_the_same_when_it_points_at_the_paired_instance() {
+        let place = || {
+            let target = InstanceBuilder::new("Folder").with_name("Target");
+            let pointed = target.referent();
+            InstanceBuilder::new("Folder")
+                .with_name("game")
+                .with_child(
+                    InstanceBuilder::new("Folder")
+                        .with_name("First")
+                        .with_child(
+                            InstanceBuilder::new("ObjectValue")
+                                .with_name("Pointer")
+                                .with_property("Value", pointed),
+                        ),
+                )
+                .with_child(
+                    InstanceBuilder::new("Folder")
+                        .with_name("Second")
+                        .with_child(target),
+                )
+        };
+        let tree = grown(place());
+        let described = Fragment::of(place());
+        let nodes = described.subtree(described.roots()[0]);
+        let anchored = [
+            Anchored {
+                id: named(&tree, "game.First"),
+                roots: vec![nodes[2]],
+            },
+            Anchored {
+                id: named(&tree, "game.Second"),
+                roots: vec![nodes[4]],
+            },
+        ];
+
+        let compared = compare_anchors(&tree, &described, &anchored);
+
+        assert!(compared.difference.is_empty(), "{:?}", compared.difference);
+    }
+
+    #[test]
+    fn an_anchors_children_pair_against_the_roots_studio_sent() {
         let tree = grown(house());
+        let house = named(&tree, "House");
         let door = named(&tree, "House.Door");
+        let roof = named(&tree, "House.Roof");
         let described = Fragment::of(
             InstanceBuilder::new("Folder")
                 .with_child(InstanceBuilder::new("Part").with_name("Door"))
                 .with_child(InstanceBuilder::new("Part").with_name("Window")),
         );
         let nodes = described.subtree(described.roots()[0])[1..].to_vec();
+        let anchored = [Anchored {
+            id: house,
+            roots: nodes.clone(),
+        }];
 
-        let difference = compare_children(&tree, 1, &[door], &described, &nodes);
+        let difference = compare_anchors(&tree, &described, &anchored).difference;
 
         assert_eq!(
             difference.pairs,
@@ -607,11 +632,11 @@ mod tests {
                 node: nodes[0]
             }]
         );
-        assert!(difference.missing.is_empty());
+        assert_eq!(difference.missing, [roof]);
         assert_eq!(
             difference.extra,
             [Extra {
-                parent: 1,
+                parent: house,
                 root: nodes[1]
             }]
         );

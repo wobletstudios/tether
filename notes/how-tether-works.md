@@ -935,8 +935,7 @@ Rereading a file, the Studio-wins first sync and a live Studio change all hold a
 | Function | Pairs | Used by |
 | --- | --- | --- |
 | `compare(tree, id, fragment, node)` | One tree instance with one fragment node, then everything below both. | `Files::reread` ([Files to Studio](#tether-serve-a-saved-file-reaches-studio)) |
-| `compare_children(tree, parent, children, fragment, nodes)` | A given list of tree children against a given list of fragment nodes, then below. | `compare_anchors` |
-| `compare_anchors(tree, fragment, anchored)` | `compare_children` for each instance whose children Studio sent, with its loose children and the roots Studio sent for them: a [wire anchor](#wire-anchor), or an instance whose children differ from the tree's ([Binding by shape](#binding-by-shape)). Extras under an open node are taken out and returned as `left_alone`. | `Client::fetched`, the first sync ([First sync](#tether-serve-the-first-sync)); `tether unpack` ([`tether unpack`](#tether-unpack)) |
+| `compare_anchors(tree, fragment, anchored)` | Pairs the children of each instance whose children Studio sent, then compares every pair's properties at once, with its loose children and the roots Studio sent for them: a [wire anchor](#wire-anchor), or an instance whose children differ from the tree's ([Binding by shape](#binding-by-shape)). Extras under an open node are taken out and returned as `left_alone`. | `Client::fetched`, the first sync ([First sync](#tether-serve-the-first-sync)); `tether unpack` ([`tether unpack`](#tether-unpack)) |
 | `compare_alone(tree, pairs, fragment)` | Nothing: takes the pairs as given and compares only their own names and properties. | `server::client::changed`, a live change ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)) |
 
 Each returns a `Difference`:
@@ -2723,7 +2722,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
     - `binary::fragment` takes the `(class, property)` pairs `binary::read` could not decode ([lost](#lost)) and lists those property names as [unknown properties](#unknown-properties) of every fragment instance of that class, so the comparison skips them.
     - The shape check guards the plugin's positional `walks`: `bind` addresses Studio's instances by position in the plugin's walk, and the CLI computes positions in the deserialized fragment, so the two must have the same structure.
     - An anchor Studio lacks was warned about in step 9 and is skipped: it is not compared, not bound, and nothing under it in the tree is removed.
-    - [`walked`](#walked) is the [receipt](#receipt) of the walk: per anchor, each place in walk order, matched or read; which read node is paired with which id; which nodes to leave alone. The rules of `compare_children` are in [Pairing Studio with the tree](#pairing-studio-with-the-tree).
+    - [`walked`](#walked) is the [receipt](#receipt) of the walk: per anchor, each place in walk order, matched or read; which read node is paired with which id; which nodes to leave alone. The rules of `compare_anchors` are in [Pairing Studio with the tree](#pairing-studio-with-the-tree).
 
 12. **Files win** (still in `Client::fetched`). The tree is not changed; Studio is made to match it.
 
@@ -2837,16 +2836,18 @@ files_win = match setting.mode:
 
 #### Pairing Studio with the tree
 
-`core::compare::compare_children` (`core/compare.rs`) produces a [difference](#difference): `pairs`, `missing` (tree ids Studio lacks), `extra` (Studio roots the tree lacks, each with the tree parent it is under) and `differing` (pairs whose name or properties differ).
+`core::compare::compare_anchors` (`core/compare.rs`) produces a [difference](#difference): `pairs`, `missing` (tree ids Studio lacks), `extra` (Studio roots the tree lacks, each with the tree parent it is under) and `differing` (pairs whose name or properties differ).
 
 <details>
-<summary><code>compare_children(tree, anchor, loose children of anchor, fragment, Studio's root nodes):</code></summary>
+<summary><code>compare_anchors(tree, fragment, anchored):</code></summary>
 
 ```text
-compare_children(tree, anchor, loose children of anchor, fragment, Studio's root nodes):
-    pair_siblings(anchor, loose children, root nodes)         # queues pairs
-    pair_below(queued pairs)
-    compare_properties(all pairs)
+compare_anchors(tree, fragment, anchored):
+    for each anchor and the root nodes Studio sent for it:
+        pair_siblings(anchor, loose children of anchor, root nodes)   # queues pairs
+        pair_below(queued pairs)
+    compare_properties(all pairs of every anchor)               # after all pairing, so a reference
+                                                                # into another anchor finds its pair
 
 pair_siblings(parent, children, nodes):
     unclaimed = children grouped by (name, class), each group in child order
