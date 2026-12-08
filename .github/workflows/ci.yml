@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cli:
+    name: CLI (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # Windows runners check out with CRLF by default, and tether's tests read the repo's LF files.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+      - if: runner.os == 'Linux'
+        working-directory: cli
+        run: cargo fmt --check
+      - working-directory: cli
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - working-directory: cli
+        run: cargo test --locked
+
+  plugin:
+    name: Plugin specs
+    runs-on: ubuntu-latest
+    env:
+      LUNE_VERSION: 0.11.1
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          gh release download "v$LUNE_VERSION" --repo lune-org/lune --pattern "*linux-x86_64.zip" --output lune.zip
+          unzip -q lune.zip -d "$RUNNER_TEMP/lune"
+          echo "$RUNNER_TEMP/lune" >> "$GITHUB_PATH"
+      - run: lune run plugin/tests/Run.luau
