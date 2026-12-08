@@ -255,21 +255,12 @@ fn properties(
             .filter(|name| !instance.properties.contains_key(*name)),
     );
     for &name in names {
-        if !reflection::is_compared(&name)
-            || unknown.tree.contains(&name)
-            || unknown.fragment.contains(&name)
-        {
+        if unknown.tree.contains(&name) || unknown.fragment.contains(&name) {
             continue;
         }
         let ours = instance.properties.get(&name);
         let theirs = described.properties.get(&name);
-        if (ours.is_none() || theirs.is_none()) && reflection::is_filled_by_the_engine(class, &name)
-        {
-            continue;
-        }
-        let default = || reflection::default_of(class, &name);
-        let same = match (ours.or_else(default), theirs.or_else(default)) {
-            (None, None) => true,
+        let same = match (ours, theirs) {
             (Some(Variant::Ref(ours)), Some(Variant::Ref(theirs))) => {
                 match (tree.id_of(*ours), target(tree, fragment, paired, *theirs)) {
                     (None, Target::Nothing) => true,
@@ -277,11 +268,10 @@ fn properties(
                     _ => false,
                 }
             }
-            (Some(ours), Some(theirs)) => values::same(ours, theirs),
             (Some(Variant::Ref(only)), None) | (None, Some(Variant::Ref(only))) => {
                 tree.id_of(*only).is_none() && fragment.dom.get_by_ref(*only).is_none()
             }
-            _ => false,
+            _ => values::agree(class, &name, ours, theirs),
         };
         if !same {
             differing.push(name);

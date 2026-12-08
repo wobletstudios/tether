@@ -5,14 +5,6 @@ use rbx_reflection::{
 };
 use std::collections::BTreeMap;
 
-const NEVER_COMPARED: [&str; 5] = [
-    "ScriptGuid",
-    "SerializedOverrides",
-    "ExplorerIconContent",
-    "UniqueId",
-    "HistoryId",
-];
-
 const PARENT: &str = "Parent";
 
 pub const TERRAIN: &str = "Terrain";
@@ -37,11 +29,6 @@ const PROVIDED: [Provided; 3] = [
         child: TERRAIN,
     },
 ];
-
-const FILLED_BY_THE_ENGINE: [Member; 1] = [Member {
-    class: "Model",
-    property: "WorldPivotData",
-}];
 
 /// Properties the reflection database says a script cannot write that a plugin can, as
 /// `harness run writable` in `experiments/` found them in Studio.
@@ -329,16 +316,6 @@ pub fn reference_properties(class_name: &str) -> Vec<&'static str> {
     names
 }
 
-pub fn is_compared(name: &str) -> bool {
-    !NEVER_COMPARED.contains(&name)
-}
-
-pub fn is_filled_by_the_engine(class_name: &str, name: &str) -> bool {
-    FILLED_BY_THE_ENGINE
-        .iter()
-        .any(|filled| filled.property == name && is_a(class_name, filled.class))
-}
-
 fn as_saved(class_name: &str, name: &str) -> Option<&'static PropertyDescriptor<'static>> {
     lineage(class_name).find_map(|descriptor| descriptor.properties.get(name))
 }
@@ -443,13 +420,5 @@ mod tests {
         assert!(plugin_can_write("Terrain", "Decoration"));
         assert!(plugin_can_write("Folder", "Capabilities"));
         assert!(!plugin_can_write("Terrain", "SmoothGrid"));
-    }
-
-    #[test]
-    fn engine_owned_properties_stay_out_of_comparisons() {
-        assert!(!is_compared("ScriptGuid"));
-        assert!(is_compared("Anchored"));
-        assert!(is_filled_by_the_engine("Model", "WorldPivotData"));
-        assert!(!is_filled_by_the_engine("Model", "PrimaryPart"));
     }
 }

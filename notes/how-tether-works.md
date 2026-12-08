@@ -981,26 +981,31 @@ Pairing is by name and class, never by position, so reordering siblings is not a
 
 ##### Which properties are compared
 
-For each pair, the property names are those stored on the tree instance followed by those stored only on the fragment node. A name is skipped when:
-
-1. it is one of `NEVER_COMPARED` (reflection.rs): `ScriptGuid`, `SerializedOverrides`, `ExplorerIconContent`, `UniqueId`, `HistoryId`;
-2. it is in the unknown list of either side;
-3. one side lacks it and `reflection::is_filled_by_the_engine` holds: `WorldPivotData` on `Model` and every class that is a `Model`.
-
-A side that lacks a property is given the class default (`reflection::default_of`, the nearest class in the lineage that declares one), so a value equal to the default matches a property left out. Then:
+For each pair, the property names are those stored on the tree instance followed by those stored only on the fragment node. A name in the unknown list of either side is skipped. References are compared here; every other value goes to `values::agree`, the one place that knows how Studio's report of a property can differ from the files' without either changing.
 
 ```text
 same(ours, theirs):
-    (None, None)                      -> same
     (Ref a, Ref b)                    -> same when both point nowhere, or both point at the same tree id
-    (value, value)                    -> values::same
     (Ref r, None) or (None, Ref r)    -> same when r points at nothing in the tree or the fragment
-    otherwise                         -> differ
+    otherwise                         -> values::agree(class, property, ours, theirs)
+
+agree(class, property, ours, theirs):                       # core/values.rs
+    never compared (the class is_a the listed one)          -> same
+        Instance: ScriptGuid, SerializedOverrides, ExplorerIconContent, UniqueId, HistoryId
+        MaterialVariant: TexturePackContent                 # Studio regenerates it
+    (value, value)                    -> values::same
+    one side absent                   -> same when the property is filled by the engine
+                                         (WorldPivotData on a Model), when the present value is
+                                         values::same as the class default, or, with no default in
+                                         the reflection database, when it is its type's zero
+    (None, None)                      -> same
 ```
+
+A type's zero: `false`, `0` of any number type or `Enum`, empty text, bytes, shared string, content id, tags or attributes, and no content. Studio reports a property newer than a file at that value (`Atmosphere.StartDistance`, `Actor.SlimNormalizationData`, `Texture.TexturePackContent`), so the file's silence is not a difference. A meta file still writes such a value ([meta files](#writing-files-meta-files)), since a place built from it would otherwise take the engine's default, which need not be zero.
 
 Where a fragment reference points (`target`): a fragment node that was paired counts as its tree id; a tree referent counts as its id; an unpaired fragment node (an instance that will be added) never equals anything; anything else is nothing. So a reference is compared by what it points at, not by referent.
 
-`values::same` (core/values.rs): equal variants are the same. Otherwise the second value is coerced to the first one's type (`values::coerced`: `Color3` and `Color3uint8`, the number types when nothing is lost, numbers to `Enum` and `BrickColor`, text to `ContentId`, `Content` and `BinaryString` and back); if no coercion exists they differ. The two are then serialized to JSON and compared number by number with a relative tolerance of `1e-6` (`CLOSE_ENOUGH`, scaled by the larger magnitude, at least 1). NaN serializes as `null`, so NaN is the same as NaN.
+`values::same` (core/values.rs): each value is first put in the form Studio reports it in (`settled`): an empty URI `Content` becomes no content, and a `WorldPivotData` never set (`OptionalCFrame(None)`) becomes the identity. Equal variants are the same. Otherwise the second value is coerced to the first one's type (`values::coerced`: `Color3` and `Color3uint8`, the number types when nothing is lost, numbers to `Enum` and `BrickColor`, text to `ContentId`, `Content` and `BinaryString` and back); if no coercion exists they differ. The two are then serialized to JSON and compared number by number with a relative tolerance of `1e-6` (`CLOSE_ENOUGH`, scaled by the larger magnitude, at least 1). NaN serializes as `null`, so NaN is the same as NaN.
 
 ##### `Difference::toward_tree`
 
@@ -1326,7 +1331,7 @@ alone(id):                                     # an alone owner
 4. `properties`, sorted by name, each written by `json::written` in its short form when that reads back as the same value, else the explicit typed form (`{ "Vector3": [...] }`).
 5. `attributes`, sorted by name: `Bool`, finite `Float64` and `String` written plainly, every other type in the explicit typed form.
 
-A property is left out when it is in `left_out`, is never compared (`ScriptGuid`, `SerializedOverrides`, `ExplorerIconContent`, `UniqueId`, `HistoryId`), is not saved (`DoesNotSerialize` in the reflection database), is a reference, or goes without saying: equal to the class default, or, for a property with no default, an empty `Tags`, `BinaryString` or `String`. References of scripts and directories are therefore never written. An empty `Attributes` is left out.
+A property is left out when it is in `left_out`, is never compared (`values::is_compared`), is not saved (`DoesNotSerialize` in the reflection database), is a reference, or goes without saying: equal to the class default, or, for a property with no default, an empty `Tags`, `BinaryString` or `String`. References of scripts and directories are therefore never written. An empty `Attributes` is left out.
 
 ##### Writing files: model files
 
@@ -2871,16 +2876,12 @@ pair_below(queue):                                           # breadth first
 ```text
 name differs = tree name != Studio name                      # never true for a pair made by name
 for property in tree's property names, then Studio's names the tree lacks:
-    skip if in NEVER_COMPARED: ScriptGuid, SerializedOverrides, ExplorerIconContent, UniqueId, HistoryId
     skip if unknown on either side (tree.unknown(id) or fragment.unknown[node])
-    skip if one side lacks it and it is filled by the engine (WorldPivotData on Model and its subclasses)
-    ours, theirs = each side's value, or the class default from the reflection database
     same when:
-        both missing
         both references: both point at nothing, or at the same tree id, where Studio's target is
             mapped through the pairs (a target that is an unpaired fragment instance is never the same)
         one reference, other missing: the reference points at nothing on either side
-        both plain values: values::same
+        otherwise: values::agree(class, property, ours, theirs)
     differing += property when not same                      # sorted by name
 ```
 

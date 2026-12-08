@@ -1,26 +1,147 @@
+//! Decides when two values of a property are the same. Studio reports some values in another
+//! form than the files store them, fills some itself and regenerates others; this is the one place
+//! that knows those differences, so comparisons, writes that would change nothing and meta files
+//! all judge values alike.
+
+use crate::reflection;
 use rbx_dom_weak::types::{
-    BinaryString, BrickColor, Color3, Color3uint8, Content, ContentId, Enum, Variant, VariantType,
+    BinaryString, BrickColor, CFrame, Color3, Color3uint8, Content, ContentId, Enum, Matrix3,
+    Variant, VariantType, Vector3,
 };
 use serde_json::Value;
+use std::borrow::Cow;
 
 const CLOSE_ENOUGH: f64 = 1e-6;
 
+const NEVER_COMPARED: [Member; 6] = [
+    Member {
+        class: "Instance",
+        property: "ScriptGuid",
+    },
+    Member {
+        class: "Instance",
+        property: "SerializedOverrides",
+    },
+    Member {
+        class: "Instance",
+        property: "ExplorerIconContent",
+    },
+    Member {
+        class: "Instance",
+        property: "UniqueId",
+    },
+    Member {
+        class: "Instance",
+        property: "HistoryId",
+    },
+    Member {
+        class: "MaterialVariant",
+        property: "TexturePackContent",
+    },
+];
+
+const FILLED_BY_THE_ENGINE: [Member; 1] = [Member {
+    class: "Model",
+    property: "WorldPivotData",
+}];
+
+struct Member {
+    class: &'static str,
+    property: &'static str,
+}
+
+/// Whether the property's values are compared at all: not one the engine keeps to itself or
+/// regenerates on its own.
+pub fn is_compared(class: &str, property: &str) -> bool {
+    !is_listed(&NEVER_COMPARED, class, property)
+}
+
+/// Whether the files' value and Studio's value of one property agree, either side absent when it
+/// does not hold the property. An absent value agrees with the class default, with anything the
+/// engine fills in itself, and, for a property the reflection database gives no default, with its
+/// type's zero, which is what Studio reports for a property newer than the file.
+pub fn agree(
+    class: &str,
+    property: &str,
+    ours: Option<&Variant>,
+    theirs: Option<&Variant>,
+) -> bool {
+    if !is_compared(class, property) {
+        return true;
+    }
+    match (ours, theirs) {
+        (Some(ours), Some(theirs)) => same(ours, theirs),
+        (Some(only), None) | (None, Some(only)) => {
+            is_listed(&FILLED_BY_THE_ENGINE, class, property)
+                || match reflection::default_of(class, property) {
+                    Some(default) => same(default, only),
+                    None => is_zero(only),
+                }
+        }
+        (None, None) => true,
+    }
+}
+
+/// Whether two values are the same, counting values a rounding apart, a value in another stored
+/// type that converts without loss, and the forms Studio reports in place of what a file stores.
 pub fn same(one: &Variant, other: &Variant) -> bool {
+    let one = settled(one);
+    let other = settled(other);
     if one == other {
         return true;
     }
     let other = if one.ty() == other.ty() {
-        other.clone()
+        other.into_owned()
     } else {
-        match coerced(other.clone(), one.ty()) {
+        match coerced(other.into_owned(), one.ty()) {
             Some(other) => other,
             None => return false,
         }
     };
-    match (serde_json::to_value(one), serde_json::to_value(&other)) {
+    match (serde_json::to_value(&*one), serde_json::to_value(&other)) {
         (Ok(one), Ok(other)) => close(&one, &other),
         _ => false,
     }
+}
+
+/// The form Studio reports a value in: no content for an empty URI, and the identity for a pivot
+/// that was never set.
+fn settled(value: &Variant) -> Cow<'_, Variant> {
+    match value {
+        Variant::Content(content) if content.as_uri() == Some("") => {
+            Cow::Owned(Content::none().into())
+        }
+        Variant::OptionalCFrame(None) => Cow::Owned(Variant::OptionalCFrame(Some(CFrame::new(
+            Vector3::new(0.0, 0.0, 0.0),
+            Matrix3::identity(),
+        )))),
+        _ => Cow::Borrowed(value),
+    }
+}
+
+fn is_zero(value: &Variant) -> bool {
+    match &*settled(value) {
+        Variant::Bool(flag) => !flag,
+        Variant::Int32(number) => *number == 0,
+        Variant::Int64(number) => *number == 0,
+        Variant::Float32(number) => *number == 0.0,
+        Variant::Float64(number) => *number == 0.0,
+        Variant::Enum(item) => item.to_u32() == 0,
+        Variant::String(text) => text.is_empty(),
+        Variant::BinaryString(bytes) => AsRef::<[u8]>::as_ref(bytes).is_empty(),
+        Variant::SharedString(shared) => shared.data().is_empty(),
+        Variant::ContentId(content) => content.as_str().is_empty(),
+        Variant::Content(content) => *content == Content::none(),
+        Variant::Tags(tags) => tags.is_empty(),
+        Variant::Attributes(attributes) => attributes.is_empty(),
+        _ => false,
+    }
+}
+
+fn is_listed(members: &[Member], class: &str, property: &str) -> bool {
+    members
+        .iter()
+        .any(|member| member.property == property && reflection::is_a(class, member.class))
 }
 
 pub fn coerced(value: Variant, to: VariantType) -> Option<Variant> {
@@ -122,7 +243,87 @@ fn close(one: &Value, other: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rbx_dom_weak::types::{CFrame, Matrix3, Vector3};
+    use rbx_dom_weak::types::SharedString;
+
+    #[test]
+    fn engine_owned_properties_are_not_compared() {
+        assert!(!is_compared("Part", "ScriptGuid"));
+        assert!(!is_compared("MaterialVariant", "TexturePackContent"));
+        assert!(is_compared("Texture", "TexturePackContent"));
+        assert!(is_compared("Part", "Anchored"));
+        assert!(agree(
+            "MaterialVariant",
+            "TexturePackContent",
+            Some(&Content::from_uri("rbxassetid://1").into()),
+            Some(&Content::from_uri("rbxassetid://2").into()),
+        ));
+    }
+
+    #[test]
+    fn an_empty_uri_is_the_same_as_no_content() {
+        let empty: Variant = Content::from_uri("").into();
+        let none: Variant = Content::none().into();
+
+        assert!(same(&empty, &none));
+        assert!(same(&none, &empty));
+        assert!(!same(&Content::from_uri("rbxassetid://1").into(), &none));
+    }
+
+    #[test]
+    fn a_pivot_never_set_is_the_same_as_the_identity() {
+        let identity = Variant::OptionalCFrame(Some(CFrame::new(
+            Vector3::new(0.0, 0.0, 0.0),
+            Matrix3::identity(),
+        )));
+        let moved = Variant::OptionalCFrame(Some(CFrame::new(
+            Vector3::new(0.0, 1.0, 0.0),
+            Matrix3::identity(),
+        )));
+
+        assert!(same(&Variant::OptionalCFrame(None), &identity));
+        assert!(!same(&Variant::OptionalCFrame(None), &moved));
+    }
+
+    #[test]
+    fn an_absent_value_agrees_with_the_default_and_with_what_the_engine_fills() {
+        assert!(agree("Part", "Anchored", None, Some(&Variant::Bool(false))));
+        assert!(!agree("Part", "Anchored", None, Some(&Variant::Bool(true))));
+        assert!(agree(
+            "Model",
+            "WorldPivotData",
+            Some(&Variant::OptionalCFrame(None)),
+            None
+        ));
+        assert!(agree("Part", "Anchored", None, None));
+    }
+
+    #[test]
+    fn an_absent_value_without_a_default_agrees_only_with_its_types_zero() {
+        assert!(agree(
+            "Atmosphere",
+            "NoSuchProperty",
+            None,
+            Some(&Variant::Float32(0.0))
+        ));
+        assert!(!agree(
+            "Atmosphere",
+            "NoSuchProperty",
+            None,
+            Some(&Variant::Float32(2.0))
+        ));
+        assert!(agree(
+            "Actor",
+            "NoSuchProperty",
+            Some(&Variant::SharedString(SharedString::new(Vec::new()))),
+            None
+        ));
+        assert!(agree(
+            "Texture",
+            "NoSuchProperty",
+            None,
+            Some(&Content::none().into())
+        ));
+    }
 
     #[test]
     fn equal_values_are_the_same() {

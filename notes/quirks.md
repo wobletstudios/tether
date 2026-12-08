@@ -49,9 +49,16 @@ A joint whose part was walked but not sent is still left out, and the CLI then r
 
 **Read.** A project node like `"Lighting": { "$path": "lighting" }` gets its class from its name and its parent's class. Reading that folder again after a change looked it up without the parent, so it became a `Folder`. `rooted_under` (`cli/src/files/read.rs`) carries each parent's class down the search.
 
-### Properties Studio fills that tether never compares
+### Studio reports some values in another form than the files store
 
-**Read.** `reflection::is_compared` skips properties Studio writes for its own bookkeeping (`ScriptGuid`, `SerializedOverrides`, `UniqueId`, `HistoryId`, `ExplorerIconContent`), and `is_filled_by_the_engine` skips `Model.WorldPivotData` when either side leaves it out, because Studio fills it at load. The reflection database does not tell bookkeeping from content (`SmoothGrid` and `PhysicsData` are tagged like `ScriptGuid`), so the list is kept by hand.
+**Seen** on AnimeExpeditions, where a reconnect with nothing changed found 8,295 differing properties, 7,154 of them `Model.WorldPivotData`. `values` (cli/src/core/values.rs) is the one place that knows these, so nothing else compares values on its own:
+
+- Studio writes some properties for its own bookkeeping (`ScriptGuid`, `SerializedOverrides`, `UniqueId`, `HistoryId`, `ExplorerIconContent`) and regenerates `MaterialVariant.TexturePackContent` with new asset ids. They are never compared. The reflection database does not tell bookkeeping from content (`SmoothGrid` and `PhysicsData` are tagged like `ScriptGuid`), so the list is kept by hand.
+- Studio fills `Model.WorldPivotData` at load, so a side that leaves it out agrees with any value, and a pivot never set (`OptionalCFrame(None)`) is the same as the identity Studio reports for it.
+- Studio reports an empty URI `Content` (`TextureContent`, `Sky.SunTextureContent`) as no content.
+- Studio reports a property newer than the file at its type's zero (`Atmosphere.StartDistance`, `Actor.SlimNormalizationData`, `Texture.TexturePackContent`), and the reflection database knows no default for it, so an absent value agrees with the zero.
+
+Four other kinds of difference Studio makes are taken as real and written once by a Studio-wins join; a place built from what it wrote loaded with none of them: `Model.WorldPivotData`, which Studio moves at load for about half the models, by thousandths of a stud or by hundreds, while the built place holds the files' value (`harness chunks` and `dump` on the cached place); `Decal.ResampleMode` stored as `-1`, which Studio reports as `0`; rotations Studio orthonormalizes (`MeshPart.PivotOffset` with a left-handed rotation, `Attachment` and `Bone` CFrames a little over `1e-6` apart); and a `Model.PrimaryPart` pointing at a part the engine refuses, which Studio reports as nil.
 
 ### Duplicate siblings are numbered `.__N`, never `~N`
 

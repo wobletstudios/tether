@@ -1,3 +1,4 @@
+use crate::core::values;
 use crate::files::json;
 use crate::project::without_comments;
 use crate::reflection;
@@ -88,7 +89,7 @@ pub fn written<'a>(
     let mut attributes: Option<&Attributes> = None;
     for (name, value) in properties {
         if kept.left_out.contains(&name.as_str())
-            || !reflection::is_compared(name)
+            || !values::is_compared(kept.class, name)
             || !reflection::is_saved(kept.class, name)
             || matches!(value, Variant::Ref(_))
         {
@@ -99,7 +100,7 @@ pub fn written<'a>(
             continue;
         }
         let goes_without_saying = match reflection::default_of(kept.class, name) {
-            Some(default) => crate::core::values::same(default, value),
+            Some(default) => values::same(default, value),
             None => is_empty(value),
         };
         if !goes_without_saying {
