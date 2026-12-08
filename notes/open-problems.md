@@ -52,7 +52,8 @@ All **reported**.
 
 All **reported**.
 
-- If `Shallow.copy` fails for a new instance, the instance keeps a provisional id that is never sent, and nothing resolves it.
+- A flush whose new instances are disturbed while it walks and serializes them (one is moved, or gets a new child) sends nothing and starts again at the next flush. Something that keeps adding under a large new subtree, such as a plugin building it step by step, restarts the flush each time, and nothing reaches the files until it stops.
+- `Shallow.copy` failing for a changed instance skips its carrier without a word, so that change never reaches the files.
 - Capture can send a change with a base older than a patch the window is in the middle of applying.
 - `bind` carries the current revision, sent before the catch-up patches that follow it are applied, so an early change can claim a base it has not reached.
 - A reference to an instance a window has not bound is set to nil in that window.
@@ -82,16 +83,15 @@ Measured on AnimeExpeditions: 300,892 instances, 17,045 files.
 
 ### 13. A full join still holds a few frames
 
-**Measured** on AnimeExpeditions (300,813 instances) with Studio focused. Each serializer call holds at most 8,000 instances ([segments](how-tether-works.md#segments)) and every long loop yields after 4 ms. A full join after restarting `serve` takes 4.8 s; its longest frames are 48 to 65 ms. What remains are single engine calls that cannot be split or moved off the main thread ([quirk](quirks.md#studio-serializes-and-deserializes-on-the-main-thread-only)): one segment's serialization, joining the segments into one 58 MB message and sending it, and the terrain snapshot capture takes when it starts. This is accepted for now.
+**Measured** on AnimeExpeditions (300,813 instances) with Studio focused. Each serializer call holds at most 8,000 instances ([segments](how-tether-works.md#segments)) and every long loop yields after 4 ms. A full join after restarting `serve` takes 4.8 s; its longest frames are 48 to 65 ms. What remained were single engine calls that cannot be split or moved off the main thread ([quirk](quirks.md#studio-serializes-and-deserializes-on-the-main-thread-only)): one segment's serialization, joining the segments into one 58 MB message and sending it, and the terrain snapshot capture takes when it starts. This is accepted for now.
+
+The upload has since changed: each segment is sent as a [part](how-tether-works.md#part) of its own, so nothing joins them, and up to four serializer calls start a frame. A full join has not been measured since.
 
 The files going into an emptied window, which used to pause for 3.3 s in all, has not been measured since segments.
 
-### 14. A joint to an instance a join does not fetch fails the join
+### 14. A joint to an instance a join does not fetch has not been run
 
-**Read**, from the joint quirk, which was seen. A join fetches only the spans whose shape differs from the files. When a fetched `Weld`, `Motor6D` or attachment constraint joins an instance outside them, Studio leaves the joint out of the serialization ([quirk](quirks.md#a-joint-is-left-out-when-what-it-joins-is-not-serialized-with-it)), and `join::arrived` stops the join with `Studio serialized … with N children where the plugin walked N+1`. It has not been seen on AnimeExpeditions, whose joints have so far always been fetched with what they join.
-
-1. Serialize each instance such a joint refers to along with it, as a companion the CLI drops after reading, so the joint survives; the reference itself already travels by place.
-2. Fetch the span of what the joint refers to as well, so the target is sent.
+**Read.** A join fetches only the spans whose shape differs from the files. When a fetched `Weld`, `Motor6D` or attachment constraint joins an instance outside them, Studio leaves the joint out of a call that holds it as it is ([quirk](quirks.md#a-joint-is-left-out-when-what-it-joins-is-not-serialized-with-it)). `Segments.pack` now sends such a joint as a copy in a piece of its own, and `Upload.fetch` names its target by place as an [outward reference](how-tether-works.md#outward-reference). The same cut keeps a pasted weld in a live change, which was seen; in a join it has not been run in Studio.
 
 ## Windows
 
@@ -108,6 +108,10 @@ tether has never run on Windows. These come from reading the code against how Wi
 
 - The format of Studio's `.lock` file. `studio::holds_open` assumes the first number in it is a process id.
 - Whether `Instance.fromExisting` copies `Source`, attributes and tags. `Shallow.copy` sets them by hand.
-- Whether `SerializeInstancesAsync` leaves out an instance with `Archivable` off. If it does, a bound instance switched to `Archivable` off makes the CLI drop the window with "the plugin listed a different number of copies than it sent".
+- Whether `SerializeInstancesAsync` leaves out an instance with `Archivable` off. If it does, the delivery no longer fills the positions the plugin walked, and the CLI drops the window: "the plugin listed different pieces than it sent" for the carrier of a bound instance switched to `Archivable` off, "Studio serialized fewer instances than the plugin walked" for one inside a new subtree.
+- A first sync that fetches a large place under protocol 8: only a join of 3 instances has run since uploads became parts and a [delivery](how-tether-works.md#delivery).
+- A window resuming with a change in flight tether never received, which sends its parts and header again.
+- A flush that starts again because its new instances were disturbed (`putBack`).
+- Sending a large drop with Studio at 120 or at 15 frames a second. The serializer calls are paced per frame, measured at 60.
 - Whether putting back a rejected change with `replace` destroys an instance after a Studio-wins first sync. `Apply`'s `replace` destroys the old instance after moving its children, and the README says such a sync destroys nothing in Studio.
 - Whether rbx-binary orders a dom's children as the file's PRNT chunk lists them. `patch::paired` assumes it and checks only class names and child counts.

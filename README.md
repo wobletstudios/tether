@@ -85,6 +85,7 @@ Whatever a first sync changes in Studio is one step in Studio's undo history, "S
 
 - A saved file reaches Studio about 30 ms after the last write of a burst. A change too large to apply in one frame, such as a branch switch, shows Syncing until it has applied.
 - A Studio change reaches its file after one second of quiet, or five seconds at most during a long drag. The write is always the current state, never a replay of intermediate steps.
+- A paste or drop is sent whole, as one change. One larger than 8,000 instances shows Syncing, with the step it is in (reading changes, serializing, resolving), until tether has taken it; closing Studio before then can lose all of it.
 - When both sides change the same property between syncs, the `--auth` side wins and the other side is put back.
 - Changes made from Studio that the files cannot hold are refused:
   - Renaming, moving or deleting something the project file names (a service, a `$path` root) is put back in Studio, with a notice in the Tether window.

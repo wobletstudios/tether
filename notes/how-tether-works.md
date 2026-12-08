@@ -2183,7 +2183,7 @@ Client::received(hello with resume):
 
 plugin handlers.welcome(resumed):
     Capture.resume(resend, allSettled):
-        if resend: send the change in flight again          # tether never received it
+        if resend: send the parts of the change in flight again, then its header   # tether never received it
         live = true                                         # the flush loop sends what collected
         allSettled, once a flush leaves nothing awaited: send ready
 
@@ -2229,7 +2229,7 @@ The first sync takes one Studio [window](#window) from finding a `tether serve` 
 | 5 | CLI → plugin | [`pull`](#pull) | `anchors` |
 | 6 | plugin → CLI | `tree` | `anchors` (id, found, roots with name, class, [shape](#shape)) |
 | 7 | CLI → plugin | [`fetch`](#fetch) (only when the walk does not bind whole) | `wanted`: [spans](#span) of the plugin's walks |
-| 8 | plugin → CLI | `fetched` | `refs`: [outward references](#outward-reference); `across`: references between sent instances no segment carried; `segments`, `pieces`: how the payload was cut; [payload](#payload): the instances in the spans |
+| 8 | plugin → CLI | [`part`](#part) (one per segment, `seq` 0), then `fetched` | the parts' payloads: the instances in the spans, a segment each; `fetched` has no payload and carries `outward`: [outward references](#outward-reference), and `delivery`: the [delivery](#delivery) that describes the parts |
 | 9 | CLI → plugin | [`bind`](#bind) | `revision`, `anchors` (id, roots as [runs](#runs)) |
 | 10 | CLI → plugin | `patch` (zero or more) | see [The patch message](#the-patch-message) |
 | 11 | CLI → plugin | `notice` (zero or more) | `level`, `text` |
@@ -2260,8 +2260,8 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
    ```text
    on hello { protocol, launch, resume }:
-       if protocol != wire::PROTOCOL (7):
-           fail "the plugin speaks protocol {protocol} and this tether speaks 7; run `tether plugin install`, then restart Studio"
+       if protocol != wire::PROTOCOL (8):
+           fail "the plugin speaks protocol {protocol} and this tether speaks 8; run `tether plugin install`, then restart Studio"
        if resume names a session resumable kept and the journal reaches it: resume it; return
        send welcome { protocol: 7, project: setting.project, session: resumable.session(self.number),
                       mode: setting.mode.name(), refs: reflection::classes_with_references(),
@@ -2355,33 +2355,28 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
    A place tether did not build, or one whose build is older than the journal holds, is left [unmatched](#binding-by-shape): every root of every found anchor is wanted, which is the whole place. So is a built place the files changed since, when its shape differs anywhere: the entries since the build would then also touch what Studio sends.
 
-10. **Plugin, `handlers.fetch`, `Upload.fetch`.** Serializes the instances at the wanted places of its walks. `wantedOf` gathers them; `Segments.pack` (`plugin/Segments.luau`) cuts and groups them into segments; `referencesApart` lists the references the segments do not carry; `Segments.serialize` makes one call per segment.
+10. **Plugin, `handlers.fetch`, `Upload.fetch`.** Serializes the instances at the wanted places of its walks. `wantedOf` gathers them; `Segments.pack` (`plugin/Segments.luau`) cuts and groups them into segments and lists the references the segments do not hold; `Segments.serialize` makes one call per segment and hands each segment's bytes to `handlers.fetch`, which sends them as a [`part`](#part) frame.
 
     ```text
-    fetch(asked, walks, refs):
-        sent = wantedOf(asked, walks)       # walks[anchor][root][from .. to) for each wanted, in order
-        packed = segments.pack(sent, refs):
-            roots = [instance in sent whose parent is not in sent]
-            whole = every sent instance a sent JointInstance or Constraint refers to
-            pieces = cut(roots, whole)     # a root over MOST_INSTANCES (8,000) and not in whole: a
-                                           # Shallow.copy alone, then its children cut the same way
-            groups = pieces joined into one wherever a joint in one refers to an instance in another
-            segments = groups packed in order of their first piece, at most 8,000 instances each
-                       unless one group holds more
-        apart = referencesApart(packed, walks, refs):
-            for at, instance in sent, for each reference property in refs[instance.ClassName]:
-                target is sent:            unless both are in whole pieces of one segment:
-                                               across += { at, property, to: target's position }
-                target is at a walked place: outward += { at, property, anchor, root, place }
-        serialized = segments.serialize(packed)     # one SerializeInstancesAsync per segment, breathing between
-        send fetched { refs: apart.outward, across: apart.across, segments: byte lengths,
-                       pieces: { at: position in sent, under: its parent's position or -1 } per piece },
-             serialized.payload
+    fetch(asked, walks, refs, part):
+        listed = walk.listed(wantedOf(asked, walks), refs)   # walks[anchor][root][from .. to) for each wanted, in
+                                                             # order, with each one's parent, size and place
+        packed = segments.pack({ sent = listed.sent, placeOf = i -> listed.at[i], carriers = {}, refs,
+                                 under = always 0 })                                    # see Segments
+        outward = outwardOf(packed.leaving, walks):
+            for { from, property, target } in packed.leaving:    # target is not in sent
+                target is at a walked place: outward += { at: from, property, anchor, root, place }
+        delivery = segments.serialize(packed, part)     # part(bytes) per segment, in order
+        return { type = "fetched", outward, delivery }
+
+    handlers.fetch(header):
+        fetched = upload.fetch(header, walks, refs, bytes -> send({ type = "part", seq = 0 }, bytes))
+        send(fetched)
     ```
 
-    - A reference survives serialization only when its target is serialized in the same call ([quirk](quirks.md#a-joint-is-left-out-when-what-it-joins-is-not-serialized-with-it)), so one that a segment does not carry is sent apart: by its target's place when the target was walked but not sent (an [outward reference](#outward-reference); the place map is built only when the first one is found), by position when it was sent (`across`). Serializing AnimeExpeditions's place in one call held a frame for 621 ms; segments bound each call as they do for [the files' patches](#segments).
-    - A root whose copy fails (`Instance.fromExisting` refuses its class) goes whole. A joint goes in the segment of what it joins, because Studio leaves out a joint whose parts are not in the call; that can take a piece out of walk order, which is why each piece carries its position.
-    - A wanted span covers whole subtrees, so a root is exactly an instance whose parent is not sent.
+    - A reference survives serialization only when its target is serialized in the same call ([quirk](quirks.md#a-joint-is-left-out-when-what-it-joins-is-not-serialized-with-it)), so one that a segment does not hold is sent apart: in `delivery.refs`, by [address](#address), when its target was sent; by its target's place when the target was walked but not sent (an [outward reference](#outward-reference); the place map is built only when one is found). Serializing AnimeExpeditions's place in one call held a frame for 621 ms; segments bound each call as they do for [the files' patches](#segments).
+    - A wanted span covers whole subtrees, so no sent instance has a child that is not sent, and a root is exactly an instance whose parent is not sent. Each root's piece has `under` 0: the spans say where it belongs.
+    - Sending a part per segment keeps the plugin from joining the whole payload into one buffer and one string, which would hold a frame.
 
 11. **CLI, `fetched` while `Fetching`: `Client::fetched`.** `join::arrived` reads what Studio sent into a [fragment](#fragment); `Client::fetched` pairs it with the tree's children of each differing instance, and either answers itself (files win) or returns a [proposal](#proposal) (Studio wins).
 
@@ -2401,10 +2396,10 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
                           fragment, receipt: Receipt::First(walked) }               # step 13
 
     join::arrived(matching, uploaded, upload, payload, tree):
-        fragment = empty, or binary::fragment(segments::stitched(payload, upload.segments, upload.pieces))
-                   # reads each segment, then, in order of position, moves each piece
-                   # under the piece at its parent's position, or to the top
-        nodes = fragment.roots()                                  # in the order sent
+        stitched = segments::stitched(payload, upload.delivery, alone = {})     # see Segments
+        sent = stitched.at                                        # the node at each position
+        fragment = binary::fragment(stitched.read)
+        nodes = fragment.roots()                                  # the pieces at the top, in order of position
         for differing in matching.differing:
             roots = []
             for span in differing.spans:
@@ -2416,8 +2411,9 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
                     roots.push(node)
             anchored.push(Anchored { id: differing.id, roots })
         fail "the plugin sent more instances than it was asked for" if nodes remain
-        for across in upload.across: the sent node at across.at gets property = the sent node at across.to
-        for outward in upload.refs: the sent node at outward.at gets property = the tree referent matched at its place
+        for reference in upload.delivery.refs:                    # both addresses name positions
+            the sent node at reference.from gets property = the sent node at reference.to
+        for outward in upload.outward: the sent node at outward.at gets property = the tree referent matched at its place
         return Arrived { fragment, anchored, read }
     ```
 
@@ -2651,7 +2647,7 @@ Every failure below drops the window: the CLI prints `error: Studio: {problem}` 
 
 | Problem | Raised in |
 | --- | --- |
-| `the plugin speaks protocol {n} and this tether speaks 7; run `tether plugin install`, then restart Studio` | `hello` |
+| `the plugin speaks protocol {n} and this tether speaks 8; run `tether plugin install`, then restart Studio` | `hello` |
 | `the plugin sent a tree nobody asked for` | `tree` in any state but `Walking` |
 | `the plugin sent a part of the place nobody asked for` | `walked`: an anchor id not in the last pull |
 | `the plugin sent a walk that is not whole` | `shape::unmatched` (which `matched` starts from): a root's shape does not end exactly where its subtree does |
@@ -2659,7 +2655,10 @@ Every failure below drops the window: the CLI prints `error: Studio: {problem}` 
 | `the plugin sent fewer instances than it was asked for` | `join::arrived`, `join::placed`: the payload ran out before the spans were filled |
 | `the plugin sent more instances than it was asked for` | `join::arrived`: roots left after the spans were filled |
 | `Studio serialized {path}.{where} with {n} children where the plugin walked {m}. It serialized: {children}` | `join::arrived`: a sent subtree's shape differs from the walk, usually because the place changed while the walk yielded |
-| `the plugin listed different segments than it sent`, and the other refusals of `segments::stitched` | `join::arrived`: the segments and pieces do not match the payload |
+| `the plugin listed segments longer than what it sent`, `the plugin listed different segments than it sent` | `segments::stitched`: the delivery's segment lengths do not add up to the payload |
+| `the plugin listed different pieces than it sent` | `segments::stitched`: the segments hold another number of top-level instances than the delivery has pieces |
+| `Studio serialized fewer instances than the plugin walked`, `Studio serialized more instances than the plugin walked` | `segments::stitched`: the pieces leave a position unfilled or fill one twice, as when Studio left an instance out of a segment or the place changed after the walk |
+| `the plugin put a piece under one walked after it` | `segments::stitched`: a piece's `under` names a position that is not before its own |
 | a `binary::read` error | `join::arrived`: the payload does not decode |
 | `the plugin said it was ready without resuming` | `ready` in any state but `Resuming` |
 | `the files changed too much while Studio was away; connect again to sync` | `ready`: the journal no longer reaches the window's revision |
@@ -2843,7 +2842,7 @@ While `tether serve` runs, a file saved under the project is reread, turned into
     | `moved` | each `(Relocated.id, Relocated.to)` |
     | `updated` | each `Changed` as `SentUpdate { id, renamed: renamed_from is Some, properties }` |
 
-    `Sent` also has `destroyed`, provisional ids, used only by a restoration ([Studio to files](#studio-to-files-walkthrough), step 11). `Client::patch` passes it to `outgoing::patch` with the entry's revision and puts the frame, if any, in the client's outbox. The client remembers nothing about what it sent.
+    `Sent` also has `destroyed`, [addresses](#address) of positions in a window's change, used only by a restoration ([Studio to files](#studio-to-files-walkthrough), step 11). `Client::patch` passes it to `outgoing::patch` with the entry's revision and puts the frame, if any, in the client's outbox. The client remembers nothing about what it sent.
 
 11. **`outgoing::patch`** (server/outgoing.rs). Builds one `patch` [frame](#frame) from `Sent`, reading every value from the tree as it is now. The message is [The patch message](#the-patch-message); how each property is sent is [How a property travels](#how-a-property-travels).
 
@@ -2858,13 +2857,15 @@ While `tether serve` runs, a file saved under the project is reread, turned into
         added = sent.added where the tree still holds the instance
         cut = segments::cut(tree, added, MOST_INSTANCES)          # see Segments
         within = every id the pieces of cut hold
+        delivered = []                                            # the id at each position
         for piece in each segment of cut, in order:
             ids = [piece.id] if piece.alone, else tree.subtree(piece.id)
-            patch.added += { parent: tree.parent(piece.id), ids: runs(ids) }
+            patch.delivery.pieces += { at: len(delivered), under: tree.parent(piece.id) }
+            delivered += ids
         for every instance in within, for every Ref property pointing at a tree id:
             unless the instance and its target are both in whole pieces of one segment:
-                patch.refs += (id, property, target)
-        sort patch.refs
+                refs += (id, property, target)
+        sort refs
         parts = part_of(each segment): its whole pieces cloned in one call, a piece alone copied
                 without children or references, in piece order
         for update in sent.updated:
@@ -2872,13 +2873,18 @@ While `tether serve` runs, a file saved under the project is reread, turned into
             out = UpdatedOut { id, name: the current name if update.renamed }
             for property in update.properties: route it (see How a property travels)
             if out.replace or out.carried is not empty:
-                out.carrier = len(patch.added) + carriers so far; the carriers part += a carrier copy
-            if out.replace: patch.refs += every Ref property of the instance that points at a tree id
+                out.carrier = len(delivered)                      # the carrier's position
+                patch.delivery.pieces += { at: len(delivered), under: 0 }
+                delivered += 0; the carriers part += a carrier copy
+            if out.replace: refs += every Ref property of the instance that points at a tree id
             patch.updated += out
-        for each replaced id: patch.refs += every reference to it (Tree::referrers); sort, dedup
-        if removed, added, moved, updated and refs are all empty: send nothing
+        for each replaced id: refs += every reference to it (Tree::referrers); sort, dedup
+        patch.delivery.refs  = { from: id, property, to: target } for each of refs    # both are ids
+        patch.delivery.count = len(delivered)
+        patch.ids            = runs(delivered)
+        if removed, pieces, moved, updated and refs are all empty: send nothing
         for part in parts + [carriers] that hold any root:
-            written = binary::write(part, Packing::Plain); patch.segments += len(written); payload += written
+            written = binary::write(part, Packing::Plain); patch.delivery.segments += len(written); payload += written
         return wire::encoded(ToPlugin::Patch(patch), payload)
     ```
 
@@ -2898,7 +2904,7 @@ While `tether serve` runs, a file saved under the project is reread, turned into
         send({ type = "applied", revision = header.revision })
         for failed in outcome.failed: note("warn", `Studio would not take <failed>`)
         view.bound = Binding.count()
-        if not JoinTimer.isRunning() and status is "syncing": status = "live"
+        if not JoinTimer.isRunning() and status is "syncing" and not Capture.isDraining(): status = "live"
         render
     ```
 
@@ -2914,18 +2920,23 @@ While `tether serve` runs, a file saved under the project is reread, turned into
         scheduler.begin()
         roots = deserialized(header, payload)   # one DeserializeInstancesAsync per segment, breathing between
 
-        waiting = bindAdded(header, roots)      # bind every added instance to its id, still without a parent
-            for index, added in header.added:
-                root = roots[index]             # the payload's roots come in `added` order
-                if root is nil: failed += `an added instance under <added.parent> did not arrive`; continue
+        delivered = bindDelivered(header, roots)   # bind every added instance to its id, still without a parent
+            carries = the positions named by an `updated[].carrier`
+            ids = Runs.expand(header.ids)                         # the id at each position
+            for index, piece in header.delivery.pieces:
+                root = roots[index]             # the payload's roots come in piece order
+                if root is nil: failed += `an instance under <piece.under> did not arrive`; continue
+                if carries[piece.at]: delivered.at[piece.at + 1] = root; continue
                 below = Walk.of(root, keep everything)
-                for at, id in Runs.expand(added.ids): Binding.bind(id, below.instances[at]) when present
-                waiting += { root, parent = added.parent, instances = below.instances }
+                for offset, arrived in below.instances:           # positions piece.at .. , in walk order
+                    delivered.at[piece.at + offset] = arrived
+                    Binding.bind(ids[piece.at + offset], arrived) when the id is above 0
+                delivered.waiting += { root, under = piece.under, instances = below.instances }
 
-        updateAll(header, roots)                # breathing after each
+        updateAll(header, delivered)            # breathing after each
             for updated in header.updated:
                 instance = Binding.instance(updated.id); skip if not bound
-                carrier  = roots[updated.carrier + 1] if updated.carrier is set
+                carrier  = delivered.at[updated.carrier + 1] if updated.carrier is set
                 if updated.replace and carrier:
                     if instance and carrier are both Terrain: Terrain.load(instance, carrier)   # then go on below
                     else: replace(instance, carrier, updated.id); continue
@@ -2937,15 +2948,16 @@ While `tether serve` runs, a file saved under the project is reread, turned into
         moveAll(header)
             for (id, to) in header.moved: if both are bound: set(instance, "Parent", parent); Binding.settle(instance)
 
-        parentAdded(waiting)                    # breathing after each
-            for each: parent = Binding.instance(waiting.parent)
+        parentDelivered(delivered)              # breathing after each
+            for each of delivered.waiting: parent = found(delivered, waiting.under)
                 none -> unbind the root and everything below it;
                         failed += `the parent of <root name> is not in this place`
                 else -> root.Parent = parent; Binding.settle each instance of the walk
 
-        pointAll(header)
-            for (id, property, target) in header.refs:
-                if id is bound: set(instance, property, nil if target == 0 else Binding.instance(target))
+        pointAll(header, delivered)
+            for { from, property, to } in header.delivery.refs:
+                instance = found(delivered, from)
+                if instance: set(instance, property, found(delivered, to))     # address 0 finds nothing
 
         removeAll(header)                       # breathing after each
             for id in header.removed: if bound: unbind it and everything below it; instance.Parent = nil under pcall
@@ -2959,6 +2971,7 @@ While `tether serve` runs, a file saved under the project is reread, turned into
 
     | Helper | What it does |
     | --- | --- |
+    | `found(delivered, address)` | Resolves an [address](#address): `Binding.instance(address)` when it is above 0, else `delivered.at[-address]`, the instance the patch delivered at that position. |
     | `set(instance, property, value, failed)` | Does nothing when the property already holds the value. Writes inside `pcall`; on failure adds `<full name>.<property>` to `failed`. On success reads the property back and records an [expectation](#expectation) of the value read (or the value written when it cannot be read). |
     | `setSource(instance, source, failed)` | Records the expectation first, then calls `ScriptEditorService:UpdateSourceAsync`; when that fails, falls back to `set(instance, "Source", source)`. |
     | `setTags(instance, tags)` | Adds each listed tag the instance lacks, then removes every tag the list does not hold. |
@@ -2978,12 +2991,11 @@ The frame is a 4-byte little-endian header length, the JSON [header](#header), t
 | --- | --- | --- |
 | `type` | `"patch"` | |
 | `revision` | number | The revision the window is at after applying it. |
-| `removed` | `[id]` | Instances to remove with everything below them. A negative id is a provisional one, in a restoration only: an instance the window added that the tree could not take. |
-| `added` | `[{ parent, ids }]` | One per added piece (see [Segments](#segments)), in payload order. `parent` is the id to parent it under, which may be a piece earlier in the list. `ids` is the piece's ids in depth-first order, folded into [runs](#runs). |
+| `removed` | `[id]` | Instances to remove with everything below them. A negative one is the [address](#address) of a position in the window's own change, in a restoration only: an instance the window added that the tree could not take. |
 | `moved` | `[[id, parent]]` | Reparent `id` under `parent`. |
 | `updated` | `[UpdatedOut]` | See below. |
-| `refs` | `[[id, property, target]]` | Set reference `property` of `id` to `target`; `0` means nil. Sorted. |
-| `segments` | `[length]` | The byte length of each separately serialized part of the payload, in order. |
+| `ids` | [runs](#runs) | The id of the instance at each [position](#position) of the delivery; 0 at a carrier's. |
+| `delivery` | [delivery](#delivery) | The payload's instances. `pieces` has one `{ at, under }` per added piece (see [Segments](#segments)) and one per carrier, in payload order: `under` is the id to parent an added piece under, which may be the id of a piece earlier in the list, and 0 for a carrier. `refs` has `{ from, property, to }`, both ids: set reference `property` of `from` to `to`; `0` means nil. Sorted. |
 
 The top-level lists are always present, empty or not. Each `UpdatedOut` holds `id` and only the fields that are set:
 
@@ -2995,10 +3007,10 @@ The top-level lists are always present, empty or not. Each `UpdatedOut` holds `i
 | `tags` | The full list of tags. |
 | `attributes` | The full map of attributes, as tagged values. |
 | `carried` | Property names whose values are read from the [carrier](#carrier). |
-| `carrier` | 0-based index of this update's carrier among the payload's roots. |
+| `carrier` | The [position](#position) of this update's carrier in the delivery. |
 | `replace` | `true`: replace the instance with the carrier. |
 
-The payload is a run of uncompressed `.rbxm` files (`binary::write` with `Packing::Plain`), one per segment, whose top-level instances are, in order: one per `added` entry, then one carrier per update that has one, all carriers in the last file. It is empty when there are neither.
+The payload is a run of uncompressed `.rbxm` files (`binary::write` with `Packing::Plain`), one per segment, whose top-level instances are, in order: one per added piece, then one carrier per update that has one, all carriers in the last file. `delivery.pieces` lists them in that order. It is empty when there are neither.
 
 Tagged values are `serde_json`'s form of an `rbx_types` variant, and `Values.decode` reads exactly the types `wire::is_tagged_plainly` lets through:
 
@@ -3026,19 +3038,86 @@ For each property of an update, `outgoing::patch` takes the tree's value, or the
 | 1 | `Source`, a `String`, on a script class | `source` |
 | 2 | `Tags`, a `Tags` value | `tags` |
 | 3 | `Attributes`, an `Attributes` value | `carried`, when one of them is a value `is_tagged_plainly` refuses (a `NumberSequence`, `ColorSequence`, `Font` or enum item) and the class is not fixed in place, so the window takes them all from the carrier; otherwise `attributes`, keeping only values `is_tagged_plainly` accepts |
-| 4 | any `Ref` | a `refs` entry; a target outside the tree becomes `0` |
+| 4 | any `Ref` | a `delivery.refs` entry; a target outside the tree becomes `0` |
 | 5 | a property the reflection database knows, that a plugin cannot write (`plugin_can_write` false: the database says scripts cannot, and `WRITABLE_FROM_A_PLUGIN`, which `harness run writable` in `experiments/` fills from Studio, does not list it), on a class that is not [fixed in place](#fixed-in-place) | `replace = true` |
 | 6 | a value `is_tagged_plainly` accepts | `values[property]` |
 | 7 | anything else, on a class not fixed in place | `carried` |
 | 8 | anything else, on a class fixed in place | nothing |
 
-A carrier is added when `replace` is set or `carried` is not empty: a new instance of the same class and name holding every property of the tree instance except references. With `replace`, every reference of the instance is also sent in `refs`, because the carrier holds none. Every reference in the tree to an instance with `replace` is sent too (`Tree::referrers`), because the window swaps in the carrier and those would still point at the instance it took out. A reference from outside the synced tree is not known to the CLI and keeps pointing at the old instance. Instances of a fixed-in-place class never get a carrier, since one exists once and cannot be replaced.
+A carrier is added when `replace` is set or `carried` is not empty: a new instance of the same class and name holding every property of the tree instance except references. With `replace`, every reference of the instance is also sent in `delivery.refs`, because the carrier holds none. Every reference in the tree to an instance with `replace` is sent too (`Tree::referrers`), because the window swaps in the carrier and those would still point at the instance it took out. A reference from outside the synced tree is not known to the CLI and keeps pointing at the old instance. Instances of a fixed-in-place class never get a carrier, since one exists once and cannot be replaced.
 
 #### Segments
 
-Studio deserializes a payload and parents an added root each in one call that holds the frame: on AnimeExpeditions's place, 157 MB took 752 ms to deserialize, and parenting a root of 157,175 instances took 718 ms. `segments::cut` (server/segments.rs) bounds both. It splits each added root whose subtree holds more than `MOST_INSTANCES` (8,000) into a piece alone (the instance without its children) followed by its children split the same way, then packs the pieces in order into segments of at most 8,000 instances. `Apply.patch` deserializes one segment per call and parents one piece at a time, breathing between, so a piece alone is in the place before its children are parented into it, and each parenting adds at most 8,000 instances. The plugin's uploads are cut the same way, with the same limit, by `Segments.pack` ([First sync](#first-sync-walkthrough), step 10), and `segments::stitched` puts them back together.
+Every message that carries instances describes them the same way, as a [delivery](#delivery): `fetched` and `change` from the plugin, `patch` from the CLI. The payload is cut into segments, each serialized and deserialized in a call of its own.
 
-Each call takes at least a frame, however little it holds: an upload of AnimeExpeditions's place in segments of 1,000 made 354 calls that took 16.7 ms each, one frame apiece, 5.9 s in all, where one call took 0.6 s. Segments of 8,000 hold a frame for tens of milliseconds and take an eighth as many frames. Neither call can leave the main thread ([quirk](quirks.md#studio-serializes-and-deserializes-on-the-main-thread-only)).
+Studio deserializes a payload and parents an added root each in one call that holds the frame: on AnimeExpeditions's place, 157 MB took 752 ms to deserialize, and parenting a root of 157,175 instances took 718 ms. `segments::cut` (server/segments.rs) bounds both. It splits each added root whose subtree holds more than `MOST_INSTANCES` (8,000) into a piece alone (the instance without its children) followed by its children split the same way, then packs the pieces in order into segments of at most 8,000 instances. `Apply.patch` deserializes one segment per call and parents one piece at a time, breathing between, so a piece alone is in the place before its children are parented into it, and each parenting adds at most 8,000 instances.
+
+**Positions.** The sender numbers the instances it delivers from 0 in the order it walked them, a parent before everything below it. Each top-level instance of a segment is a piece `{ at, under }`: it fills the positions from `at` on with everything below it, in the order walked, skipping the positions other pieces fill. A piece alone followed by its children's pieces fills a run of positions one after another; a piece sent apart from the subtree around it, as a joint is (below), takes its place inside that subtree's run. `under` is the [address](#address) of the piece's parent.
+
+**The plugin's cut**, `Segments.pack(given)` (plugin/Segments.luau), for an upload ([First sync](#first-sync-walkthrough), step 10) and a change ([Studio to files](#studio-to-files-walkthrough), step 3):
+
+```text
+pack({ sent, placeOf, carriers, refs, under }):
+    # sent is a Walk.Sent, filled by the walk that found the instances:
+    #   instances, parent (the place of its Parent, when that is sent), size (of its sent subtree),
+    #   apart (a child of it, or of something below it, is not sent),
+    #   pointing (the places whose class has reference properties)
+    # placeOf(instance) = its place in sent.instances, or nil
+    shapeOf: for each place in sent.pointing
+        pointing += { from, found = References.of(instance, refs), kept = it is a joint }
+                    when one of its reference properties holds an instance
+    for each pointer that is a JointInstance or a Constraint:
+        every target is sent and not apart: whole[target] = true     # kept: it shares their segment
+        else:                               detached += its position
+    cut: split(at), for each root in order
+        whole when (size <= 8,000 or whole[at]) and not apart[at] and not detached
+            one piece of the instance itself, holding its subtree less each detached joint in it;
+            then split(each detached joint in it)
+        else a Shallow.copy alone, then split(each child)            # a copy that fails: goes whole
+    groups   = pieces joined wherever a kept joint in one refers to an instance in another
+    segments = groups packed in order of their first piece, at most 8,000 instances each
+               unless one group holds more
+    each piece: { at, under = the address of its parent's position, or given.under(instance) }
+    for each pointer, for each reference:
+        target is sent: unless both are in whole pieces of one segment:
+                            refs += { from: address, property, to: address }
+        else:           leaving += { from: position, property, target }     # the caller names the target
+    carriers: a last segment of their own; carrier i is one piece at position #sent + i - 1, under 0;
+              each of its instance's references is listed in refs or leaving
+    return { count = #sent + #carriers, position, segments, refs, leaving }
+```
+
+- An instance is `apart` when Studio would serialize something with it that is not sent: it goes as a copy, and so does every instance above it.
+- Studio leaves a joint out of a call, children and all, unless everything it joins is in the call, and keeps a childless copy of one ([quirk](quirks.md#a-joint-is-left-out-when-what-it-joins-is-not-serialized-with-it)). A joint whose targets are all sent whole stays in its subtree and shares their segment. Any other is detached: a copy as its own piece, its children as further pieces, its references listed apart.
+
+`Segments.serialize(packed, deliver)` makes one `SerializeInstancesAsync` call per segment and hands the bytes to `deliver(bytes, held)` in segment order. A call does its work after it is made and resumes a frame later however little it did, so calls are started until those of the frame hold 32,000 instances (`MOST_INSTANCES_STARTED_A_FRAME`), then the loop waits a frame. On 152 segments of 8,000, one call a frame took 2.5 s; four a frame took 0.7 to 0.9 s with a longest frame of 20 to 25 ms; six a frame put 24 frames over 33 ms. It returns the delivery `{ count, segments = byte lengths, pieces, refs }`. Neither call can leave the main thread ([quirk](quirks.md#studio-serializes-and-deserializes-on-the-main-thread-only)).
+
+**The CLI's read**, `segments::stitched(payload, delivery, alone)`:
+
+```text
+stitched(payload, delivery, alone):
+    slices = payload cut at delivery.segments        # fail when the lengths do not add up to it
+    parts  = binary::read(slice) for each slice, on every core (rayon)
+    whole  = one dom; every part's top-level instances moved under its root, in order: nodes
+    fail "the plugin listed different pieces than it sent" unless len(nodes) == len(delivery.pieces)
+    at = positions(whole, nodes, delivery, alone):
+        open = []                                    # the pieces being read, innermost last
+        for position from 0:
+            a piece starts here: open += its subtree in walk order, or the node alone when
+                                 its position is in alone
+            a piece starts before here and has not been opened: fail "...more instances..."
+            the innermost open piece has a node left: at[position] = it
+            it has none: close it and look again
+            nothing is open: a piece is still to start -> fail "...fewer instances..."; else stop
+        fail unless len(at) == delivery.count
+    for each piece in order of position:
+        parent = at[the position `under` names], which must be before the piece's own, else the root
+        move the piece under parent
+    a parent that had children before it was given a piece: its children are put in order of position
+    return Stitched { read: whole, at, pieces: nodes }
+```
+
+The pieces must fill the positions `0 .. count` exactly once. An instance Studio left out of a segment, or a place that changed between the walk and the call, shows as an unfilled position or one filled twice, and the delivery is refused. `alone` holds the positions of [carriers](#carrier), each one instance whatever came below it (a terrain is sent with its children).
 
 The patch stays one message with one revision, so a window applies it as one step of its undo history and capture's conflicts work as for any patch; a change the user makes between two segments is sent with the revision from before the patch, and the core judges it against the patch like any other.
 
@@ -3119,7 +3198,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
 | --- | --- |
 | Trigger | A property, name, attribute or tag edit, an insertion, a deletion or a re-parenting of an [instance](#instance) in a live window whose [mode](#mode) is not `files`. |
 | Plugin reads | Engine signals; the [binding](#binding); the reference properties per class sent in `welcome`. |
-| Wire, plugin → CLI | One `change` [frame](#frame) per flush, with a [payload](#payload) of shallow [copies](#copy). |
+| Wire, plugin → CLI | Per flush: one [`part`](#part) frame per segment, whose [payload](#payload) holds new subtrees or [carriers](#carrier), then one `change` [frame](#frame) without payload. |
 | Wire, CLI → plugin | A `patch` when a step was refused; then one `settled`; then one [notice](#notice) per refusal note; later, `notice`s for write problems. |
 | CLI writes | The tree and one [journal entry](#journal-entry); files under the project folder (`.luau`, `.rbxm`, `.meta.json`, `.gitkeep`) and empty folders removed. |
 | Terminal | `warn: <note>` on stderr for each refusal and write note. `error: Studio: <problem>` when the change cannot be read, after which the [client](#client) is dropped. |
@@ -3128,7 +3207,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
 
 ##### In the plugin
 
-1. **`Capture.arm(setting)`** (plugin/Capture.luau), called by `handlers.welcome` unless the welcome's mode is `"files"`. It connects four signals that fill sets between flushes, and a loop that flushes every 0.2 s (`SECONDS_BETWEEN_FLUSHES`). `setting` holds `refs` (class → reference property names, from `welcome.refs`), `send` (Session's framer) and `revision` (the last revision Session got from `bind` or `patch`).
+1. **`Capture.arm(setting)`** (plugin/Capture.luau), called by `handlers.welcome` unless the welcome's mode is `"files"`. It connects four signals that fill sets between flushes, and a loop that flushes every 0.2 s (`SECONDS_BETWEEN_FLUSHES`). `setting` holds `refs` (class → reference property names, from `welcome.refs`), `send` (Session's framer), `revision` (the last revision Session got from `bind` or `patch`) and `failed`. Each pass of the loop runs in `pcall`; when one errors, the loop ends and calls `failed(problem)`, and Session notes `Tether stopped sending Studio's changes: <problem>` as an error and leaves without reconnecting, as it does for a message it cannot handle. A failed pass can leave `awaiting` set for a change never sent, which would hold back every later flush while the window still showed Live.
 
    <details>
    <summary><code>arm(setting):</code></summary>
@@ -3145,18 +3224,24 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
            if expect.explains(instance, property, current value): ignore
            dirty[instance] = true               # bound or not; filtered at flush
        game.DescendantAdded(instance):
+           noteWhatDisturbs(instance)
            if binding.id(instance) == nil: fresh[instance] = true
            elif not expect.explains(instance, "Parent", instance.Parent): arriving[instance] = true
        game.DescendantRemoving(instance):
+           noteWhatDisturbs(instance)
            if binding.id(instance) != nil: leaving[instance] = true; arriving[instance] = true
        Selection.SelectionChanged: watchSelection()
        spawn: while armed == generation:
-           wait 0.2 s; flush()
-           if live and nothing is awaited and a resume waits for it: call allSettled   # A window resuming
+           wait 0.2 s; flush()   # in pcall: an error calls setting.failed and ends the loop
+           if live, nothing is awaited and a resume waits for it: call allSettled   # A window resuming
 
    reparented(instance):
+       noteWhatDisturbs(instance)
        bound   -> leaving[instance] = true; arriving[instance] = true
-       unbound -> fresh[instance] = true, and every unbound descendant of it
+       unbound -> fresh[instance] = true
+
+   noteWhatDisturbs(instance):                  # only while a flush is gathering (step 3)
+       if instance or its parent is bound to a negative address: disturbed = true
    ```
 
    </details>
@@ -3172,7 +3257,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
 
 2. **`Capture.go(fixed)`**, called by `handlers.joined` unless the mode is `"files"`. Stores the [wire anchors](#wire-anchor) resolved during the pull in `anchors`, takes the bound terrain's bytes as the baseline of `Terrain.changed` (`Terrain.remember`), sets `live = true`, and calls `watchSelection()`. From arming until `go`, the sets fill but `flush` returns at once.
 
-3. **`flush()`**, every 0.2 s. Turns the sets into one `change`. It does nothing while not live or while `awaiting` holds the sequence number of a change not yet answered by `settled`, so a window has at most one change in flight and everything that happens meanwhile accumulates.
+3. **`flush()`**, every 0.2 s. Turns the sets into one `change`: every new subtree whole, a [carrier](#carrier) for each changed instance, the removals and the moves. It does nothing while not live or while `awaiting` holds the sequence number of a change not yet answered by `settled`, so a window has at most one change in flight and everything that happens meanwhile accumulates.
 
    <details>
    <summary><code>flush():</code></summary>
@@ -3185,134 +3270,134 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
            for instance, watching in watched:                    # selected, bound
                if tagsOf(instance) != watching.tags: watching.tags = it; dirty[instance] = true
        if dirty, fresh, leaving and arriving are all empty: return
-       scheduler.begin()
+       scheduler.begin(0.008)                                   # SECONDS_OF_WORK_A_FRAME
+       sequence += 1; seq = sequence; sending = generation
+       gathering = true; disturbed = false
+
+       carriers = takeCarriers():
+           changed = dirty; dirty = {}
+           for i in changed where binding.id(i) > 0, not anchors[i], isSynced(i):
+               standIn = i if it is a Terrain            # serialized as it is, children and all
+                         else shallow.copy(i) or skip    # a failed copy is skipped without a word
+               carriers += { instance = i, standIn }
+
+       additions = takeAdditions():
+           arrived = fresh; fresh = {}
+           for i in arrived: if binding.id(i) == nil and takesRoot(i): walk.into(sent, i, taking)
+           walk.into visits i (plugin/Walk.luau), recording what Segments.pack reads:
+               instances += i; parent, size, pointing    # at its place, counted from 1
+               binding.bindNew(-place, i)                # the address of its position
+               for child in i:GetChildren():
+                   bound, never synced or left alone -> apart[place] = true, and so above it
+                   else                              -> visit(child)
+
+       if #additions.instances > 8,000: drain = { total = #additions.instances, sent = 0, since = now, ... }
+       packed   = segments.pack({ sent = additions, placeOf = i -> -binding.id(i) when that id is negative,
+                                  carriers, refs = setting.refs,
+                                  under = i -> binding.id(i.Parent) or 0 })        # see Segments
+       parts    = []
+       delivery = segments.serialize(packed, (bytes, held) ->
+                      parts += bytes; setting.send({ type = "part", seq }, bytes); drain.sent += held)
+       gathering = false
+       if sending != generation: return                         # stopped or re-armed meanwhile
+       if disturbed: putBack(additions, carriers); return       # the next flush starts again
 
        removed = takeRemovals():
-           gone = [i in leaving where binding.id(i) and not anchors[i] and not isSynced(i)]
+           gone = [i in leaving where binding.id(i) > 0 and not anchors[i] and not isSynced(i)]
            removed = [binding.id(i) for i in gone
                       where binding.parentId(i) is nil or not the id of another gone instance]
            for i in gone, and every bound descendant of it: binding.unbind; dirty[.] = nil; arriving[.] = nil
            clear leaving
 
-       { added, taken } = takeAdditions():
-           repeat until a pass takes nothing:
-               for i in fresh:
-                   if not taken[i] and binding.id(i) == nil and takesRoot(i, taken):
-                       taken[i] = true; added += i
-           clear fresh
-           for i in added: binding.bind(nextProvisional, i); provisional[nextProvisional] = i; nextProvisional -= 1
-
-       moved = takeMoves(taken):
+       moved = takeMoves():
            for i in arriving:
                id = binding.id(i); parentId = binding.id(i.Parent)
-               if id and parentId and not taken[i] and not anchors[i] and binding.parentId(i) != parentId:
+               if id > 0 and parentId and not anchors[i] and binding.parentId(i) != parentId:
                    moved += {id, parentId}; binding.settle(i)
+                   if parentId < 0: movedUnderSent += i          # settled again once the parent has its id
            clear arriving
 
-       copied = copyChanged(added, refs):
-           for i in added, in order:
-               if i.Parent: binding.settle(i); copy(i, binding.id(i.Parent))
-               dirty[i] = nil
-           for i in dirty:
-               if binding.id(i) and not anchors[i] and isSynced(i): copy(i, nil)
-           clear dirty
+       if removed and moved are empty and packed.count == 0: return
+       for { from, property, target } in packed.leaving:        # a reference to an instance not sent
+           if binding.id(target) > 0: delivery.refs += { from: address(from), property, to: that id }
+       updated = [{ id = binding.id(carrier.instance), carrier = #additions.sent + index - 1 } per carrier]
+       header = { type = "change", base = setting.revision(), seq, removed, moved, updated, delivery }
+       awaiting = seq
+       inFlight = { seq, parts, header, sent = additions.sent, movedUnderSent, sentAt = now }
+       setting.send(header)
 
-       if removed, moved and copied.listed are all empty: return
-       send(removed, moved, copied):
-           sequence += 1; awaiting = sequence; sending = generation
-           payload = SerializationService:SerializeInstancesAsync(copies) if copies else nil
-           destroy every shallow copy made
-           if sending != generation: return                     # stopped or re-armed while serializing
-           header = { type = "change", base = setting.revision(), seq = sequence, removed, moved, copies = listed }
-           inFlight = { header, payload }                       # sent again on a resume tether never received it
-           setting.send(header, payload)
+   putBack(additions, carriers):
+       unbind every instance of additions.sent still bound to a negative address
+       fresh[i] = true for each of them whose parent is bound
+       dirty[carrier.instance] = true for each carrier
    ```
 
    </details>
 
    - `isSynced(i)`: `i` has a parent, the parent is bound, and `i` is a descendant of `game`.
-   - `takesRoot(i, taken)`: false when `i` is [never synced](#never-synced) or [left alone](#leave-alone); false when it has no parent or is outside `game`; when its parent is bound, true unless the parent is left alone; otherwise true only if the parent was taken earlier in this flush. The repeat loop exists because `fresh` is a set with no order: a child can be visited before its parent is taken.
-   - A fresh instance not taken in the flush it arrived in is dropped from `fresh` and never sent.
+   - `takesRoot(i)`: false when `i` is [never synced](#never-synced), a service or [left alone](#leave-alone); false when it has no parent or is outside `game`; otherwise true when its parent is bound and not left alone. Studio refuses to serialize a service ([quirk](quirks.md#a-service-cannot-be-serialized)), and one that Studio creates while a session is live (`Teams`, on first use) arrives as a fresh instance under `game`.
+   - A new subtree is sent whole, in the walk's order, as one delivery: a drop of 1.15 million instances is one walk, one `pack`, 152 serialize calls and one `change`. In a session on a scratch project it took 7.9 s from the drop to `settled` (walking 2.4, packing 1.1, serializing 0.8, waiting on tether 3.6) with no frame of 50 ms or more from the plugin's work. Each instance is walked once however deep it is: the walk recurses from each fresh root whose parent is bound, and a fresh instance below one is bound by the time the loop reaches it.
+   - Each new instance is bound at once to the [address](#address) of its position, negative, so that its references, later moves under it and the `settled` answer can name it, and so that the signals of step 1 see it as bound. A change to where one of them is, or a new instance under one, while the flush walks, packs and serializes means the bytes may not hold what was walked: `noteWhatDisturbs` sets `disturbed`, and the flush unbinds them, puts everything back in `fresh` and `dirty`, and sends no `change`. The parts already sent carry that flush's `seq`, and the CLI discards them when a part or a change with another `seq` arrives.
+   - A reference from a sent instance to one that is not sent is listed in `delivery.refs` by the target's id when the target is bound, so a pasted weld keeps pointing at the part it joined. A target that is not bound is not listed, and the CLI reads the property as the segment holds it.
+   - A walk that passes 8,000 new instances starts a drain: `Capture.drain()` holds `{ step, total, sent, since, finished, walking, packing, serializing, waiting }`. `step` is `walking` while `total` counts the instances walked so far, `serializing` while `sent` counts the instances of the parts sent, and `resolving` from the end of serializing until `settled` has answered the change and every id is bound, which sets `finished`. Every 0.5 s the session shows Syncing while a drain runs on a Live window and puts `Reading changes`, `Serializing: <total - sent> instances remaining` or `Resolving` in the toast. Once it finishes it shows `Synced <total> new instances in <s> s` for 5 s before going back to Live, and prints that line to the Output with the seconds spent walking, packing, serializing and waiting on tether.
    - Removals list only the topmost removed instance of each removed subtree; the CLI removes the subtree.
    - A wire anchor is never removed, moved or copied, so property edits to services and other wire anchors never leave Studio.
-   - Each new instance gets a [provisional id](#provisional-id): negative, counting down from -1 for the life of the plugin, bound at once so that its children, its references and later moves can name it.
-   - `scheduler.breathe()` (plugin/Scheduler.luau, the [scheduler](#scheduler)) yields a frame whenever more than 0.004 s (`SECONDS_OF_WORK_A_FRAME`) have passed since `scheduler.begin()` or the last yield. Capture calls it after each copy.
+   - `scheduler.breathe()` (plugin/Scheduler.luau, the [scheduler](#scheduler)) yields a frame whenever more than the seconds given to `scheduler.begin` have passed since it or the last yield: 0.008 s in a flush and in `Capture.settled`, 0.004 s by default. Capture calls it after each instance walked and each carrier made; `Segments.pack` calls it inside each of its loops.
 
-4. **`copy(instance, parentId)`** inside `copyChanged`. Makes one shallow copy and lists it.
-
-   <details>
-   <summary><code>copy(instance, parentId):</code></summary>
+4. **`shallow.copy(instance)`** (plugin/Shallow.luau) makes each carrier, and each copy `Segments.pack` sends alone.
 
    ```text
-   copy(instance, parentId):
-       copied = instance if it is a Terrain             # serialized as it is, children and all
-                else shallow.copy(instance) or return   # a failed copy is skipped without a word
-       copies += copied
-       listed += { id = binding.id(instance), parent = parentId, refs = refsOf(instance) }
-       scheduler.breathe()
-
-   shallow.copy(instance):                              # plugin/Shallow.luau
+   shallow.copy(instance):
        made = pcall(Instance.fromExisting, instance) or return nil
        if instance:IsA("LuaSourceContainer"): made.Source = instance.Source
        for name, value in instance:GetAttributes(): pcall(made.SetAttribute, made, name, value)
        for tag in instance:GetTags(): made:AddTag(tag)
        return made
-
-   refsOf(instance):
-       for property in setting.refs[instance.ClassName] or []:
-           target = instance[property] (nil if reading fails)
-           pair = { property, binding.id(target) if target is an Instance and bound, else 0 }
    ```
 
-   </details>
+   A copy carries the instance's own properties, never its children (the terrain carries them too, and the CLI reads it alone): `Instance.fromExisting` does not copy `Source`, attributes or tags, so they are set by hand. A carrier is serialized without the instances it points at, so each of its references is listed in `delivery.refs`, by id when the target is bound, by address when the target is in the same change.
 
-   A copy carries the instance's own properties, never its children (the terrain carries them too, and the CLI ignores them): `Instance.fromExisting` does not copy `Source`, attributes or tags, so they are set by hand. References are sent beside it as ids, because each copy is serialized without the instances it points at; `0` means "points at nothing, or at something unbound".
-
-5. **`send(header, payload)`** (Session.luau) encodes the frame with `Frame.encode` (plugin/Frame.luau). The fields are in [The `change` message](#the-change-message).
+5. **`send(header, payload)`** (Session.luau) encodes each frame with `Frame.encode` (plugin/Frame.luau). The fields are in [The `change` message](#the-change-message).
 
 ##### In the CLI
 
 6. **`Session::heard`** (cli/src/commands/serve.rs) receives the frame and calls `Client::received` ([A message from a window](#a-message-from-a-window)).
 
-7. **`Client::received`, `FromPlugin::Change`** (cli/src/server/client.rs). Ignores the change (`Ok(None)`, and no `settled` is sent) when the client has not joined (`Live` or `Resuming`) or the mode is `files`. Otherwise calls `change::proposal`.
+7. **`Client::received`, `FromPlugin::Part` and `FromPlugin::Change`** (cli/src/server/client.rs). A `part` appends its payload to the client's `parts`, first emptying them when they were kept for another `seq`. A `change` takes the parts kept for its `seq` as its payload (`Client::delivered`) and empties them. It then ignores the change (`Ok(None)`, and no `settled` is sent) when the client has not joined (`Live` or `Resuming`) or the mode is `files`. Otherwise calls `change::proposal`.
 
-8. **`change::proposal(change, payload, tree)`** (server/change.rs). Builds the [proposal](#proposal): a [patch](#patch) against the plugin's [base](#base), the [fragment](#fragment) holding the copies, and a [receipt](#receipt) of the provisional ids.
+8. **`change::proposal(change, payload, tree)`** (server/change.rs). Builds the [proposal](#proposal): a [patch](#patch) against the plugin's [base](#base), the [fragment](#fragment) holding what was delivered, and a [receipt](#receipt) of the node at each position.
 
    <details>
    <summary><code>proposal(change, payload, tree):</code></summary>
 
    ```text
    proposal(change, payload, tree):
-       fragment = Fragment::empty() if payload is empty
-                  else binary::fragment(binary::read(payload)?)
-       nodes = fragment.roots()                                # the copies, in payload order
-       if nodes.len() != change.copies.len():
-           Err("the plugin listed a different number of copies than it sent")
-       proposed = { copy.id -> node  for each copy with copy.id < 0 }
-       pointed(target) = tree.referent(target)  if target > 0
-                         proposed[target]       otherwise
-                         Ref::none()            when neither is found
-       for (copy, node) in zip(change.copies, nodes):
-           for (property, target) in copy.refs: node.properties[property] = Ref(pointed(target))
-           match (copy.id > 0, copy.parent):
-               (true, _)                 -> pairs += Pair { id: copy.id, node }
-               (false, Some(p)) if p > 0 -> patch.added += Added { parent: p, root: node }
-               (false, Some(p))          -> if proposed[p]: fragment.dom.transfer_within(node, proposed[p])
-               (false, None)             -> nothing
-       pairs.retain(tree.holds(pair.id))
+       carriers = the positions named by change.updated[].carrier
+       stitched = segments::stitched(payload, change.delivery, alone = carriers)?     # see Segments
+       at = stitched.at                                        # the node at each position
+       fragment = binary::fragment(stitched.read)
+       pointed(address) = at[its position]        if address < 0
+                          tree.referent(address)  if address > 0
+                          Ref::none()             when neither is found
+       for { from, property, to } in change.delivery.refs:     # from is always a position
+           at[from].properties[property] = Ref(pointed(to))
+       for (piece, root) in zip(change.delivery.pieces, stitched.pieces):
+           if piece.under > 0: patch.added += Added { parent: piece.under, root }
+       pairs = [Pair { id, node: at[carrier] } for { id, carrier } in change.updated if tree.holds(id)]
        patch.updated = compare_alone(tree, pairs, fragment).toward_tree(tree, fragment).updated
        patch.removed = [id for id in change.removed if id > 0]
-       patch.moved   = [Moved { id, parent: Known(p) if p > 0 else Added(proposed[p]) }
-                        for (id, p) in change.moved if id > 0 and (p > 0 or proposed has p)]
+       patch.moved   = [Moved { id, parent: Known(p) if p > 0 else Added(at[position of p]) }
+                        for (id, p) in change.moved if id > 0 and p resolves]
        return Proposal { base: change.base, patch, fragment,
-                         receipt: Receipt::Live(Proposed { seq: change.seq, ids: proposed as pairs }) }
+                         receipt: Receipt::Live(Proposed { seq: change.seq,
+                                                           at: at, with none at each carrier's position }) }
    ```
 
    </details>
 
-   - A `binary::read` error ends `received` with that error. `binary::fragment` marks each [lost](#lost) property [unknown](#unknown-properties) on every fragment instance of its class.
-   - A new instance under another new instance is moved under its parent's node inside the fragment, so each new subtree is one `Added` whose root's parent is a real id.
-   - A copy of an existing instance is compared alone, without children ([Comparing the tree with a fragment](#comparing-the-tree-with-a-fragment)). Only the `updated` steps of the result are kept.
+   - A refusal of `segments::stitched` or a `binary::read` error ends `received` with that error, which drops the window. `binary::fragment` marks each [lost](#lost) property [unknown](#unknown-properties) on every fragment instance of its class.
+   - `stitched` has already moved each piece under the node its `under` names when that is a position, so each new subtree is one `Added`: the piece whose `under` is an id. A carrier's piece has `under` 0 and is added nowhere.
+   - A carrier is compared alone, without children ([Comparing the tree with a fragment](#comparing-the-tree-with-a-fragment)). Only the `updated` steps of the result are kept.
 
 9. **`Files::fitted(tree, &mut patch)`** (cli/src/files/write.rs), called by `heard` before acceptance. Removes from the patch what the files cannot hold, and returns `Fitted { rejected, notes }`. The rules are in [What Studio may not change](#what-studio-may-not-change).
 
@@ -3328,33 +3413,38 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
             Rename { id }           -> restored.updated += SentUpdate { id, renamed: true, properties: [] }
             Removal { id }          -> restored.added += id
             Move { id }             -> restored.moved += (id, tree.parent(id))   if it has one
-            Addition { root, name } -> restored.destroyed += the provisional id whose node is root
+            Addition { root, name } -> restored.destroyed += the address of the position whose node is root
                                        gone += name
             Missing { .. }          -> nothing
         frames = outgoing::patch(restored, now, tree)     # one `patch` message, or none when it is empty
         frames += settled { seq: proposed.seq,
-                            ids: [(provisional, tree.id_of(node) or 0) for (provisional, node) in proposed.ids] }
+                            ids: runs([tree.id_of(node) or 0 for node in proposed.at]) }   # 0 at a carrier
         send frames; answered = Answered { seq, frames }  # sent again if the window resumes without them
         for name in gone: notice warn "<name> was added under an instance that is gone, so it was removed"
     ```
 
-    The restoration goes before `settled` because the window finds what it added by provisional id only until `settled` unbinds it: `outgoing` lists `destroyed` after the real ids in the patch's `removed`. Since `Apply` moves before it removes, an existing instance moved into a destroyed addition is moved back out first (its `Move` was rejected too, its new parent having never entered the tree).
+    The restoration goes before `settled` because the window finds what it added by address only until `settled` unbinds it: `outgoing` lists `destroyed` after the ids in the patch's `removed`. Since `Apply` moves before it removes, an existing instance moved into a destroyed addition is moved back out first (its `Move` was rejected too, its new parent having never entered the tree).
 
-    A new instance gets its real id when acceptance added its node to the tree (nodes keep their referents when moved into the tree), and `0` when its step was dropped by `fitted` or by `accept`. The restoration is an ordinary `patch` at revision `now`, carrying the tree's values: a restored removal re-sends the whole subtree with its existing ids, a restored move names the tree's parent ([The patch message](#the-patch-message)).
+    A new instance gets its id when acceptance added its node to the tree (nodes keep their referents when moved into the tree), and `0` when its step was dropped by `fitted` or by `accept`. The restoration is an ordinary `patch` at revision `now`, carrying the tree's values: a restored removal re-sends the whole subtree with its existing ids, a restored move names the tree's parent ([The patch message](#the-patch-message)).
 
 12. **`Capture.settled(message)`**, via `handlers.settled` in Session.luau.
 
     ```text
     settled(message):
-        for (provisional, real) in message.ids:
-            instance = provisional table[provisional]; remove that entry
-            if instance and binding.id(instance) == provisional:
-                if real > 0: binding.bind(real, instance) else: binding.unbind(instance)
-        for (provisional, real) in message.ids:
-            instance = binding.instance(real)
-            if instance: binding.settle(instance); binding.settle each bound child of it
-        if awaiting == message.seq: awaiting = nil; inFlight = nil      # the next flush may run
+        flight = inFlight; return unless flight.seq == message.seq
+        scheduler.begin(0.008)
+        for position, id in Runs.expand(message.ids):          # breathing after each
+            instance = flight.sent.instances[position]
+            if instance and it is still bound to that position's address:
+                if id > 0: binding.rebind(instance, id, the id of the parent it was walked under,
+                                          or of its Parent for a root)    # one step: new id, parent recorded
+                else:      binding.unbind(instance)
+        for instance in flight.movedUnderSent: binding.settle(instance) if it is bound
+        awaiting = nil; inFlight = nil                          # the next flush may run
+        drain.waiting = now - flight.sentAt; drain.finished = now
     ```
+
+    Settling an instance records its parent's id, which is why one moved under a new instance is settled again here: its parent had only an address when `takeMoves` settled it.
 
     An instance answered with `0` that the restoration did not destroy (one `fitted` dropped) stays in Studio, unbound: later edits to it are not captured, and instances added under it are not taken.
 
@@ -3382,12 +3472,13 @@ Header (JSON), as `FromPlugin::Change(wire::Change)` (cli/src/wire.rs):
 | `base` | [revision](#revision) | The last revision the plugin got from `bind` or `patch`. `settled` carries no revision, so the base does not move on the plugin's own accepted changes. Used by `Core::accept` to find what other origins changed since. |
 | `seq` | integer | The flush's sequence number, counting up from 1 for the life of the plugin. Echoed in `settled`. |
 | `removed` | `[id]` | The topmost bound instance of each removed subtree. Non-positive ids are ignored by the CLI. |
-| `moved` | `[[id, parent]]` | A bound instance and its new parent's id; the parent may be a provisional id from the same change. Moves of non-positive ids are ignored. |
-| `copies` | `[{ id, parent?, refs }]` | One per instance in the payload, in payload order. `id`: the bound id, or a provisional id (negative) for a new instance. `parent`: present only for a new instance, the id (real or provisional) of its parent. `refs`: `[[property, id]]` for each reference property of the class, `id` real, provisional or `0`. |
+| `moved` | `[[id, parent]]` | A bound instance and the [address](#address) of its new parent, which may be a position of the same change. Moves of non-positive ids are ignored. |
+| `updated` | `[{ id, carrier }]` | One per changed instance: its id and the [position](#position) of its [carrier](#carrier). |
+| `delivery` | [delivery](#delivery) | The new instances at positions `0 .. `, then the carriers. A piece's `under` is its parent's address: an id for the root of a new subtree, a position for a piece cut out of one, 0 for a carrier. A ref's `from` is a position; its `to` is an id, a position or 0. |
 
-Every list defaults to empty and `parent` to absent when missing, so Luau's empty tables decode as nothing (the unit test `what_luau_sends_for_an_empty_table_reads_as_nothing`).
+Every list defaults to empty when missing, so Luau's empty tables decode as nothing (the unit test `what_luau_sends_for_an_empty_table_reads_as_nothing`).
 
-Payload: the bytes `SerializeInstancesAsync` returns for the copies, a binary model whose top-level instances are the copies in the order of `copies`; empty when there are no copies.
+Payload: none of its own. It is the payloads of the [`part`](#part) frames sent ahead of it with its `seq`, joined in order: one binary model per segment, as `SerializeInstancesAsync` returned it.
 
 The answer, `ToPlugin::Settled`:
 
@@ -3395,7 +3486,7 @@ The answer, `ToPlugin::Settled`:
 | --- | --- |
 | `type` | `"settled"` |
 | `seq` | The change's `seq`. The plugin clears `awaiting` only when it matches. |
-| `ids` | `[[provisional, real]]` for every provisional id in the change, in no particular order; `real` is `0` when the instance did not enter the tree. |
+| `ids` | [Runs](#runs): the id of the instance at each position of the change's delivery; `0` at a carrier's position and where the instance did not enter the tree. |
 
 Invariant: every `change` that `received` processes is answered by exactly one `settled`, even when nothing was accepted. The plugin relies on it: until it arrives, `flush` sends nothing.
 
@@ -3844,7 +3935,23 @@ The JSON object at the start of a [frame](#frame). Its `type` names the message;
 
 #### payload
 
-The bytes after the [header](#header): instances in Roblox's binary model format, which the header's fields refer to by position. Empty when the message carries no instances.
+The bytes after the [header](#header): instances in Roblox's binary model format, one model per [segment](#delivery), which the header's [delivery](#delivery) describes. Empty when the message carries no instances. A `fetched` or a `change` has its payload sent ahead of it in [part](#part) frames.
+
+#### part
+
+`{ type: "part", seq }`: a frame from the plugin whose payload is one segment of the `fetched` (`seq` 0) or the `change` (its `seq`) that follows. The [client](#client) joins the parts it holds for that `seq` into the message's payload; a part with another `seq` discards the ones held, which is how a flush that started again leaves nothing behind.
+
+#### delivery
+
+`wire::Delivery { count, segments, pieces, refs }`: how a message's payload holds its instances, the same in `fetched`, `change` and `patch`. `count` instances at [positions](#position) `0 .. count`; `segments`, the byte length of each separately serialized model; `pieces`, one `{ at, under }` per top-level instance of the payload, in payload order: the position it starts at and the [address](#address) of its parent; `refs`, `{ from, property, to }` by address, the references no segment holds. [Segments](#segments).
+
+#### position
+
+An instance's place in a [delivery](#delivery), counted from 0 in the order the sender walked: a parent before everything below it.
+
+#### address
+
+A number naming an instance to the other side (`wire::Address`): above 0, the id the tree holds it under; below 0, the [position](#position) `-1 - address` of the same delivery (`wire::address_of`, `wire::position_of`; `Segments.address` in the plugin, whose positions count from 1); 0, nothing.
 
 #### client
 
@@ -3890,7 +3997,7 @@ The CLI asking a window to walk its place: the [wire anchors](#wire-anchor) to w
 
 #### fetch
 
-`{ type: "fetch", wanted: [{ anchor, root, from, to }] }`: the CLI asking a joining window to send the instances at some [spans](#span) of its walks. The window answers `fetched`, whose payload holds them and whose `refs` lists their [outward references](#outward-reference).
+`{ type: "fetch", wanted: [{ anchor, root, from, to }] }`: the CLI asking a joining window to send the instances at some [spans](#span) of its walks. The window answers with [parts](#part) that hold them, then `fetched { outward, delivery }`: their [outward references](#outward-reference) and the [delivery](#delivery).
 
 #### span
 
@@ -3898,7 +4005,7 @@ The places `from` up to `to` in the plugin's walk of one root under a [wire anch
 
 #### outward reference
 
-A reference from an instance a window sent in `fetched` to one it walked but did not send, which the serialized bytes cannot hold: `{ at, property, anchor, root, place }`, where `at` counts the instances sent. The CLI sets the property to the tree instance matched at that place.
+A reference from an instance a window sent in `fetched` to one it walked but did not send, which the serialized bytes cannot hold: `{ at, property, anchor, root, place }`, where `at` is the [position](#position) of the instance sent. Nothing has an id during a join, so the target is named by its place in the walk. The CLI sets the property to the tree instance matched at that place.
 
 #### wire anchor
 
@@ -3934,7 +4041,7 @@ For one walked root, the number of kept children of each instance, in depth-firs
 
 #### receipt
 
-What `Client::settled` needs to answer its window once the proposal has been accepted: `Receipt::First(Walked)` for a first sync, `Receipt::Live(Proposed { seq, ids })` for a change.
+What `Client::settled` needs to answer its window once the proposal has been accepted: `Receipt::First(Walked)` for a first sync, `Receipt::Live(Proposed { seq, at })` for a change: the fragment node at each [position](#position) of its delivery, none at a carrier's.
 
 #### bind
 
@@ -3982,21 +4089,13 @@ What `NeverSynced.is` excludes on the Studio side: an instance with `Archivable`
 
 `Capture.luau`: the plugin's recording of edits made in Studio. Engine signals fill sets of changed, new and departed instances, and a flush every 0.2 s turns them into at most one [change message](#change-message).
 
-#### copy
-
-A childless copy of one changed instance, made with `Instance.fromExisting` and then given its `Source`, attributes and tags by hand. Copies are the [payload](#payload) of a [change message](#change-message); references travel beside them as ids.
-
-#### provisional id
-
-A negative id the plugin gives a new instance until the CLI answers. The [settled](#settled) message replaces it with the real id, or with 0 when the instance was not taken.
-
 #### change message
 
-`{ type: "change", base, seq, removed, moved, copies }`: one flush of [capture](#capture). `copies` lists, for each instance in the payload, its id (or [provisional id](#provisional-id)), its parent if it is new, and its references. Not a files [change](#change).
+`{ type: "change", base, seq, removed, moved, updated, delivery }`: one flush of [capture](#capture). The [delivery](#delivery) holds every new subtree whole, then a [carrier](#carrier) for each changed instance, which `updated` pairs with its id. Until [settled](#settled) answers, the plugin binds each new instance to the [address](#address) of its position. Not a files [change](#change).
 
 #### settled
 
-The step after an accept in which each party learns the outcome. `Files::settled` records sources and links by id. `Client::settled` answers its window: after a first sync with [bind](#bind), after a change with the `settled` message `{ seq, ids }`, which pairs each [provisional id](#provisional-id) with its real id or 0, preceded by a patch that puts back whatever was [rejected](#rejected).
+The step after an accept in which each party learns the outcome. `Files::settled` records sources and links by id. `Client::settled` answers its window: after a first sync with [bind](#bind), after a change with the `settled` message `{ seq, ids }`, which gives the id of the instance at each [position](#position) of the change's delivery, or 0, as [runs](#runs), preceded by a patch that puts back whatever was [rejected](#rejected).
 
 #### expectation
 
@@ -4004,11 +4103,11 @@ A value the plugin is about to write, recorded by `Expect.wrote(instance, proper
 
 #### scheduler
 
-`Scheduler.luau`: `breathe` yields for a frame once more than 0.004 s of work has passed since `begin` or the last yield, so walking, binding or patching a large place neither freezes Studio nor runs past its script timeout.
+`Scheduler.luau`: `breathe` yields for a frame once more than the seconds given to `begin` (0.004 by default; capture gives 0.008) have passed since `begin` or the last yield, so walking, binding or patching a large place neither freezes Studio nor runs past its script timeout.
 
 #### carrier
 
-An extra top-level instance in a patch's [payload](#payload): a copy of the tree's instance holding the properties that cannot be sent as JSON values. The plugin copies the listed properties from it, or swaps it in for the old instance when the update says `replace`.
+A childless copy of an instance that already has an id, sent as a piece of its own after the added pieces of a [delivery](#delivery), with `under` 0. In a patch: a copy of the tree's instance holding the properties that cannot be sent as JSON values; the plugin copies the listed properties from it, or swaps it in for the old instance when the update says `replace`. In a [change message](#change-message): a copy of a changed instance, made with `Instance.fromExisting` and then given its `Source`, attributes and tags by hand, which the CLI compares with the tree's instance alone.
 
 #### generation
 
