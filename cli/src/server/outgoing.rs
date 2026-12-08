@@ -85,8 +85,10 @@ pub fn patch(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
         .filter(|&id| tree.instance(id).is_some())
         .collect();
     let cut = segments::cut(tree, &added, segments::MOST_INSTANCES);
+    let mut refs: Vec<(Id, String, Id)> = Vec::new();
     let mut within: HashSet<Id> = HashSet::new();
     let mut whole_in: HashMap<Id, usize> = HashMap::new();
+    let mut delivered: Vec<i64> = Vec::new();
     for (segment, pieces) in cut.iter().enumerate() {
         for piece in pieces {
             let ids = if piece.alone {
@@ -98,10 +100,11 @@ pub fn patch(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
                 whole_in.extend(ids.iter().map(|&id| (id, segment)));
             }
             within.extend(&ids);
-            patch.added.push(wire::AddedOut {
-                parent: tree.parent(piece.id).unwrap_or_default(),
-                ids: wire::runs(&ids.iter().map(|&id| id as i64).collect::<Vec<i64>>()),
+            patch.delivery.pieces.push(wire::Placed {
+                at: delivered.len(),
+                under: tree.parent(piece.id).unwrap_or_default() as wire::Address,
             });
+            delivered.extend(ids.iter().map(|&id| id as i64));
         }
     }
     for &id in &within {
@@ -115,15 +118,14 @@ pub fn patch(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
                     .get(&id)
                     .is_some_and(|segment| whole_in.get(&target) == Some(segment))
             {
-                patch.refs.push((id, property.to_string(), target));
+                refs.push((id, property.to_string(), target));
             }
         }
     }
-    patch.refs.sort();
+    refs.sort();
 
     let mut parts: Vec<Part> = cut.iter().map(|pieces| part_of(tree, pieces)).collect();
     let mut carriers = Part::new();
-    let mut carried = patch.added.len();
 
     for update in &sent.updated {
         let Some(instance) = tree.instance(update.id) else {
@@ -176,7 +178,7 @@ pub fn patch(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
                 }
                 Variant::Ref(target) => {
                     let target = tree.id_of(*target).unwrap_or_default();
-                    patch.refs.push((update.id, property.to_string(), target));
+                    refs.push((update.id, property.to_string(), target));
                 }
                 _ if known
                     && !reflection::plugin_can_write(class, &property)
@@ -207,8 +209,12 @@ pub fn patch(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
                         .map(|(name, value)| (*name, value.clone())),
                 );
             let holder = carriers.dom.root_ref();
-            out.carrier = Some(carried);
-            carried += 1;
+            out.carrier = Some(delivered.len());
+            patch.delivery.pieces.push(wire::Placed {
+                at: delivered.len(),
+                under: 0,
+            });
+            delivered.push(0);
             carriers.roots.push(carriers.dom.insert(holder, copy));
         }
         if out.replace {
@@ -216,7 +222,7 @@ pub fn patch(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
                 if let Variant::Ref(target) = value
                     && let Some(target) = tree.id_of(*target)
                 {
-                    patch.refs.push((update.id, property.to_string(), target));
+                    refs.push((update.id, property.to_string(), target));
                 }
             }
         }
@@ -230,19 +236,29 @@ pub fn patch(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
         .collect();
     for &target in &replaced {
         for (referrer, property) in tree.referrers(target) {
-            patch.refs.push((referrer, property.to_string(), target));
+            refs.push((referrer, property.to_string(), target));
         }
     }
     if !replaced.is_empty() {
-        patch.refs.sort();
-        patch.refs.dedup();
+        refs.sort();
+        refs.dedup();
     }
+    patch.delivery.refs = refs
+        .into_iter()
+        .map(|(from, property, to)| wire::Pointed {
+            from: from as wire::Address,
+            property,
+            to: to as wire::Address,
+        })
+        .collect();
+    patch.delivery.count = delivered.len();
+    patch.ids = wire::runs(&delivered);
 
     let nothing = patch.removed.is_empty()
-        && patch.added.is_empty()
+        && patch.delivery.pieces.is_empty()
         && patch.moved.is_empty()
         && patch.updated.is_empty()
-        && patch.refs.is_empty();
+        && patch.delivery.refs.is_empty();
     if nothing {
         return None;
     }
@@ -250,7 +266,7 @@ pub fn patch(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     for part in parts.iter().filter(|part| !part.roots.is_empty()) {
         let written = binary::write(&part.dom, &part.roots, Packing::Plain).ok()?;
-        patch.segments.push(written.len());
+        patch.delivery.segments.push(written.len());
         bytes.extend(written);
     }
     Some(wire::encoded(&ToPlugin::Patch(patch), &bytes))
@@ -371,16 +387,20 @@ mod tests {
 
         let frame: wire::Frame<Value> = wire::decoded(&patch(&sent, 1, &tree).unwrap()).unwrap();
 
-        let added = frame.header["added"].as_array().unwrap();
-        let parents: Vec<i64> = added
+        let delivery = &frame.header["delivery"];
+        let pieces = delivery["pieces"].as_array().unwrap();
+        let parents: Vec<i64> = pieces
             .iter()
-            .map(|added| added["parent"].as_i64().unwrap())
+            .map(|piece| piece["under"].as_i64().unwrap())
             .collect();
         let game = tree.parent(big).unwrap() as i64;
         let big_id = big as i64;
         assert_eq!(parents, [game, big_id, big_id, big_id]);
-        assert_eq!(added[0]["ids"], json!([big, 1]));
-        let lengths: Vec<usize> = frame.header["segments"]
+        assert_eq!(pieces[0]["at"], 0);
+        assert_eq!(pieces[1]["at"], 1);
+        assert_eq!(frame.header["ids"][0], big);
+        assert_eq!(delivery["count"], tree.subtree(big).len());
+        let lengths: Vec<usize> = delivery["segments"]
             .as_array()
             .unwrap()
             .iter()
@@ -407,10 +427,10 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(
-            frame.header["refs"],
+            delivery["refs"],
             json!([
-                [id("A.ToFar"), "Value", id("C.Far")],
-                [id("A.ToBig"), "Value", big],
+                { "from": id("A.ToFar"), "property": "Value", "to": id("C.Far") },
+                { "from": id("A.ToBig"), "property": "Value", "to": big },
             ])
         );
     }
@@ -570,17 +590,13 @@ mod tests {
         let frame: wire::Frame<Value> = wire::decoded(&patch(&sent, 1, &tree).unwrap()).unwrap();
 
         assert_eq!(frame.header["updated"][0]["replace"], true);
-        let refs = frame.header["refs"].as_array().unwrap();
-        assert!(refs.contains(&json!([
-            named(&tree, "game.Workspace.Spare"),
-            "Value",
-            wheel
-        ])));
-        assert!(refs.contains(&json!([
-            named(&tree, "game.Workspace.Car"),
-            "PrimaryPart",
-            wheel
-        ])));
+        let refs = frame.header["delivery"]["refs"].as_array().unwrap();
+        assert!(refs.contains(&json!({
+            "from": named(&tree, "game.Workspace.Spare"), "property": "Value", "to": wheel
+        })));
+        assert!(refs.contains(&json!({
+            "from": named(&tree, "game.Workspace.Car"), "property": "PrimaryPart", "to": wheel
+        })));
     }
 
     #[test]

@@ -217,18 +217,11 @@ pub fn arrived(
     payload: &[u8],
     tree: &Tree,
 ) -> Result<Arrived, String> {
-    let mut fragment = if payload.is_empty() {
-        Fragment::empty()
-    } else {
-        binary::fragment(segments::stitched(
-            payload,
-            &upload.segments,
-            &upload.pieces,
-        )?)
-    };
+    let stitched = segments::stitched(payload, &upload.delivery, &HashSet::new())?;
+    let sent: Vec<Ref> = stitched.at;
+    let mut fragment = binary::fragment(stitched.read);
 
     let mut nodes = fragment.roots().into_iter();
-    let mut sent: Vec<Ref> = Vec::new();
     let mut read: HashMap<(Id, usize), Vec<Option<Ref>>> = HashMap::new();
     let mut anchored = Vec::new();
     for differing in &matching.differing {
@@ -259,7 +252,6 @@ pub fn arrived(
                     places[place] = Some(node);
                     place += 1;
                 }
-                sent.extend(&walk);
                 roots.push(node);
             }
         }
@@ -271,16 +263,17 @@ pub fn arrived(
     if nodes.next().is_some() {
         return Err("the plugin sent more instances than it was asked for".to_string());
     }
-    for across in &upload.across {
-        if let (Some(&node), Some(&target)) = (sent.get(across.at), sent.get(across.to))
+    let delivered = |address: wire::Address| wire::position_of(address).and_then(|at| sent.get(at));
+    for reference in &upload.delivery.refs {
+        if let (Some(&node), Some(&target)) = (delivered(reference.from), delivered(reference.to))
             && let Some(instance) = fragment.dom.get_by_ref_mut(node)
         {
             instance
                 .properties
-                .insert(across.property.as_str().into(), Variant::Ref(target));
+                .insert(reference.property.as_str().into(), Variant::Ref(target));
         }
     }
-    for outward in &upload.refs {
+    for outward in &upload.outward {
         let target = matching
             .anchors
             .iter()

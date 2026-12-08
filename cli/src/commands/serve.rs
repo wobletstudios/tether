@@ -609,7 +609,14 @@ mod tests {
             ] }] }),
             &[],
         );
-        says(session, json!({ "type": "fetched", "refs": [] }), &payload);
+        says(
+            session,
+            json!({
+                "type": "fetched",
+                "delivery": wire::delivery_of(&dom, &[(dom.root_ref(), 0)], payload.len()),
+            }),
+            &payload,
+        );
     }
 
     fn shared_in_studio() -> InstanceBuilder {
@@ -691,13 +698,15 @@ mod tests {
                 .with_property("Anchored", true),
         );
         let base = session.core.journal.revision();
+        let payload = binary::write(&copy, &[copy.root_ref()], Packing::Plain).unwrap();
         says(
             &mut session,
             json!({
                 "type": "change", "base": base, "seq": 1,
-                "copies": [{ "id": brick, "refs": [] }]
+                "updated": [{ "id": brick, "carrier": 0 }],
+                "delivery": { "count": 1, "segments": [payload.len()], "pieces": [{ "at": 0 }] }
             }),
-            &binary::write(&copy, &[copy.root_ref()], Packing::Plain).unwrap(),
+            &payload,
         );
         session
             .files
@@ -792,13 +801,15 @@ mod tests {
                 .with_property("Anchored", true),
         );
         let base = session.core.journal.revision();
+        let payload = binary::write(&copy, &[copy.root_ref()], Packing::Plain).unwrap();
         says(
             &mut session,
             json!({
                 "type": "change", "base": base, "seq": 1,
-                "copies": [{ "id": brick, "refs": [] }]
+                "updated": [{ "id": brick, "carrier": 0 }],
+                "delivery": { "count": 1, "segments": [payload.len()], "pieces": [{ "at": 0 }] }
             }),
-            &binary::write(&copy, &[copy.root_ref()], Packing::Plain).unwrap(),
+            &payload,
         );
         session.write_what_is_due();
         let while_waiting = anchored();
@@ -834,13 +845,15 @@ mod tests {
                 .with_name("Maths")
                 .with_property("Source", "return 11\n"),
         );
+        let payload = binary::write(&copy, &[copy.root_ref()], Packing::Plain).unwrap();
         says(
             &mut session,
             json!({
                 "type": "change", "base": base, "seq": 1,
-                "copies": [{ "id": maths, "refs": [] }]
+                "updated": [{ "id": maths, "carrier": 0 }],
+                "delivery": { "count": 1, "segments": [payload.len()], "pieces": [{ "at": 0 }] }
             }),
-            &binary::write(&copy, &[copy.root_ref()], Packing::Plain).unwrap(),
+            &payload,
         );
 
         let notices: Vec<String> = heard(&sent)
@@ -880,7 +893,7 @@ mod tests {
             .map(|heard| heard.header["type"].as_str().unwrap())
             .collect();
         assert_eq!(kinds, ["patch", "settled", "notice"]);
-        assert_eq!(answers[0].header["added"][0]["ids"][0], shared);
+        assert_eq!(answers[0].header["ids"][0], shared);
         assert!(session.core.tree.holds(shared));
     }
 }

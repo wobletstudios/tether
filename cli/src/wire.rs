@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 8;
 
 pub const DESTROY: i64 = 0;
 pub const LEAVE_ALONE: i64 = -1;
@@ -33,6 +33,12 @@ pub enum FromPlugin {
     Tree {
         #[serde(default)]
         anchors: Vec<Uploaded>,
+    },
+    /// A stretch of the payload of the delivery that follows: of the change numbered `seq`, or
+    /// of a join's upload when zero.
+    Part {
+        #[serde(default)]
+        seq: u64,
     },
     Fetched(Fetched),
     Change(Change),
@@ -76,16 +82,67 @@ pub struct Change {
     #[serde(default)]
     pub moved: Vec<(i64, i64)>,
     #[serde(default)]
-    pub copies: Vec<Copy>,
+    pub updated: Vec<Carried>,
+    #[serde(default)]
+    pub delivery: Delivery,
 }
 
+/// An instance the tree holds whose state Studio sent again: `carrier` is the position of its
+/// copy in the delivery.
 #[derive(Debug, Deserialize, PartialEq)]
-pub struct Copy {
-    pub id: i64,
+pub struct Carried {
+    pub id: Id,
+    pub carrier: usize,
+}
+
+/// Where a delivery's instance or the tree's is found: a positive number is the id of an instance
+/// the tree holds, a negative one names the position `-1 - address` in the delivery, and zero is
+/// nothing.
+pub type Address = i64;
+
+/// The address of a position in a delivery.
+pub fn address_of(position: usize) -> Address {
+    -1 - position as i64
+}
+
+/// The position in a delivery an address names, when it names one.
+pub fn position_of(address: Address) -> Option<usize> {
+    usize::try_from(-1 - address).ok()
+}
+
+/// The instances a message carries in its payload, the same in every message that carries any:
+/// how the payload is cut into separately serialized segments, where each top-level instance of
+/// those belongs, and the references the bytes do not hold. Each instance has a position, counted
+/// from zero in the order the sender walked them, a parent before everything below it.
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Delivery {
     #[serde(default)]
-    pub parent: Option<i64>,
+    pub count: usize,
     #[serde(default)]
-    pub refs: Vec<(String, i64)>,
+    pub segments: Vec<usize>,
+    #[serde(default)]
+    pub pieces: Vec<Placed>,
+    #[serde(default)]
+    pub refs: Vec<Pointed>,
+}
+
+/// A top-level instance of a segment, in the order the segments hold them: `at` is its position
+/// and `under` the address of its parent, or nothing when the message says where it belongs. It
+/// fills the positions from `at` on with everything below it, in the order walked, skipping the
+/// positions other pieces fill.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct Placed {
+    pub at: usize,
+    #[serde(default)]
+    pub under: Address,
+}
+
+/// A reference the bytes do not hold, from one address to another.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pointed {
+    pub from: Address,
+    pub property: String,
+    pub to: Address,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -115,7 +172,7 @@ pub enum ToPlugin {
     Joined,
     Settled {
         seq: u64,
-        ids: Vec<(i64, Id)>,
+        ids: Vec<i64>,
     },
     Notice {
         level: &'static str,
@@ -158,34 +215,15 @@ pub struct Wanted {
 
 #[derive(Debug, Deserialize, PartialEq)]
 pub struct Fetched {
-    pub refs: Vec<Outward>,
     #[serde(default)]
-    pub across: Vec<Across>,
+    pub outward: Vec<Outward>,
     #[serde(default)]
-    pub segments: Vec<usize>,
-    #[serde(default)]
-    pub pieces: Vec<Placed>,
+    pub delivery: Delivery,
 }
 
-/// Where a top-level instance of an uploaded segment belongs: `at` is its position among the
-/// instances sent, `under` the position of its parent among them, or negative at the top.
-#[derive(Debug, Deserialize, PartialEq)]
-pub struct Placed {
-    pub at: usize,
-    pub under: i64,
-}
-
-/// A reference between two instances Studio sent that no one segment carried: `at` and `to`
-/// count the instances sent.
-#[derive(Debug, Deserialize, PartialEq)]
-pub struct Across {
-    pub at: usize,
-    pub property: String,
-    pub to: usize,
-}
-
-/// A reference from an instance Studio sent to one it walked but did not send, which the bytes
-/// cannot hold: `at` counts the instances sent, and the target is a place in a walk.
+/// A reference from an instance Studio sent to one it walked but did not send, which has no id
+/// yet for an address to name: `at` is the position in the delivery, and the target is a place
+/// in a walk.
 #[derive(Debug, Deserialize, PartialEq)]
 pub struct Outward {
     pub at: usize,
@@ -205,17 +243,10 @@ pub struct Bound {
 pub struct Patch {
     pub revision: Revision,
     pub removed: Vec<i64>,
-    pub added: Vec<AddedOut>,
     pub moved: Vec<(Id, Id)>,
     pub updated: Vec<UpdatedOut>,
-    pub refs: Vec<(Id, String, Id)>,
-    pub segments: Vec<usize>,
-}
-
-#[derive(Debug, Serialize, PartialEq)]
-pub struct AddedOut {
-    pub parent: Id,
     pub ids: Vec<i64>,
+    pub delivery: Delivery,
 }
 
 #[derive(Debug, Default, Serialize, PartialEq)]
@@ -307,6 +338,23 @@ pub fn is_tagged_plainly(value: &rbx_dom_weak::types::Variant) -> bool {
     )
 }
 
+/// The delivery of one segment that holds `placed` of `dom` whole, each under the address
+/// beside it, as a plugin would describe it.
+#[cfg(test)]
+pub fn delivery_of(
+    dom: &rbx_dom_weak::WeakDom,
+    placed: &[(rbx_dom_weak::types::Ref, Address)],
+    length: usize,
+) -> Value {
+    let mut count = 0;
+    let mut pieces = Vec::new();
+    for &(root, under) in placed {
+        pieces.push(serde_json::json!({ "at": count, "under": under }));
+        count += 1 + dom.descendants_of(root).skip(1).count();
+    }
+    serde_json::json!({ "count": count, "segments": [length], "pieces": pieces, "refs": [] })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,16 +386,24 @@ mod tests {
     fn what_luau_sends_for_an_empty_table_reads_as_nothing() {
         let change: FromPlugin = serde_json::from_value(json!({
             "type": "change", "base": 3, "seq": 1, "removed": [], "moved": [],
-            "copies": [{ "id": -1, "parent": 12, "refs": [] }, { "id": 40, "refs": [["PrimaryPart", -1]] }]
+            "updated": [{ "id": 40, "carrier": 1 }],
+            "delivery": {
+                "count": 2, "segments": [], "pieces": [{ "at": 0, "under": 12 }, { "at": 1 }],
+                "refs": [{ "from": -2, "property": "PrimaryPart", "to": -1 }]
+            }
         }))
         .unwrap();
 
         let FromPlugin::Change(change) = change else {
             panic!("not a change");
         };
-        assert_eq!(change.copies[0].parent, Some(12));
-        assert_eq!(change.copies[1].parent, None);
-        assert_eq!(change.copies[1].refs, [("PrimaryPart".to_string(), -1)]);
+        assert_eq!(change.delivery.pieces[0].under, 12);
+        assert_eq!(change.delivery.pieces[1].under, 0);
+        assert_eq!(change.updated[0].carrier, 1);
+        assert_eq!(position_of(change.delivery.refs[0].from), Some(1));
+        assert_eq!(position_of(change.delivery.refs[0].to), Some(0));
+        assert_eq!(position_of(12), None);
+        assert_eq!(address_of(1), -2);
     }
 
     #[test]
@@ -365,8 +421,9 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&patch).unwrap(),
             json!({
-                "type": "patch", "revision": 4, "removed": [], "added": [], "moved": [], "refs": [],
-                "segments": [], "updated": [{ "id": 9, "source": "return 1" }]
+                "type": "patch", "revision": 4, "removed": [], "moved": [], "ids": [],
+                "delivery": { "count": 0, "segments": [], "pieces": [], "refs": [] },
+                "updated": [{ "id": 9, "source": "return 1" }]
             })
         );
     }

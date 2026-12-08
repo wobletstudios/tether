@@ -46,6 +46,15 @@ pub struct Client {
     asked: Vec<Id>,
     built_at: Option<Revision>,
     answered: Option<Answered>,
+    parts: Parts,
+}
+
+/// The payload a window has sent ahead of the delivery numbered `seq`. A window that starts a
+/// change again numbers it anew, which drops what it sent for the one it gave up.
+#[derive(Default)]
+struct Parts {
+    seq: u64,
+    bytes: Vec<u8>,
 }
 
 enum State {
@@ -76,9 +85,11 @@ pub enum Receipt {
     Live(Proposed),
 }
 
+/// A live window's change awaiting its answer: the instance at each position of its delivery, or
+/// none where the position held a copy of an instance the tree already had.
 pub struct Proposed {
     pub seq: u64,
-    pub ids: Vec<(i64, Ref)>,
+    pub at: Vec<Option<Ref>>,
 }
 
 impl Mode {
@@ -100,7 +111,21 @@ impl Client {
             asked: Vec::new(),
             built_at: None,
             answered: None,
+            parts: Parts::default(),
         }
+    }
+
+    /// The whole payload of the delivery numbered `seq`: the parts the window sent ahead of the
+    /// message, then the message's own.
+    fn delivered(&mut self, seq: u64, last: Vec<u8>) -> Vec<u8> {
+        let parts = std::mem::take(&mut self.parts);
+        let mut payload = if parts.seq == seq {
+            parts.bytes
+        } else {
+            Vec::new()
+        };
+        payload.extend(last);
+        payload
     }
 
     pub fn origin(&self) -> Origin {
@@ -201,10 +226,21 @@ impl Client {
                 Ok(None)
             }
             FromPlugin::Tree { .. } => Err("the plugin sent a tree nobody asked for".to_string()),
+            FromPlugin::Part { seq } => {
+                if self.parts.seq != seq {
+                    self.parts = Parts {
+                        seq,
+                        bytes: Vec::new(),
+                    };
+                }
+                self.parts.bytes.extend(frame.payload);
+                Ok(None)
+            }
             FromPlugin::Fetched(upload) => {
+                let payload = self.delivered(0, frame.payload);
                 match std::mem::replace(&mut self.state, State::Settling) {
                     State::Fetching(fetching) => {
-                        self.fetched(*fetching, &upload, &frame.payload, tree, journal, &setting)
+                        self.fetched(*fetching, &upload, &payload, tree, journal, &setting)
                     }
                     _ => Err("the plugin sent instances nobody asked for".to_string()),
                 }
@@ -212,17 +248,20 @@ impl Client {
             FromPlugin::Change(change) => {
                 crate::commands::trace::line(|| {
                     format!(
-                        "Studio {} sent: {} removed, {:?} moved, {} copies",
+                        "Studio {} sent: {} removed, {:?} moved, {} updated, {} instances in {} pieces",
                         self.number,
                         change.removed.len(),
                         change.moved,
-                        change.copies.len()
+                        change.updated.len(),
+                        change.delivery.count,
+                        change.delivery.pieces.len()
                     )
                 });
+                let payload = self.delivered(change.seq, frame.payload);
                 if !self.has_joined() || setting.mode == Mode::Files {
                     return Ok(None);
                 }
-                change::proposal(change, &frame.payload, tree).map(Some)
+                change::proposal(change, &payload, tree).map(Some)
             }
             FromPlugin::Applied { .. } => Ok(None),
         }
@@ -232,8 +271,8 @@ impl Client {
     /// tree refused, destroys what it added that the tree could not take, and gives its new
     /// instances their ids.
     pub fn settled(&mut self, receipt: Receipt, tree: &Tree, rejected: &[Rejected], now: Revision) {
-        let provisional: &[(i64, Ref)] = match &receipt {
-            Receipt::Live(proposed) => &proposed.ids,
+        let delivered: &[Option<Ref>] = match &receipt {
+            Receipt::Live(proposed) => &proposed.at,
             Receipt::First(_) => &[],
         };
         let mut restored = Sent::default();
@@ -256,10 +295,10 @@ impl Client {
                     .extend(tree.parent(*id).map(|parent| (*id, parent))),
                 Rejected::Addition { root, name } => {
                     restored.destroyed.extend(
-                        provisional
+                        delivered
                             .iter()
-                            .filter(|&&(_, node)| node == *root)
-                            .map(|&(id, _)| id),
+                            .position(|&node| node == Some(*root))
+                            .map(wire::address_of),
                     );
                     gone.push(name);
                 }
@@ -288,18 +327,18 @@ impl Client {
                 self.joined();
             }
             Receipt::Live(proposed) => {
-                // The window finds what it added by provisional id only until `settled` arrives.
-                let ids = proposed
-                    .ids
+                // The window finds what it added by address only until `settled` arrives.
+                let ids: Vec<i64> = proposed
+                    .at
                     .iter()
-                    .map(|&(proposed, node)| (proposed, tree.id_of(node).unwrap_or(0)))
+                    .map(|node| node.and_then(|node| tree.id_of(node)).unwrap_or(0) as i64)
                     .collect();
                 let mut frames: Vec<Vec<u8>> =
                     outgoing::patch(&restored, now, tree).into_iter().collect();
                 frames.push(wire::encoded(
                     &ToPlugin::Settled {
                         seq: proposed.seq,
-                        ids,
+                        ids: wire::runs(&ids),
                     },
                     &[],
                 ));
@@ -762,7 +801,7 @@ mod tests {
                 &[],
             );
             assert_eq!(kinds(&asked), ["fetch"]);
-            self.says(json!({ "type": "fetched", "refs": [] }), &payload)
+            self.says(fetched(&fragment.dom, &payload), &payload)
         }
 
         fn id(&self, path: &str) -> Id {
@@ -814,11 +853,28 @@ mod tests {
                     .with_property("Anchored", anchored),
             );
             let payload = binary::write(&copies, &[copies.root_ref()], Packing::Plain).unwrap();
-            self.says(
-                json!({ "type": "change", "base": base, "seq": seq, "copies": [{ "id": brick, "refs": [] }] }),
-                &payload,
-            )
+            self.says(carried(brick, base, seq, &payload), &payload)
         }
+    }
+
+    fn top(dom: &WeakDom) -> Vec<(Ref, wire::Address)> {
+        dom.root()
+            .children()
+            .iter()
+            .map(|&root| (root, 0))
+            .collect()
+    }
+
+    fn fetched(dom: &WeakDom, payload: &[u8]) -> Value {
+        json!({ "type": "fetched", "delivery": wire::delivery_of(dom, &top(dom), payload.len()) })
+    }
+
+    fn carried(id: Id, base: Revision, seq: u64, payload: &[u8]) -> Value {
+        json!({
+            "type": "change", "base": base, "seq": seq,
+            "updated": [{ "id": id, "carrier": 0 }],
+            "delivery": { "count": 1, "segments": [payload.len()], "pieces": [{ "at": 0 }] }
+        })
     }
 
     fn shape(fragment: &Fragment, root: Ref) -> Vec<usize> {
@@ -896,7 +952,7 @@ mod tests {
         assert_eq!(kinds(&heard), ["bind", "patch", "joined"]);
         let shared = window.id(SHARED) as i64;
         assert_eq!(heard[0].header["anchors"][0]["roots"], json!([[shared, 3]]));
-        assert_eq!(heard[1].header["added"], json!([]));
+        assert_eq!(heard[1].header["delivery"]["pieces"], json!([]));
         assert_eq!(
             heard[1].header["updated"],
             json!([{ "id": window.id("game.Lighting"), "values": { "Brightness": { "Float32": 3.0 } } }])
@@ -929,9 +985,10 @@ mod tests {
         );
         let patch = &heard[1].header;
         assert_eq!(
-            patch["added"],
-            json!([{ "parent": window.id(SHARED), "ids": [brick, 1] }])
+            patch["delivery"]["pieces"],
+            json!([{ "at": 0, "under": window.id(SHARED) }])
         );
+        assert_eq!(patch["ids"], json!([brick, 1]));
         assert_eq!(
             patch["updated"][1],
             json!({ "id": maths, "source": "return 1" })
@@ -985,7 +1042,7 @@ mod tests {
                 .name
                 != "Brick")
         );
-        assert_eq!(heard[1].header["added"], json!([]));
+        assert_eq!(heard[1].header["delivery"]["pieces"], json!([]));
     }
 
     #[test]
@@ -1002,7 +1059,7 @@ mod tests {
             heard[0].header["anchors"][0]["roots"],
             json!([[window.id(SHARED), 1, -1, 1, maths, 1]])
         );
-        assert_eq!(heard[1].header["added"], json!([]));
+        assert_eq!(heard[1].header["delivery"]["pieces"], json!([]));
         assert!(window.core.tree.holds(brick));
         assert_eq!(window.core.journal.revision(), 0);
     }
@@ -1155,7 +1212,7 @@ mod tests {
         );
 
         let problem = window
-            .received(json!({ "type": "fetched", "refs": [] }), &payload)
+            .received(fetched(&dom, &payload), &payload)
             .err()
             .unwrap();
 
@@ -1207,7 +1264,7 @@ mod tests {
         );
         let payload = binary::write(&dom, dom.root().children(), Packing::Plain).unwrap();
 
-        let heard = window.says(json!({ "type": "fetched", "refs": [] }), &payload);
+        let heard = window.says(fetched(&dom, &payload), &payload);
 
         assert_eq!(kinds(&heard), ["bind", "patch", "joined"]);
         let maths = window.id(&format!("{SHARED}.Maths"));
@@ -1217,9 +1274,10 @@ mod tests {
         );
         let brick = window.id(&format!("{SHARED}.Brick"));
         assert_eq!(
-            heard[1].header["added"],
-            json!([{ "parent": window.id(SHARED), "ids": [brick, 1] }])
+            heard[1].header["delivery"]["pieces"],
+            json!([{ "at": 0, "under": window.id(SHARED) }])
         );
+        assert_eq!(heard[1].header["ids"], json!([brick, 1]));
     }
 
     #[test]
@@ -1237,9 +1295,11 @@ mod tests {
         let payload = binary::write(&dom, dom.root().children(), Packing::Plain).unwrap();
         let storage = window.id("game.ReplicatedStorage");
         window.says(
-            json!({ "type": "fetched", "refs": [
-                { "at": 0, "property": "Value", "anchor": storage, "root": 0, "place": 1 }
-            ] }),
+            json!({
+                "type": "fetched",
+                "outward": [{ "at": 0, "property": "Value", "anchor": storage, "root": 0, "place": 1 }],
+                "delivery": wire::delivery_of(&dom, &top(&dom), payload.len()),
+            }),
             &payload,
         );
 
@@ -1266,7 +1326,7 @@ mod tests {
             &mut Fragment::empty(),
         );
 
-        let heard = window.says(json!({ "type": "fetched", "refs": [] }), &[]);
+        let heard = window.says(json!({ "type": "fetched" }), &[]);
 
         assert_eq!(kinds(&heard), ["pull"]);
     }
@@ -1293,12 +1353,17 @@ mod tests {
             json!({
                 "type": "change", "base": window.core.journal.revision(), "seq": 4,
                 "removed": [window.id(&format!("{SHARED}.Maths"))],
-                "moved": [[brick, -1]],
-                "copies": [
-                    { "id": brick, "refs": [] },
-                    { "id": -1, "parent": window.id(SHARED), "refs": [["PrimaryPart", brick]] },
-                    { "id": -2, "parent": -1, "refs": [] }
-                ]
+                "moved": [[brick, -2]],
+                "updated": [{ "id": brick, "carrier": 0 }],
+                "delivery": {
+                    "count": 3, "segments": [payload.len()],
+                    "pieces": [
+                        { "at": 0 },
+                        { "at": 1, "under": window.id(SHARED) },
+                        { "at": 2, "under": -2 }
+                    ],
+                    "refs": [{ "from": -2, "property": "PrimaryPart", "to": brick }]
+                }
             }),
             &payload,
         );
@@ -1307,9 +1372,10 @@ mod tests {
         let inside = window.id(&format!("{SHARED}.Group.Inside"));
         assert_eq!(kinds(&heard), ["settled"]);
         assert_eq!(heard[0].header["seq"], 4);
-        let mut ids = heard[0].header["ids"].as_array().unwrap().clone();
-        ids.sort_by_key(|pair| -pair[0].as_i64().unwrap());
-        assert_eq!(ids, [json!([-1, group]), json!([-2, inside])]);
+        assert_eq!(
+            heard[0].header["ids"],
+            json!(wire::runs(&[0, group as i64, inside as i64]))
+        );
         let tree = &window.core.tree;
         assert_eq!(tree.path(brick), format!("{SHARED}.Group.Brick"));
         assert_eq!(
@@ -1321,6 +1387,34 @@ mod tests {
             Variant::Ref(tree.referent(brick).unwrap())
         );
         assert_eq!(tree.children(window.id(SHARED)), [group]);
+    }
+
+    #[test]
+    fn the_parts_sent_ahead_of_a_change_are_its_payload_unless_the_change_was_started_again() {
+        let mut window = window(Authority::Studio);
+        window.hello();
+        window.uploads(vec![shared()]);
+        let shared = window.id(SHARED);
+        let lamp = WeakDom::new(InstanceBuilder::new("Part").with_name("Lamp"));
+        let payload = binary::write(&lamp, &[lamp.root_ref()], Packing::Plain).unwrap();
+        let (first, rest) = payload.split_at(payload.len() / 2);
+
+        window.says(json!({ "type": "part", "seq": 6 }), b"given up");
+        window.says(json!({ "type": "part", "seq": 7 }), first);
+        window.says(json!({ "type": "part", "seq": 7 }), rest);
+        let heard = window.says(
+            json!({
+                "type": "change", "base": window.core.journal.revision(), "seq": 7,
+                "delivery": {
+                    "count": 1, "segments": [payload.len()], "pieces": [{ "at": 0, "under": shared }]
+                }
+            }),
+            &[],
+        );
+
+        let lamp = window.id(&format!("{SHARED}.Lamp"));
+        assert_eq!(kinds(&heard), ["settled"]);
+        assert_eq!(heard[0].header["ids"], json!([lamp, 1]));
     }
 
     #[test]
@@ -1353,10 +1447,7 @@ mod tests {
         );
         let payload = binary::write(&copies, &[copies.root_ref()], Packing::Plain).unwrap();
 
-        let heard = window.says(
-            json!({ "type": "change", "base": base, "seq": 1, "copies": [{ "id": brick, "refs": [] }] }),
-            &payload,
-        );
+        let heard = window.says(carried(brick, base, 1, &payload), &payload);
 
         assert_eq!(kinds(&heard), ["patch", "settled"]);
         assert_eq!(
@@ -1387,14 +1478,16 @@ mod tests {
         let heard = window.says(
             json!({
                 "type": "change", "base": base, "seq": 2,
-                "copies": [{ "id": -1, "parent": shared, "refs": [] }]
+                "delivery": {
+                    "count": 1, "segments": [payload.len()], "pieces": [{ "at": 0, "under": shared }]
+                }
             }),
             &payload,
         );
 
         assert_eq!(kinds(&heard), ["patch", "settled", "notice"]);
         assert_eq!(heard[0].header["removed"], json!([-1]));
-        assert_eq!(heard[1].header["ids"], json!([[-1, 0]]));
+        assert_eq!(heard[1].header["ids"], json!([0, 1]));
         assert_eq!(
             heard[2].header["text"],
             "Lamp was added under an instance that is gone, so it was removed"
@@ -1537,15 +1630,18 @@ mod tests {
 
         window.says(
             json!({
-                "type": "fetched", "refs": [],
-                "across": [{ "at": 3, "property": "Value", "to": 0 }],
-                "segments": [first.len(), second.len()],
-                "pieces": [
-                    { "at": 0, "under": -1 },
-                    { "at": 1, "under": 0 },
-                    { "at": 2, "under": 0 },
-                    { "at": 3, "under": 0 },
-                ],
+                "type": "fetched",
+                "delivery": {
+                    "count": 4,
+                    "segments": [first.len(), second.len()],
+                    "pieces": [
+                        { "at": 0 },
+                        { "at": 1, "under": -1 },
+                        { "at": 2, "under": -1 },
+                        { "at": 3, "under": -1 },
+                    ],
+                    "refs": [{ "from": -4, "property": "Value", "to": -1 }],
+                },
             }),
             &[first, second].concat(),
         );
