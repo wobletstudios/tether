@@ -1,6 +1,6 @@
 use super::{Read, agrees_to, loaded, read, trace, warn_of_what_was_lost, written};
 use crate::core::journal::Origin;
-use crate::core::tree::Applied;
+use crate::core::tree::{Applied, Tree};
 use crate::core::{Authority, Core, Rejected};
 use crate::files::{Files, watch};
 use crate::project::Project;
@@ -182,6 +182,24 @@ pub fn keep_a_sourcemap(arguments: &Watched) -> Result<(), String> {
     Ok(())
 }
 
+/// Says which change from Studio was put back because the tree did not take it, when there is
+/// anything to say: a change to an instance that is gone needs no word.
+fn unkept(tree: &Tree, rejected: &Rejected) -> Option<String> {
+    let what = match rejected {
+        Rejected::Set { id, property } => {
+            format!("Studio's change to {}.{property}", tree.path(*id))
+        }
+        Rejected::Rename { id } => format!("Studio's rename of {}", tree.path(*id)),
+        Rejected::Removal { id } => format!("Studio's removal of {}", tree.path(*id)),
+        Rejected::Move { id } => format!("Studio's move of {}", tree.path(*id)),
+        Rejected::Addition { name, .. } => format!("{name}, added in Studio,"),
+        Rejected::Missing { .. } => return None,
+    };
+    Some(format!(
+        "{what} was not kept, since it conflicted with a newer change or the files cannot hold it, so it was put back"
+    ))
+}
+
 fn opened(project: &Project, core: &Core) -> Result<Option<Built>, String> {
     let place = studio::cached_place(project.key(), &project.name)?;
     if studio::holds_open(&place) {
@@ -346,7 +364,12 @@ impl Session<'_> {
                 &rejected,
                 self.core.journal.revision(),
             );
-            for note in fitted.notes {
+            let unkept = accepted
+                .rejected
+                .iter()
+                .filter_map(|rejected| unkept(&self.core.tree, rejected));
+            for note in fitted.notes.into_iter().chain(unkept) {
+                eprintln!("{WARN}: {note}");
                 client.notice(WARN, note);
             }
             self.files
@@ -731,6 +754,49 @@ mod tests {
         assert_eq!(while_waiting, before);
         assert_eq!(anchored(), Some(Variant::Bool(true)));
         assert!(session.files.next_write().is_none());
+    }
+
+    #[test]
+    fn a_studio_change_that_loses_to_the_files_is_put_back_and_explained() {
+        let folder = laid_out(&[("src/Maths.luau", b"return 9\n")]);
+        let project = project(&folder, PROJECT);
+        let mut session = session(&project, Authority::Files);
+        let sent = opened(&mut session);
+        says(
+            &mut session,
+            json!({ "type": "hello", "protocol": wire::PROTOCOL }),
+            &[],
+        );
+        uploads(&mut session, shared_in_studio());
+        heard(&sent);
+        let maths = named(&session.core.tree, &format!("{SHARED}.Maths"));
+        let base = session.core.journal.revision();
+        let saved = folder.path().canonicalize().unwrap().join("src/Maths.luau");
+        fs::write(&saved, "return 10\n").unwrap();
+        session.files_changed(&[saved]);
+        heard(&sent);
+
+        let copy = WeakDom::new(
+            InstanceBuilder::new("ModuleScript")
+                .with_name("Maths")
+                .with_property("Source", "return 11\n"),
+        );
+        says(
+            &mut session,
+            json!({
+                "type": "change", "base": base, "seq": 1,
+                "copies": [{ "id": maths, "refs": [] }]
+            }),
+            &binary::write(&copy, &[copy.root_ref()], Packing::Plain).unwrap(),
+        );
+
+        let notices: Vec<String> = heard(&sent)
+            .into_iter()
+            .filter(|heard| heard.header["type"] == "notice")
+            .map(|heard| heard.header["text"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].starts_with(&format!("Studio's change to {SHARED}.Maths.Source")));
     }
 
     #[test]

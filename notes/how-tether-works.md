@@ -2383,7 +2383,7 @@ heard(number, bytes):
 | `change` | `Live`, and the mode is not `files`; otherwise dropped without a reply | `server::client::changed` | [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files) |
 | `applied` | any | ignored | [Files to Studio](#tether-serve-a-saved-file-reaches-studio) |
 
-A header that does not decode, or names no known type, is an error and drops the window. The [receipt](#receipt) decides what `Client::settled` replies: `Receipt::First` is the first sync ([First sync](#which-side-wins)), `Receipt::Live` a live change ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)). `files.fitted` and `files.reflect` are owned by those two files as well. The notes `fitted` returns go only to the window that sent the proposal, not to the terminal.
+A header that does not decode, or names no known type, is an error and drops the window. The [receipt](#receipt) decides what `Client::settled` replies: `Receipt::First` is the first sync ([First sync](#which-side-wins)), `Receipt::Live` a live change ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)). `files.fitted` and `files.reflect` are owned by those two files as well. Every change put back is said to the window that sent the proposal and printed in the terminal as `warn: <note>`: the notes `fitted` returns, then one per step `Core::accept` rejected (`unkept`; a step on an instance that is gone says nothing).
 
 ##### Forwarding
 

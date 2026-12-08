@@ -22,15 +22,9 @@ Nothing here was observed in Studio, because the plugin has not been run there y
 
 ## Feedback that is missing or misleading
 
-### 5. Refused Studio changes are shown only in the Tether window
+### 5. An instance added where the files take no children stays in Studio
 
-**Read.** `Session::heard` (`cli/src/commands/serve.rs`) sends the notes from `Files::fitted` to the window that made the change and not to the terminal. Three cases say less still:
-
-- A property edit on a node declared in the project file is put back with no notice.
-- An instance added where the files take no children is not removed from Studio. It stays there, unbound and unsaved, with a notice.
-- A step `Core::accept` rejects (a conflict with another origin) is put back with no notice.
-
-Fix for the first and third: add the notices, and print every such note in the terminal as well. For the second there is a choice:
+**Read.** It is not removed from Studio: it stays there, unbound and unsaved, with a notice in the window and the terminal.
 
 1. Leave the instance in Studio, as now (recommended: destroying a user's new work is worse than not saving it).
 2. Destroy it, so Studio always matches the files.
