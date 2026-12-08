@@ -6,7 +6,8 @@ use crate::files::{Files, watch};
 use crate::project::Project;
 use crate::server::client::{Built, Client, Mode, Receipt, Setting};
 use crate::server::endpoint::{self, Event, Identity};
-use crate::{place, plugin, sourcemap, studio};
+use crate::sourcemap::{self, Listed};
+use crate::{place, plugin, studio};
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
@@ -24,6 +25,7 @@ pub struct Serve {
     pub authority: Authority,
     pub open: bool,
     pub sourcemap: Option<PathBuf>,
+    pub listed: Listed,
     pub yes: bool,
     pub until_stdin_closes: bool,
 }
@@ -31,6 +33,7 @@ pub struct Serve {
 pub struct Watched {
     pub project: PathBuf,
     pub output: PathBuf,
+    pub listed: Listed,
 }
 
 enum Happened {
@@ -52,7 +55,8 @@ struct Session<'a> {
 
 struct Kept {
     path: PathBuf,
-    text: String,
+    listed: Listed,
+    map: sourcemap::Map,
     is_stale: bool,
 }
 
@@ -119,7 +123,10 @@ pub fn serve(arguments: &Serve) -> Result<(), String> {
         built,
         mode: arguments.mode,
         agrees_to_everything: arguments.yes,
-        sourcemap: arguments.sourcemap.clone().map(Kept::at),
+        sourcemap: arguments
+            .sourcemap
+            .clone()
+            .map(|path| Kept::at(path, arguments.listed)),
     };
     session.keep_the_sourcemap();
     loop {
@@ -161,7 +168,7 @@ pub fn keep_a_sourcemap(arguments: &Watched) -> Result<(), String> {
         built: None,
         mode: Mode::Files,
         agrees_to_everything: false,
-        sourcemap: Some(Kept::at(arguments.output.clone())),
+        sourcemap: Some(Kept::at(arguments.output.clone(), arguments.listed)),
     };
     session.keep_the_sourcemap();
     println!(
@@ -204,10 +211,11 @@ fn opened(project: &Project, core: &Core) -> Result<Option<Built>, String> {
 }
 
 impl Kept {
-    fn at(path: PathBuf) -> Kept {
+    fn at(path: PathBuf, listed: Listed) -> Kept {
         Kept {
             path,
-            text: String::new(),
+            listed,
+            map: sourcemap::Map::default(),
             is_stale: true,
         }
     }
@@ -364,14 +372,21 @@ impl Session<'_> {
                 client.entry(entry, &self.core.tree);
             }
         }
-        let moves_a_path = !applied.added.is_empty()
-            || !applied.removed.is_empty()
-            || !applied.moved.is_empty()
-            || applied
-                .updated
-                .iter()
-                .any(|changed| changed.renamed_from.is_some());
-        if moves_a_path && let Some(kept) = &mut self.sourcemap {
+        let Some(kept) = &mut self.sourcemap else {
+            return;
+        };
+        let tree = &self.core.tree;
+        let is_listed = |id| kept.listed == Listed::Everything || kept.map.ids.contains(&id);
+        let changes_the_map =
+            applied.added.iter().any(|&id| {
+                kept.listed == Listed::Everything || sourcemap::holds_a_script(tree, id)
+            }) || applied.removed.iter().any(|removed| is_listed(removed.id))
+                || applied.moved.iter().any(|moved| is_listed(moved.id))
+                || applied
+                    .updated
+                    .iter()
+                    .any(|changed| changed.renamed_from.is_some() && is_listed(changed.id));
+        if changes_the_map {
             kept.is_stale = true;
         }
     }
@@ -407,10 +422,23 @@ impl Session<'_> {
         for path in &written.respelled {
             trace::line(|| format!("respelled {}", path.display()));
         }
-        let touched_a_path = !written.written.is_empty()
-            || !written.deleted.is_empty()
-            || !written.respelled.is_empty();
-        if touched_a_path && let Some(kept) = &mut self.sourcemap {
+        let Some(kept) = &mut self.sourcemap else {
+            return;
+        };
+        let files = &self.files;
+        let changes_the_map = written
+            .written
+            .iter()
+            .chain(&written.deleted)
+            .chain(&written.respelled)
+            .any(|path| {
+                kept.listed == Listed::Everything
+                    || kept.map.paths.contains(path)
+                    || files
+                        .held_at(path)
+                        .is_some_and(|id| kept.map.ids.contains(&id))
+            });
+        if changes_the_map {
             kept.is_stale = true;
         }
     }
@@ -423,14 +451,18 @@ impl Session<'_> {
             return;
         }
         kept.is_stale = false;
-        let text = sourcemap::written(&self.core.tree, &self.project.folder, &|id| {
-            self.files.paths(id)
-        });
-        if text == kept.text {
+        let map = sourcemap::written(
+            &self.core.tree,
+            &self.project.folder,
+            &|id| self.files.paths(id),
+            kept.listed,
+        );
+        if map.text == kept.map.text {
+            kept.map = map;
             return;
         }
-        match written(&kept.path, text.as_bytes()) {
-            Ok(()) => kept.text = text,
+        match written(&kept.path, map.text.as_bytes()) {
+            Ok(()) => kept.map = map,
             Err(problem) => eprintln!("warning: {problem}"),
         }
     }
@@ -448,7 +480,7 @@ mod tests {
     use super::*;
     use crate::binary::{self, Packing};
     use crate::core::tree::tests::named;
-    use crate::files::read::tests::{laid_out, project};
+    use crate::files::read::tests::{laid_out, model, project};
     use crate::files::tests::{PROJECT, SHARED};
     use crate::wire;
     use rbx_dom_weak::types::Variant;
@@ -476,6 +508,33 @@ mod tests {
             agrees_to_everything: true,
             sourcemap: None,
         }
+    }
+
+    #[test]
+    fn the_sourcemap_of_scripts_is_rebuilt_only_for_a_change_that_reaches_a_script() {
+        let folder = laid_out(&[("src/Maths.luau", b"return 1")]);
+        let project = project(&folder, PROJECT);
+        let mut session = session(&project, Authority::Studio);
+        let map = folder.path().join("sourcemap.json");
+        session.sourcemap = Some(Kept::at(map.clone(), Listed::Scripts));
+        session.keep_the_sourcemap();
+        assert!(fs::read_to_string(&map).unwrap().contains("Maths"));
+        let root = folder.path().canonicalize().unwrap();
+
+        fs::write(
+            folder.path().join("src/Brick.rbxm"),
+            model(InstanceBuilder::new("Part")),
+        )
+        .unwrap();
+        session.files_changed(&[root.join("src/Brick.rbxm")]);
+        assert!(!session.sourcemap.as_ref().unwrap().is_stale);
+
+        fs::write(folder.path().join("src/Vectors.luau"), "return 2").unwrap();
+        session.files_changed(&[root.join("src/Vectors.luau")]);
+        assert!(session.sourcemap.as_ref().unwrap().is_stale);
+        session.keep_the_sourcemap();
+        let text = fs::read_to_string(&map).unwrap();
+        assert!(text.contains("Vectors") && !text.contains("Brick"));
     }
 
     fn opened(session: &mut Session) -> Receiver<Vec<u8>> {

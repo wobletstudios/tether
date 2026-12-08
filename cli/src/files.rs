@@ -224,6 +224,11 @@ impl<'a> Files<'a> {
         paths
     }
 
+    /// The instance a file or folder holds, if tether read or wrote one there.
+    pub fn held_at(&self, path: &Path) -> Option<Id> {
+        self.by_path.get(path).copied()
+    }
+
     fn as_spelled_on_disk(&self, reported: &Path) -> PathBuf {
         let is_known =
             |path: &Path| self.seen.contains_key(path) || self.by_path.contains_key(path);

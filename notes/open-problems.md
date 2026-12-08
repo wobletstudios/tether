@@ -90,16 +90,6 @@ Measured on AnimeExpeditions: 300,892 instances, 17,045 files.
 2. Resume a dropped socket. The CLI keeps a closed client's ids and revision for a while, keyed by a session token sent in `welcome`. The plugin keeps its bindings and leaves capture armed while offline. On reconnect it sends `hello` with the token and its revision. When the journal still reaches back to that revision, the CLI sends the patches since then and the plugin sends what it captured, so nothing is walked or uploaded. Otherwise it falls back to a first sync. This covers sleep and dropped sockets. A restarted `serve` gives every instance new ids, so it still needs a first sync.
 3. Make the first sync cheaper instead: upload only roots whose shape differs from the tree, and bind the rest by shape as `--open` does. This also helps a restarted `serve`. It trusts the shape alone for every root whose structure matches, so property edits made while disconnected would be missed unless the plugin also sends a cheap fingerprint of each root.
 
-### 10. The sourcemap lists every instance, including the inside of model files
-
-**Read and measured.** `sourcemap::written` (`cli/src/sourcemap.rs`) writes every instance in the tree. On AnimeExpeditions that is 17 MB and 300,892 nodes. Rojo's `sourcemap`, which AnimeExpeditions runs today, lists only scripts and their ancestors unless given `--include-non-scripts`. The same filter on tether's tree gives 1.3 MB and 8,330 nodes. Leaving out only the inside of model files gives 2.9 MB and 18,920 nodes.
-
-The size matters twice. luau-lsp reloads the whole file each time it changes. And `serve --sourcemap` rebuilds the whole text on the loop thread after every addition, removal, move or rename, including one inside a model file, so a large map holds up the loop that applies edits.
-
-1. List scripts and their ancestors by default, with `--include-non-scripts` for the full tree, as Rojo does. Also mark the map stale only when a change touches a script or an ancestor of one (recommended: it is what luau-lsp users already have, and most Studio edits then cost nothing).
-2. List every instance outside model files. This keeps completion for folders and models a project stores as files, at about twice the size of option 1.
-3. Keep the full tree and build it off the loop thread. This keeps every instance for completion, but luau-lsp still reloads 17 MB.
-
 ### 13. Syncing AnimeExpeditions's files into an empty place stalls in several places
 
 **Seen in Studio, not yet measured.** Joining an empty Studio place to a server on AnimeExpeditions's files works and is faster than Rojo, but Studio pauses at several points along the way. The goal is a sync that stays smooth in any case, however large the place or the change.

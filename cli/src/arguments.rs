@@ -4,6 +4,7 @@ use crate::commands::{Build, Plugin, Sourcemap};
 use crate::core::Authority;
 use crate::project::DEFAULT_FILE;
 use crate::server::client::Mode;
+use crate::sourcemap::Listed;
 use std::path::PathBuf;
 
 pub const HELP: &str = "\
@@ -11,10 +12,12 @@ tether keeps a Roblox project's files and a Studio place in step.
 
 Usage:
   tether serve     [--project FILE] [--mode MODE] [--auth SIDE] [--open]
-                   [--sourcemap FILE] [--yes] [--until-stdin-closes]
+                   [--sourcemap FILE] [--include-non-scripts] [--yes]
+                   [--until-stdin-closes]
   tether build     [--project FILE] --output FILE [--strict]
   tether unpack    [--project FILE] --input FILE [--yes] [--services-only]
   tether sourcemap [--project FILE] [--output FILE] [--watch]
+                   [--include-non-scripts]
   tether plugin    install [--output FILE] | uninstall
   tether help
 
@@ -27,6 +30,9 @@ Options:
                     the first sync: studio (default) or files.
   --open            `serve` builds the place and opens it in Studio.
   --sourcemap FILE  `serve` keeps a sourcemap at FILE up to date.
+  --include-non-scripts
+                    The sourcemap lists every instance, not only scripts and
+                    the instances that hold them.
   --yes             `serve` and `unpack` do not ask before deleting files or
                     overwriting model files.
   --until-stdin-closes
@@ -66,6 +72,7 @@ struct Given {
     open: bool,
     yes: bool,
     watch: bool,
+    include_non_scripts: bool,
     until_stdin_closes: bool,
     services_only: bool,
 }
@@ -95,12 +102,13 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             "--auth",
             "--open",
             "--sourcemap",
+            "--include-non-scripts",
             "--yes",
             "--until-stdin-closes",
         ],
         "build" => &["--project", "--output", "--strict"],
         "unpack" => &["--project", "--input", "--yes", "--services-only"],
-        "sourcemap" => &["--project", "--output", "--watch"],
+        "sourcemap" => &["--project", "--output", "--watch", "--include-non-scripts"],
         other => return Err(format!("`{other}` is not a tether command")),
     };
 
@@ -127,6 +135,7 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             "--yes" => given.yes = true,
             "--services-only" => given.services_only = true,
             "--watch" => given.watch = true,
+            "--include-non-scripts" => given.include_non_scripts = true,
             "--until-stdin-closes" => given.until_stdin_closes = true,
             _ => {}
         }
@@ -139,6 +148,11 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
         );
     }
     let project = given.project.unwrap_or_else(|| DEFAULT_FILE.into());
+    let listed = if given.include_non_scripts {
+        Listed::Everything
+    } else {
+        Listed::Scripts
+    };
     Ok(match command.as_str() {
         "serve" => Command::Serve(Serve {
             project,
@@ -163,6 +177,7 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             },
             open: given.open,
             sourcemap: given.sourcemap,
+            listed,
             yes: given.yes,
             until_stdin_closes: given.until_stdin_closes,
         }),
@@ -182,10 +197,12 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             output: given
                 .output
                 .ok_or("`tether sourcemap --watch` needs --output FILE")?,
+            listed,
         }),
         _ => Command::Sourcemap(Sourcemap {
             project,
             output: given.output,
+            listed,
         }),
     })
 }
@@ -259,10 +276,13 @@ mod tests {
             "--yes",
             "--sourcemap",
             "map.json",
+            "--include-non-scripts",
             "--until-stdin-closes",
         ]) else {
             panic!("not a serve");
         };
+        assert_eq!(plain.listed, Listed::Scripts);
+        assert_eq!(told.listed, Listed::Everything);
 
         assert_eq!(plain.mode, Mode::TwoWay);
         assert_eq!(plain.authority, Authority::Studio);

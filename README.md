@@ -29,7 +29,7 @@ Without `--open`, open any place in Studio and press Connect in the Tether windo
 | `tether serve` | Syncs until stopped. |
 | `tether build --output game.rbxl` | Writes the place (or `.rbxm` for a project whose root is not a `DataModel`). |
 | `tether unpack --input game.rbxl` | Writes a place into the project's files, as a first sync that Studio wins would, services' own properties included. |
-| `tether sourcemap [--output FILE] [--watch]` | Writes a Rojo-format sourcemap for `luau-lsp`. |
+| `tether sourcemap [--output FILE] [--watch]` | Writes a Rojo-format sourcemap for `luau-lsp`: scripts and the instances that hold them, or every instance with `--include-non-scripts`. |
 | `tether plugin install` / `uninstall` | Adds or removes the Studio plugin. `install --output FILE` writes it to FILE instead, for a setup script that places plugins itself. |
 
 | Option | Applies to | Meaning |
@@ -39,6 +39,7 @@ Without `--open`, open any place in Studio and press Connect in the Tether windo
 | `--auth studio\|files` | `serve` | Which side wins the first sync, and wins when both changed the same thing. Default `studio`. |
 | `--open` | `serve` | Builds the place into tether's cache folder and opens it in Studio. Skipped when Studio already has that place open. |
 | `--sourcemap FILE` | `serve` | Keeps a sourcemap at `FILE` up to date while serving. |
+| `--include-non-scripts` | `serve`, `sourcemap` | The sourcemap lists every instance, not only scripts and the instances that hold them. |
 | `--yes` | `serve`, `unpack` | Does not ask before a first sync deletes files or overwrites model files. |
 | `--until-stdin-closes` | `serve` | Stops, after writing what is waiting, when standard input closes, as when the program that started it exits. Needs `--yes`, since standard input cannot then answer a question. |
 | `--input FILE` | `unpack` | The place to write into the files. |

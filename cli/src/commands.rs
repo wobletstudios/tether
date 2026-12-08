@@ -23,6 +23,7 @@ pub struct Build {
 pub struct Sourcemap {
     pub project: PathBuf,
     pub output: Option<PathBuf>,
+    pub listed: sourcemap::Listed,
 }
 
 pub enum Plugin {
@@ -59,7 +60,13 @@ pub fn build(arguments: &Build) -> Result<(), String> {
 pub fn sourcemap(arguments: &Sourcemap) -> Result<(), String> {
     let project = loaded(&arguments.project)?;
     let read = read(&project, Authority::Files)?;
-    let text = sourcemap::written(&read.core.tree, &project.folder, &|id| read.files.paths(id));
+    let text = sourcemap::written(
+        &read.core.tree,
+        &project.folder,
+        &|id| read.files.paths(id),
+        arguments.listed,
+    )
+    .text;
     match &arguments.output {
         Some(output) => written(output, text.as_bytes()),
         None => {

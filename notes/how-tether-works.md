@@ -1798,11 +1798,11 @@ Builds the [project](#project) into one Roblox binary file: a place (`.rbxl`) wh
 
 ### `tether sourcemap`
 
-Writes a [sourcemap](#sourcemap): the [project](#project)'s [tree](#tree) as JSON, each [instance](#instance) with its name, class and the files it came from, for tools such as `luau-lsp` to map instances to files. Without `--watch` it writes once and exits; with `--watch` it keeps the file current until the process is stopped.
+Writes a [sourcemap](#sourcemap): the [project](#project)'s [tree](#tree) as JSON, each [instance](#instance) with its name, class and the files it came from, for tools such as `luau-lsp` to map instances to files. By default it lists only scripts and the instances that hold them, as Rojo does; `--include-non-scripts` lists every instance. Without `--watch` it writes once and exits; with `--watch` it keeps the file current until the process is stopped.
 
 #### `tether sourcemap`: in and out
 
-- Arguments: `--project FILE` (default `default.project.json` in the current folder), `--output FILE`, `--watch`. `--watch` needs `--output`.
+- Arguments: `--project FILE` (default `default.project.json` in the current folder), `--output FILE`, `--watch`, `--include-non-scripts`. `--watch` needs `--output`.
 - Read: the project and its files ([Reading the project](#reading-the-project)); with `--watch`, every file that changes under the watched roots afterwards.
 - Written: `FILE` (and missing folders above it), or stdout when `--output` is not given.
 - Ends:
@@ -1811,17 +1811,17 @@ Writes a [sourcemap](#sourcemap): the [project](#project)'s [tree](#tree) as JSO
 
 #### Walkthrough: one-shot
 
-1. **Parse the arguments.** `arguments::parse` (`cli/src/arguments.rs`) allows `--project`, `--output` and `--watch` after `sourcemap`; any other word is "`<option>` is not an option of `tether sourcemap`". Without `--watch` the result is `Command::Sourcemap(Sourcemap { project, output })`, `output` optional. A parse error is printed with the help text and exits 1.
+1. **Parse the arguments.** `arguments::parse` (`cli/src/arguments.rs`) allows `--project`, `--output`, `--watch` and `--include-non-scripts` after `sourcemap`; any other word is "`<option>` is not an option of `tether sourcemap`". Without `--watch` the result is `Command::Sourcemap(Sourcemap { project, output, listed })`, `output` optional, `listed` `Listed::Everything` with `--include-non-scripts` and `Listed::Scripts` without. A parse error is printed with the help text and exits 1.
 
 2. **Read the project.** `commands::sourcemap` (`cli/src/commands.rs`) calls `commands::loaded` and `commands::read(project, Authority::Files)` ([Reading the project](#reading-the-project)). Lost properties are not reported: neither form of `sourcemap` calls `warn_of_what_was_lost`.
 
-3. **Make the text.** `sourcemap::written(tree, project.folder, paths_of: id -> files.paths(id))` (`cli/src/sourcemap.rs`), described in [What the sourcemap holds](#what-the-sourcemap-holds).
+3. **Make the text.** `sourcemap::written(tree, project.folder, paths_of: id -> files.paths(id), listed).text` (`cli/src/sourcemap.rs`), described in [What the sourcemap holds](#what-the-sourcemap-holds).
 
 4. **Write it.** With `--output`, `commands::written` creates the missing parent folders and writes the text with no trailing newline (errors `<folder>: <io error>` or `<file>: <io error>`). Without, `println!` prints it to stdout followed by a newline. Nothing else is printed on success.
 
 #### Walkthrough: `--watch`
 
-1. **Parse.** With `--watch`, `arguments::parse` returns `Command::KeepSourcemap(Watched { project, output })`; a missing `--output` is "`tether sourcemap --watch` needs --output FILE". `main` calls `commands::serve::keep_a_sourcemap` (`cli/src/commands/serve.rs`), which borrows `serve`'s `Session` with no Studio side.
+1. **Parse.** With `--watch`, `arguments::parse` returns `Command::KeepSourcemap(Watched { project, output, listed })`; a missing `--output` is "`tether sourcemap --watch` needs --output FILE". `main` calls `commands::serve::keep_a_sourcemap` (`cli/src/commands/serve.rs`), which borrows `serve`'s `Session` with no Studio side.
 
 2. **Read the project**, as in the one-shot form, with `Authority::Files`.
 
@@ -1837,7 +1837,7 @@ Writes a [sourcemap](#sourcemap): the [project](#project)'s [tree](#tree) as JSO
 
    Every file and folder read lies under some `$path`, so the [covering](#covering) roots come down to the project file and each `$path` that is not inside another. A root that is a folder is watched recursively, a file non-recursively. A watcher error is `<root>: <error>`.
 
-4. **Make the session.** `Session { core, files, clients: none, built: none, mode: Mode::Files, agrees_to_everything: false, sourcemap: Some(Kept::at(output)) }`. `Kept` holds the output path, the last text written (empty at first), and `is_stale` (true at first).
+4. **Make the session.** `Session { core, files, clients: none, built: none, mode: Mode::Files, agrees_to_everything: false, sourcemap: Some(Kept::at(output, listed)) }`. `Kept` holds the output path, which instances to list, the last map written (`sourcemap::Map`: its text, and the ids and file paths it lists; empty at first), and `is_stale` (true at first).
 
 5. **Write the first sourcemap.** `Session::keep_the_sourcemap`, then the `Keeping ... up to date` line.
 
@@ -1866,7 +1866,7 @@ Writes a [sourcemap](#sourcemap): the [project](#project)'s [tree](#tree) as JSO
    - `Files::changed`, which rereads each changed path into a [change](#change), is described in [Files to Studio](#tether-serve-a-saved-file-reaches-studio). One of its notes matters here: an edit to the project file gives `warn: the project file changed; restart tether to use it`, and the sourcemap keeps the old project's shape.
    - `Core::accept` is described in [Accepting a patch](#accepting-a-patch). With `Authority::Files` and [origin](#origin) `Files` the files always win, so the only rejections possible are `Missing` ones, which `Files::restore` skips, so `restore` changes nothing in this mode. The loop has no writing step: `write_what_is_due` is never called.
    - `Files::settled` records the [sources](#source) and [links](#link) of what arrived, as on the first read ([Reading the project](#reading-the-project), step 13).
-   - `Session::forward` with no clients only decides staleness: when the [applied](#applied) result is not empty and it added, removed or moved an instance, or renamed one, `Kept.is_stale = true`.
+   - `Session::forward` with no clients only decides staleness, as in [Forwarding](#forwarding).
 
    `Session::keep_the_sourcemap`:
 
@@ -1874,16 +1874,16 @@ Writes a [sourcemap](#sourcemap): the [project](#project)'s [tree](#tree) as JSO
    keep_the_sourcemap():
        if not kept.is_stale: return
        kept.is_stale = false
-       text = sourcemap::written(core.tree, project.folder, id -> files.paths(id))
-       if text == kept.text: return              # unchanged; the file is not touched
-       written(kept.path, text)
-           ok    -> kept.text = text
+       map = sourcemap::written(core.tree, project.folder, id -> files.paths(id), kept.listed)
+       if map.text == kept.map.text: kept.map = map; return   # unchanged; the file is not touched
+       written(kept.path, map.text)
+           ok    -> kept.map = map
            error -> stderr "warning: <problem>"  # retried only when the map next goes stale
    ```
 
 #### What the sourcemap holds
 
-`sourcemap::written` walks the tree from its root (`tree.root()`; an empty tree gives `{}`) and serializes each instance as compact JSON (`serde_json::to_string`):
+`sourcemap::written` walks the tree from its root (`tree.root()`; an empty tree gives `{}`) and serializes each instance as compact JSON (`serde_json::to_string`). With `Listed::Scripts` an instance is listed only when it is the root, a script (`reflection::is_script`), or holds a listed child, so the inside of model files and folders of parts are left out. On AnimeExpeditions that is about 8,300 of 300,000 instances. The returned `Map` also holds the ids and file paths it listed, which the session uses to decide when the map goes stale.
 
 | Field | Value | Left out when |
 | --- | --- | --- |
@@ -2310,7 +2310,7 @@ The [session](#session), `Session` (`commands/serve.rs`), is everything the loop
 | `built` | The place `--open` built: its launch key, the revision it was built from, and whether a window has claimed it. `None` without `--open` or when opening was skipped. |
 | `mode` | `--mode`. |
 | `agrees_to_everything` | `--yes`. |
-| `sourcemap` | `Kept { path, text, is_stale }` when `--sourcemap` was given. |
+| `sourcemap` | `Kept { path, listed, map, is_stale }` when `--sourcemap` was given. |
 
 ##### Events and where they are handled
 
@@ -2392,8 +2392,10 @@ forward(applied):
     if applied is empty: return
     entry = core.journal.latest()                           # the entry just recorded for applied
     for client in clients: client.entry(entry, core.tree)   # sends a patch to each live client but the entry's origin
-    if applied added, removed or moved anything, or renamed anything: sourcemap.is_stale = true
+    if applied changes the map: sourcemap.is_stale = true
 ```
+
+`applied` changes the map when it adds a subtree, removes, moves or renames an instance, and, with `Listed::Scripts`, only when the added subtree holds a script (`sourcemap::holds_a_script`) or the removed, moved or renamed instance is one the last map listed. An instance the map leaves out holds no script, so changing it cannot change the map.
 
 The [origin](#origin) check in `Client::entry` keeps a window from being sent its own edit back. What the patch holds is [Files to Studio](#tether-serve-a-saved-file-reaches-studio).
 
@@ -2407,7 +2409,7 @@ write_what_is_due():
     if due is none or due > now: return
     written = files.write(core.tree, core.journal.revision())
     for note in written.notes: say("warn", note)
-    if written.written, written.deleted or written.respelled is not empty: sourcemap.is_stale = true
+    if a written, deleted or respelled path is in the map: sourcemap.is_stale = true
 ```
 
 What `Files::write` does is [Writing files](#writing-files).
@@ -2419,14 +2421,14 @@ keep_the_sourcemap():
     kept = sourcemap, or return                             # no --sourcemap
     if not kept.is_stale: return
     kept.is_stale = false
-    text = sourcemap::written(core.tree, project.folder, id -> files.paths(id))
-    if text == kept.text: return
-    written(kept.path, text)                                # creates the parent folder
-        ok    -> kept.text = text
-        error -> eprint "warning: {problem}"                # kept.text stays old
+    map = sourcemap::written(core.tree, project.folder, id -> files.paths(id), kept.listed)
+    if map.text == kept.map.text: kept.map = map; return
+    written(kept.path, map.text)                            # creates the parent folder
+        ok    -> kept.map = map
+        error -> eprint "warning: {problem}"                # kept.map stays old
 ```
 
-`Kept::at` starts stale with empty text, so the file is written before the first event. It goes stale only when a path can have changed: something was added, removed, moved or renamed in the tree (`forward`), or a file was written or deleted (`write_what_is_due`). A property change alone does not regenerate it. A failed write is not retried until the next time it goes stale. The format is [`tether sourcemap`](#tether-sourcemap). `tether sourcemap --watch` reuses `Session` with no clients, `Mode::Files` and a kept sourcemap (`commands::serve::keep_a_sourcemap`); it is [`tether sourcemap`](#tether-sourcemap) as well.
+`Kept::at` starts stale with empty text, so the file is written before the first event. It goes stale only when what it lists can have changed: see `forward` above, and a written, deleted or respelled path that the map lists or that holds an instance the map lists (`Files::held_at`); with `--include-non-scripts`, any such path. A property change alone does not regenerate it. A failed write is not retried until the next time it goes stale. The format is [`tether sourcemap`](#tether-sourcemap). `tether sourcemap --watch` reuses `Session` with no clients, `Mode::Files` and a kept sourcemap (`commands::serve::keep_a_sourcemap`); it is [`tether sourcemap`](#tether-sourcemap) as well.
 
 ##### Saying something
 
