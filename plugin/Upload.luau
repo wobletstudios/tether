@@ -1,10 +1,10 @@
 --!strict
 local binding = require("./Binding")
 local neverSynced = require("./NeverSynced")
-local runs = require("./Runs")
+local runs = require("./Wire/Runs")
 local scheduler = require("./Scheduler")
-local segments = require("./Segments")
-local walk = require("./Walk")
+local segments = require("./Packet/Segments")
+local walk = require("./Packet/Walk")
 
 local DESTROY: number = 0
 

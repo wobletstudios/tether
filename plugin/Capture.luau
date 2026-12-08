@@ -7,10 +7,10 @@ local expect = require("./Expect")
 local ignored = require("./Ignored")
 local neverSynced = require("./NeverSynced")
 local scheduler = require("./Scheduler")
-local segments = require("./Segments")
-local shallow = require("./Shallow")
+local segments = require("./Packet/Segments")
+local shallow = require("./Packet/Shallow")
 local terrain = require("./Terrain")
-local walk = require("./Walk")
+local walk = require("./Packet/Walk")
 
 local SECONDS_BETWEEN_FLUSHES: number = 0.2
 local SECONDS_OF_WORK_A_FRAME: number = 0.008

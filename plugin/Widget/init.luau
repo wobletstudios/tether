@@ -1,7 +1,7 @@
 --!strict
 local flux = require("./Packages/Flux")
 local header = require("@self/Header")
-local imageIds = require("./ImageIds")
+local imageIds = require("@self/ImageIds")
 local noticeList = require("@self/NoticeList")
 local panel = require("@self/Panel")
 local serverList = require("@self/ServerList")

@@ -1,5 +1,5 @@
 --!strict
-local scheduler = require("./Scheduler")
+local scheduler = require("../Scheduler")
 
 export type Walked = {
     instances: { Instance },

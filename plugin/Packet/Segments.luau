@@ -2,7 +2,7 @@
 local serializationService = game:GetService("SerializationService")
 
 local references = require("./References")
-local scheduler = require("./Scheduler")
+local scheduler = require("../Scheduler")
 local shallow = require("./Shallow")
 local walk = require("./Walk")
 

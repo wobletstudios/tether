@@ -4,11 +4,11 @@ local serializationService = game:GetService("SerializationService")
 
 local binding = require("./Binding")
 local expect = require("./Expect")
-local runs = require("./Runs")
+local runs = require("./Wire/Runs")
 local scheduler = require("./Scheduler")
 local terrain = require("./Terrain")
-local values = require("./Values")
-local walk = require("./Walk")
+local values = require("./Wire/Values")
+local walk = require("./Packet/Walk")
 
 local SOURCE: string = "Source"
 local PARENT: string = "Parent"

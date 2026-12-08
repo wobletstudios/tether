@@ -1,6 +1,6 @@
 --!strict
 local flux = require("../Packages/Flux")
-local imageIds = require("../ImageIds")
+local imageIds = require("./ImageIds")
 local label = require("./Components/Label")
 local theme = require("./Theme")
 
