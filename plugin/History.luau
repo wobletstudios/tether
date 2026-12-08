@@ -48,9 +48,12 @@ function history.recorded<T>(change: () -> T): T
         return change()
     end
     local recording: string? = changeHistoryService:TryBeginRecording(PATCH, PATCH)
-    local result: T = change()
+    local changed: boolean, result: any = pcall(change)
     if recording ~= nil then
         changeHistoryService:FinishRecording(recording, Enum.FinishRecordingOperation.Commit)
+    end
+    if not changed then
+        error(result, 0)
     end
 
     return result

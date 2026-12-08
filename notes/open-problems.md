@@ -60,7 +60,6 @@ All **reported**.
 
 All **reported**.
 
-- If `Apply.patch` raises, the undo recording it opened is never closed.
 - If `shallowCopy` fails for a new instance, the instance keeps a provisional id that is never sent, and nothing resolves it.
 - Capture can send a change with a base older than a patch the window is in the middle of applying.
 - `bind` carries the current revision, sent before the catch-up patches that follow it are applied, so an early change can claim a base it has not reached.
