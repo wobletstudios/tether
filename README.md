@@ -9,10 +9,12 @@ It reads Rojo's project format (`default.project.json`, `init` files, `.meta.jso
 | Part | State |
 | --- | --- |
 | CLI (`cli/`) | Unit and integration tests throughout, including a scripted Studio window driving a whole session. |
-| Studio plugin (`plugin/`) | Type-checks under `luau-lsp` in strict mode with the new solver; the pure modules have specs in `plugin/tests/`. **It has not yet been run inside Studio.** |
+| Studio plugin (`plugin/`) | Run in Studio on macOS against a place of about 300,000 instances. Type-checks under `luau-lsp` in strict mode with the new solver; the pure modules have specs in `plugin/tests/`. |
 | Windows | Paths and the Studio launch are written for it and unit-tested, but never run on Windows. |
 
 ## Getting started
+
+Building needs Rust ([rustup](https://rustup.rs)); on Windows, also the Visual Studio C++ build tools that rustup offers to install.
 
 ```sh
 cd cli && cargo build --release      # builds target/release/tether, with the plugin packed inside
@@ -21,6 +23,8 @@ tether serve --open                  # builds the place, opens it in Studio, and
 ```
 
 Without `--open`, open any place in Studio and press Connect in the Tether window. Studio asks once for permission to reach `127.0.0.1`.
+
+The Tether window shows Syncing until the first sync has applied in Studio, then Live. A large first sync takes seconds: the plugin spreads its work across frames so Studio stays responsive, and Studio runs fewer frames while its window is in the background.
 
 ## Commands
 
@@ -75,7 +79,7 @@ Whatever a first sync changes in Studio is one step in Studio's undo history, "S
 
 ### While serving
 
-- A saved file reaches Studio about 30 ms after the last write of a burst.
+- A saved file reaches Studio about 30 ms after the last write of a burst. A change too large to apply in one frame, such as a branch switch, shows Syncing until it has applied.
 - A Studio change reaches its file after one second of quiet, or five seconds at most during a long drag. The write is always the current state, never a replay of intermediate steps.
 - When both sides change the same property between syncs, the `--auth` side wins and the other side is put back.
 - Changes made from Studio that the files cannot hold are refused:
@@ -155,6 +159,7 @@ src/Car.rbxm was rewritten without Part.Transparency, which this tether cannot r
 
 - `Workspace.CurrentCamera`, instances with `Archivable` off, and the `TouchInterest` Studio puts under a tool's or accessory's handle, which it never saves.
 - Properties of services and of nodes declared in the project file go files → Studio only. To bring service properties edited in Studio into the files, save the place to a file (File > Save to File) and run `tether unpack --input game.rbxl --services-only`.
+- Properties Studio never saves and only the engine sets, such as `Sound.IsLoaded` or a `GuiObject`'s `AbsoluteSize`.
 - Attributes and tags changed in Studio are picked up when another property of that instance changes, or while it is selected; Studio does not announce them the way it announces properties.
 - `.model.json`, `.rbxmx`, `.csv` and TOML data modules are not read.
 - `serve` needs a project whose root is a `DataModel`. `build` and `sourcemap` take any project.
