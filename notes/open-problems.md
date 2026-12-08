@@ -100,7 +100,7 @@ tether has never run on Windows. These come from reading the code against how Wi
 **Read.**
 
 - **Lost watcher events on Windows.** When the system says events were lost, `watch::start` reports every watched folder and tether rereads them whole; macOS (`MustScanSubDirs`) and Linux (`IN_Q_OVERFLOW`) say so through `notify`. On Windows they do not reach tether. `notify` 8.2.2 watches with `ReadDirectoryChangesW` and a 16 KB buffer per folder, and a branch switch or a large `unpack` can overflow it. Windows then completes the read with zero bytes, which `notify` parses as one entry it does not recognise and drops, so nothing is reported; an error code it does not know makes it stop watching that folder, with only a log line.
-- **Path length.** Under `Source/DataModel`, AnimeExpeditions has 144 paths longer than 200 characters, and the longest is 223. With a usual clone folder such as `C:\Users\name\Documents\GitHub\AnimeExpeditions\` in front, the longest pass 260. Rust's standard library handles long paths itself, but git needs `core.longpaths` and some editors and tools still stop at 260. `syncbackRules.models` keeps a deep subtree in one file; the README should name the git setting.
+- **Path length.** On AnimeExpeditions's `tether` branch, where `syncbackRules.models` keeps deep subtrees in one file, the longest path in the repo is 165 characters. Behind a usual clone folder such as `C:\Users\name\Documents\GitHub\AnimeExpeditions\` that is about 215, under Windows' 260, so git's `core.longpaths` is not needed. A clone folder about 95 characters deep, or a new instance with a long name deep in a folder tree, would pass it.
 
 ## Not knowable until the plugin runs in Studio
 
