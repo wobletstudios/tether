@@ -20,7 +20,11 @@ Usage:
   tether sourcemap [--project FILE] [--output FILE] [--watch]
                    [--include-non-scripts]
   tether plugin    install [--output FILE] | uninstall
+  tether diff      FILE
   tether help
+
+For git:
+  diff              Prints a model file as text, for git's textconv.
 
 Options:
   --project FILE    The project file, or a folder holding default.project.json.
@@ -61,6 +65,7 @@ pub enum Command {
     Sourcemap(Sourcemap),
     KeepSourcemap(Watched),
     Plugin(Plugin),
+    Diff(PathBuf),
     Help,
     Version,
 }
@@ -100,6 +105,12 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
                 _ => Err(
                     "`tether plugin` takes `install [--output FILE]` or `uninstall`".to_string(),
                 ),
+            };
+        }
+        "diff" => {
+            return match rest {
+                [file] => Ok(Command::Diff(file.into())),
+                _ => Err("`tether diff` takes one model file".to_string()),
             };
         }
         "serve" => &[

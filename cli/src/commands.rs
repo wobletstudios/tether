@@ -1,3 +1,4 @@
+pub mod diff;
 pub mod serve;
 pub mod trace;
 pub mod unpack;
