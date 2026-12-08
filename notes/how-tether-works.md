@@ -278,6 +278,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
            none        -> described = Folder named <folder name>
                           source = Source { Directory, path: folder, init: None }
        described = with_meta(described, path/init.meta.json, may_set_class: no init file)
+       seen += (path/.gitkeep, hash), when there is one     # so the stale sweep may delete it
        children = entries.par_iter().map(entry)          # in parallel, results kept in sorted order
        for child in children:                            # the first Err in sorted order is returned
            if child is Some: described.take(child)

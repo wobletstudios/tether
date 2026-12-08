@@ -1359,6 +1359,20 @@ mod tests {
     }
 
     #[test]
+    fn removing_an_empty_folder_read_from_disk_deletes_it() {
+        let folder = fixture();
+        fs::create_dir(folder.path().join("src/Empty")).unwrap();
+        fs::write(folder.path().join("src/Empty/.gitkeep"), "").unwrap();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        let written = removed(&mut synced, &format!("{SHARED}.Empty"));
+
+        assert_eq!(within(&project, &written.deleted), ["src/Empty/.gitkeep"]);
+        assert!(!folder.path().join("src/Empty").exists());
+    }
+
+    #[test]
     fn renaming_an_instance_renames_its_files() {
         let folder = fixture();
         let project = project(&folder, PROJECT);

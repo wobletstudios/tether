@@ -218,6 +218,10 @@ impl Reader<'_> {
         };
         let meta_path = described.sources[0].1.meta();
         described = self.with_meta(described, &meta_path, init.is_none())?;
+        let kept_empty = path.join(forms::KEPT_EMPTY);
+        if let Ok(bytes) = fs::read(&kept_empty) {
+            described.seen.push((kept_empty, hash(&bytes)));
+        }
 
         let children: Vec<Result<Option<Described>, String>> =
             entries.par_iter().map(|entry| self.entry(entry)).collect();
