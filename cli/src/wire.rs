@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 
 pub const DESTROY: i64 = 0;
 pub const LEAVE_ALONE: i64 = -1;
@@ -160,6 +160,7 @@ pub struct Patch {
     pub moved: Vec<(Id, Id)>,
     pub updated: Vec<UpdatedOut>,
     pub refs: Vec<(Id, String, Id)>,
+    pub segments: Vec<usize>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -316,7 +317,7 @@ mod tests {
             serde_json::to_value(&patch).unwrap(),
             json!({
                 "type": "patch", "revision": 4, "removed": [], "added": [], "moved": [], "refs": [],
-                "updated": [{ "id": 9, "source": "return 1" }]
+                "segments": [], "updated": [{ "id": 9, "source": "return 1" }]
             })
         );
     }

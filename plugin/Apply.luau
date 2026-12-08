@@ -124,8 +124,21 @@ end
 function apply.patch(header: any, payload: buffer?): Outcome
     local failed: { string } = {}
     local sources: { [LuaSourceContainer]: Overwritten } = {}
-    local roots: { Instance } = if payload then serializationService:DeserializeInstancesAsync(payload) else {}
     scheduler.begin()
+    local roots: { Instance } = {}
+    local at: number = 0
+    for _, length in header.segments do
+        if payload == nil then
+            break
+        end
+        local segment: buffer = buffer.create(length)
+        buffer.copy(segment, 0, payload, at, length)
+        at += length
+        for _, root in serializationService:DeserializeInstancesAsync(segment) do
+            table.insert(roots, root)
+        end
+        scheduler.breathe()
+    end
 
     local waitingForAParent: { { root: Instance, parent: number, instances: { Instance } } } = {}
     for index, added in header.added do

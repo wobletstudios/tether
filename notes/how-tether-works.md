@@ -2554,7 +2554,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
    ```text
    on hello { protocol, launch }:
-       if protocol != wire::PROTOCOL (4):
+       if protocol != wire::PROTOCOL (5):
            fail "the plugin speaks protocol {protocol} and this tether speaks 4; run `tether plugin install`, then restart Studio"
        send welcome { protocol: 4, project: setting.project, session: self.number,
                       mode: setting.mode.name(), refs: reflection::classes_with_references() }
@@ -3235,23 +3235,28 @@ While `tether serve` runs, a file saved under the project is reread, turned into
         patch.removed  = sent.removed
         patch.moved    = sent.moved where the tree still holds both ids
         added = sent.added where the tree still holds the instance
-        within = every id in the subtrees of added
-        for id in added:
-            patch.added += { parent: tree.parent(id), ids: runs(tree.subtree(id)) }
-        for every instance in within, for every Ref property pointing at a tree id outside within:
-            patch.refs += (id, property, target)
+        cut = segments::cut(tree, added, MOST_INSTANCES)          # see Segments
+        within = every id the pieces of cut hold
+        for piece in each segment of cut, in order:
+            ids = [piece.id] if piece.alone, else tree.subtree(piece.id)
+            patch.added += { parent: tree.parent(piece.id), ids: runs(ids) }
+        for every instance in within, for every Ref property pointing at a tree id:
+            unless the instance and its target are both in whole pieces of one segment:
+                patch.refs += (id, property, target)
         sort patch.refs
-        payload roots = clones of the added subtrees, in `added` order
+        parts = one part per segment: its whole pieces cloned in one call, a piece alone copied
+                without children or references, in piece order
         for update in sent.updated:
-            skip if the instance is gone, or its id is in within      # an added subtree already carries it
+            skip if the instance is gone, or its id is in within      # an added piece already carries it
             out = UpdatedOut { id, name: the current name if update.renamed }
             for property in update.properties: route it (see How a property travels)
             if out.replace or out.carried is not empty:
-                out.carrier = number of payload roots so far; payload roots += a carrier copy
+                out.carrier = len(patch.added) + carriers so far; the last part += a carrier copy
             if out.replace: patch.refs += every Ref property of the instance that points at a tree id
             patch.updated += out
         if removed, added, moved, updated and refs are all empty: send nothing
-        payload = binary::write(payload roots, Packing::Plain) if there are roots, else empty
+        for part in parts that hold any root:
+            written = binary::write(part, Packing::Plain); patch.segments += len(written); payload += written
         return wire::encoded(ToPlugin::Patch(patch), payload)
     ```
 
@@ -3306,8 +3311,9 @@ While `tether serve` runs, a file saved under the project is reread, turned into
 
     ```text
     Apply.patch(header, payload):
-        roots = SerializationService:DeserializeInstancesAsync(payload) if payload, else {}
         Scheduler.begin()
+        for length in header.segments:              # one call per segment, breathing between
+            roots += SerializationService:DeserializeInstancesAsync(the next `length` bytes of payload)
 
         # 1. bind every added instance to its id, still without a parent
         for index, added in header.added:
@@ -3399,10 +3405,11 @@ The frame is a 4-byte little-endian header length, the JSON [header](#header), t
 | `type` | `"patch"` | |
 | `revision` | number | The revision the window is at after applying it. |
 | `removed` | `[id]` | Instances to destroy with everything below them. A negative id is a provisional one, in a restoration only: an instance the window added that the tree could not take. |
-| `added` | `[{ parent, ids }]` | One per added subtree, in payload order. `parent` is the id to parent it under. `ids` is the subtree's ids in depth-first order, folded into [runs](#runs) (`wire::runs`: `[start, count, ...]`, where positive starts count up). |
+| `added` | `[{ parent, ids }]` | One per added piece (see [Segments](#segments)), in payload order. `parent` is the id to parent it under, which may be a piece earlier in the list. `ids` is the piece's ids in depth-first order, folded into [runs](#runs) (`wire::runs`: `[start, count, ...]`, where positive starts count up). |
 | `moved` | `[[id, parent]]` | Reparent `id` under `parent`. |
 | `updated` | `[UpdatedOut]` | See below. |
 | `refs` | `[[id, property, target]]` | Set reference `property` of `id` to `target`; `0` means nil. Sorted. |
+| `segments` | `[length]` | The byte length of each separately serialized part of the payload, in order. |
 
 The top-level lists are always present, empty or not. Each `UpdatedOut` holds `id` and only the fields that are set:
 
@@ -3417,7 +3424,7 @@ The top-level lists are always present, empty or not. Each `UpdatedOut` holds `i
 | `carrier` | 0-based index of this update's carrier among the payload's roots. |
 | `replace` | `true`: replace the instance with the carrier. |
 
-The payload is one uncompressed `.rbxm` (`binary::write` with `Packing::Plain`) whose top-level instances are, in order: one clone per `added` entry, then one carrier per update that has one. It is empty when there are neither.
+The payload is a run of uncompressed `.rbxm` files (`binary::write` with `Packing::Plain`), one per segment, whose top-level instances are, in order: one per `added` entry, then one carrier per update that has one, all carriers in the last file. It is empty when there are neither.
 
 Tagged values are `serde_json`'s form of an `rbx_types` variant, and `Values.decode` reads exactly the types `wire::is_tagged_plainly` lets through:
 
@@ -3453,7 +3460,13 @@ For each property of an update, `outgoing` takes the tree's value, or the class 
 
 A carrier is added when `replace` is set or `carried` is not empty: a new instance of the same class and name holding every property of the tree instance except references. With `replace`, every reference of the instance is also sent in `refs`, because the carrier holds none. Every reference in the tree to an instance with `replace` is sent too (`Tree::referrers`), because the window swaps in the carrier and those would still point at the instance it took out. A reference from outside the synced tree is not known to the CLI and keeps pointing at the old instance. Instances of a fixed-in-place class never get a carrier.
 
-An added subtree travels whole in the payload, cloned from the tree. `refs` lists only the references whose target lies outside every subtree being added; a reference between two instances inside them relies on the clone in the `.rbxm`.
+#### Segments
+
+Studio deserializes a payload and parents an added root each in one call that holds the frame: on AnimeExpeditions's place, 157 MB took 752 ms to deserialize, and parenting a root of 157,175 instances took 718 ms. `segments::cut` (server/segments.rs) bounds both. It splits each added root whose subtree holds more than `MOST_INSTANCES` (1,000) into a piece alone (the instance without its children) followed by its children split the same way, then packs the pieces in order into segments of at most 1,000 instances. `Apply.patch` deserializes one segment per call and parents one piece at a time, breathing between, so a piece alone is in the place before its children are parented into it, and each parenting adds at most 1,000 instances.
+
+The patch stays one message with one revision, so a window applies it as one step of its undo history and capture's conflicts work as for any patch; a change the user makes between two segments is sent with the revision from before the patch, and the core judges it against the patch like any other.
+
+A reference survives only between instances deserialized in the same call, and a piece alone is copied without references. A reference travels in the `.rbxm` only when the instance and its target are both in whole pieces of one segment; every other one is listed in `refs`, which `Apply` sets after everything is parented.
 
 #### Keeping tether's own writes out of capture
 

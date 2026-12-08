@@ -4,6 +4,7 @@ use crate::core::journal::{Entry, Journal, Origin, Revision};
 use crate::core::tree::{Added, Applied, Fragment, Id, Moved, Parent, Patch, Tree};
 use crate::core::{Authority, Rejected};
 use crate::reflection;
+use crate::server::segments;
 use crate::server::shape::{self, Matching};
 use crate::wire::{self, FromPlugin, ToPlugin};
 use rbx_dom_weak::types::{Ref, Variant};
@@ -903,14 +904,25 @@ fn outgoing(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
         .copied()
         .filter(|&id| tree.instance(id).is_some())
         .collect();
+    let cut = segments::cut(tree, &added, segments::MOST_INSTANCES);
     let mut within: HashSet<Id> = HashSet::new();
-    for &id in &added {
-        let ids = tree.subtree(id);
-        within.extend(&ids);
-        patch.added.push(wire::AddedOut {
-            parent: tree.parent(id).unwrap_or_default(),
-            ids: wire::runs(&ids.iter().map(|&id| id as i64).collect::<Vec<i64>>()),
-        });
+    let mut whole_in: HashMap<Id, usize> = HashMap::new();
+    for (segment, pieces) in cut.iter().enumerate() {
+        for piece in pieces {
+            let ids = if piece.alone {
+                vec![piece.id]
+            } else {
+                tree.subtree(piece.id)
+            };
+            if !piece.alone {
+                whole_in.extend(ids.iter().map(|&id| (id, segment)));
+            }
+            within.extend(&ids);
+            patch.added.push(wire::AddedOut {
+                parent: tree.parent(piece.id).unwrap_or_default(),
+                ids: wire::runs(&ids.iter().map(|&id| id as i64).collect::<Vec<i64>>()),
+            });
+        }
     }
     for &id in &within {
         let Some(instance) = tree.instance(id) else {
@@ -919,7 +931,9 @@ fn outgoing(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
         for (property, value) in &instance.properties {
             if let Variant::Ref(target) = value
                 && let Some(target) = tree.id_of(*target)
-                && !within.contains(&target)
+                && !whole_in
+                    .get(&id)
+                    .is_some_and(|segment| whole_in.get(&target) == Some(segment))
             {
                 patch.refs.push((id, property.to_string(), target));
             }
@@ -927,11 +941,9 @@ fn outgoing(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
     }
     patch.refs.sort();
 
-    let mut payload = WeakDom::new(InstanceBuilder::new(HOLDER_CLASS));
-    let referents: Vec<Ref> = added.iter().filter_map(|&id| tree.referent(id)).collect();
-    let mut roots = tree
-        .dom()
-        .clone_multiple_into_external(&referents, &mut payload);
+    let mut parts: Vec<Part> = cut.iter().map(|pieces| part_of(tree, pieces)).collect();
+    let mut carriers = Part::new();
+    let mut carried = patch.added.len();
 
     for update in &sent.updated {
         let Some(instance) = tree.instance(update.id) else {
@@ -1014,9 +1026,10 @@ fn outgoing(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
                         .filter(|(_, value)| !matches!(value, Variant::Ref(_)))
                         .map(|(name, value)| (*name, value.clone())),
                 );
-            let holder = payload.root_ref();
-            out.carrier = Some(roots.len());
-            roots.push(payload.insert(holder, copy));
+            let holder = carriers.dom.root_ref();
+            out.carrier = Some(carried);
+            carried += 1;
+            carriers.roots.push(carriers.dom.insert(holder, copy));
         }
         if out.replace {
             for (property, value) in &instance.properties {
@@ -1053,12 +1066,66 @@ fn outgoing(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
     if nothing {
         return None;
     }
-    let bytes = if roots.is_empty() {
-        Vec::new()
-    } else {
-        binary::write(&payload, &roots, Packing::Plain).ok()?
-    };
+    parts.push(carriers);
+    let mut bytes = Vec::new();
+    for part in parts.iter().filter(|part| !part.roots.is_empty()) {
+        let written = binary::write(&part.dom, &part.roots, Packing::Plain).ok()?;
+        patch.segments.push(written.len());
+        bytes.extend(written);
+    }
     Some(wire::encoded(&ToPlugin::Patch(patch), &bytes))
+}
+
+/// One separately serialized part of a patch's payload: Studio keeps a reference only between
+/// instances deserialized in the same call.
+struct Part {
+    dom: WeakDom,
+    roots: Vec<Ref>,
+}
+
+impl Part {
+    fn new() -> Part {
+        Part {
+            dom: WeakDom::new(InstanceBuilder::new(HOLDER_CLASS)),
+            roots: Vec::new(),
+        }
+    }
+}
+
+/// Copies a segment's pieces into a part, in order: a whole piece with everything below it and
+/// the references among them, a piece alone as the instance without children or references.
+fn part_of(tree: &Tree, pieces: &[segments::Piece]) -> Part {
+    let mut part = Part::new();
+    let whole: Vec<Ref> = pieces
+        .iter()
+        .filter(|piece| !piece.alone)
+        .filter_map(|piece| tree.referent(piece.id))
+        .collect();
+    let mut cloned = tree
+        .dom()
+        .clone_multiple_into_external(&whole, &mut part.dom)
+        .into_iter();
+    for piece in pieces {
+        if !piece.alone {
+            part.roots.extend(cloned.next());
+            continue;
+        }
+        let Some(instance) = tree.instance(piece.id) else {
+            continue;
+        };
+        let alone = InstanceBuilder::new(instance.class)
+            .with_name(instance.name.as_str())
+            .with_properties(
+                instance
+                    .properties
+                    .iter()
+                    .filter(|(_, value)| !matches!(value, Variant::Ref(_)))
+                    .map(|(name, value)| (*name, value.clone())),
+            );
+        let holder = part.dom.root_ref();
+        part.roots.push(part.dom.insert(holder, alone));
+    }
+    part
 }
 
 #[cfg(test)]
@@ -1833,6 +1900,106 @@ mod tests {
         assert_eq!(
             heard[0].header["updated"],
             json!([{ "id": maths, "source": "return 5" }])
+        );
+    }
+
+    #[test]
+    fn an_addition_larger_than_a_segment_is_sent_in_parts_with_crossing_references_named() {
+        let leaves = |folder: &str| -> Vec<InstanceBuilder> {
+            (0..400)
+                .map(|index| InstanceBuilder::new("Part").with_name(format!("{folder}{index}")))
+                .collect()
+        };
+        let far = InstanceBuilder::new("Part").with_name("Far");
+        let near = InstanceBuilder::new("Part").with_name("Near");
+        let big = InstanceBuilder::new("Folder").with_name("Big");
+        let pointers = InstanceBuilder::new("Folder")
+            .with_name("A")
+            .with_children(leaves("A"))
+            .with_child(
+                InstanceBuilder::new("ObjectValue")
+                    .with_name("ToFar")
+                    .with_property("Value", Variant::Ref(far.referent())),
+            )
+            .with_child(
+                InstanceBuilder::new("ObjectValue")
+                    .with_name("ToNear")
+                    .with_property("Value", Variant::Ref(near.referent())),
+            )
+            .with_child(
+                InstanceBuilder::new("ObjectValue")
+                    .with_name("ToBig")
+                    .with_property("Value", Variant::Ref(big.referent())),
+            );
+        let tree = grown(
+            InstanceBuilder::new("DataModel")
+                .with_name("game")
+                .with_child(
+                    big.with_child(pointers)
+                        .with_child(
+                            InstanceBuilder::new("Folder")
+                                .with_name("B")
+                                .with_children(leaves("B"))
+                                .with_child(near),
+                        )
+                        .with_child(
+                            InstanceBuilder::new("Folder")
+                                .with_name("C")
+                                .with_children(leaves("C"))
+                                .with_child(far),
+                        ),
+                ),
+        );
+        let big = named(&tree, "game.Big");
+        let id = |path: &str| named(&tree, &format!("game.Big.{path}"));
+        let sent = Sent {
+            added: vec![big],
+            ..Sent::default()
+        };
+
+        let frame: wire::Frame<Value> = wire::decoded(&outgoing(&sent, 1, &tree).unwrap()).unwrap();
+
+        let added = frame.header["added"].as_array().unwrap();
+        let parents: Vec<i64> = added
+            .iter()
+            .map(|added| added["parent"].as_i64().unwrap())
+            .collect();
+        let game = tree.parent(big).unwrap() as i64;
+        let big_id = big as i64;
+        assert_eq!(parents, [game, big_id, big_id, big_id]);
+        assert_eq!(added[0]["ids"], json!([big, 1]));
+        let lengths: Vec<usize> = frame.header["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|length| length.as_u64().unwrap() as usize)
+            .collect();
+        assert_eq!(lengths.len(), 2);
+        assert_eq!(lengths.iter().sum::<usize>(), frame.payload.len());
+        let first = binary::read(&frame.payload[..lengths[0]]).unwrap().dom;
+        let second = binary::read(&frame.payload[lengths[0]..]).unwrap().dom;
+        let names = |dom: &WeakDom| -> Vec<String> {
+            dom.root()
+                .children()
+                .iter()
+                .map(|&root| dom.get_by_ref(root).unwrap().name.clone())
+                .collect()
+        };
+        assert_eq!(names(&first), ["Big", "A", "B"]);
+        assert_eq!(names(&second), ["C"]);
+        assert!(
+            first
+                .get_by_ref(first.root().children()[0])
+                .unwrap()
+                .children()
+                .is_empty()
+        );
+        assert_eq!(
+            frame.header["refs"],
+            json!([
+                [id("A.ToFar"), "Value", id("C.Far")],
+                [id("A.ToBig"), "Value", big],
+            ])
         );
     }
 

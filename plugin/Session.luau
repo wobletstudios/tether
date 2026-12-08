@@ -11,7 +11,7 @@ local history = require("./History")
 local upload = require("./Upload")
 local widget = require("./Widget")
 
-local PROTOCOL: number = 4
+local PROTOCOL: number = 5
 local LAUNCH_KEY_ATTRIBUTE: string = "TetherLaunch"
 local SECONDS_BETWEEN_SWEEPS: number = 3
 local SECONDS_BETWEEN_COUNTS: number = 0.5
