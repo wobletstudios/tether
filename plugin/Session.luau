@@ -171,7 +171,6 @@ function handlers.bind(header: any): ()
     upload.bind(header, walks)
     walks = {}
     revision = header.revision
-    view.status = "live"
     view.bound = binding.count()
     render()
 end
@@ -183,12 +182,16 @@ function handlers.joined(): ()
     if view.mode ~= FILES_ONLY then
         capture.go(anchors)
     end
+    view.status = "live"
     joined()
 end
 
 function handlers.patch(header: any, payload: buffer?): ()
     if join ~= nil then
         joinStep("applying", "Applying the files' changes")
+    elseif view.status == "live" then
+        view.status = "syncing"
+        render()
     end
     local outcome: apply.Outcome = history.recorded(function(): apply.Outcome
         return apply.patch(header, payload)
@@ -200,6 +203,9 @@ function handlers.patch(header: any, payload: buffer?): ()
         note("warn", `Studio would not take {failed}`)
     end
     view.bound = binding.count()
+    if join == nil and view.status == "syncing" then
+        view.status = "live"
+    end
     render()
 end
 

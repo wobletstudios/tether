@@ -2792,7 +2792,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
                 for position, id in ids where id > 0: binding.settle(instances[position])          # records the parent's id
         walks = {}
         revision = message.revision
-        view.status = "live"; view.bound = binding.count()
+        view.bound = binding.count()                    # the status stays "syncing" until joined
     ```
 
     </details>
@@ -2801,7 +2801,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
     `binding.bind` keeps one instance per id and one id per instance, unbinding whichever was bound before. `binding.settle` records the id of the instance's current parent, which capture later compares against to detect moves. The anchors were bound during `pull`.
 
-15. **The patches after `bind`, then `joined`.** The plugin applies each patch, sets its revision to the patch's, and answers `applied`, which `Client::received` ignores. See [Files to Studio](#tether-serve-a-saved-file-reaches-studio). `joined` ends the join: `History.endJoin` commits one recording named `tether join {n}`, shown as "Sync with Tether", holding everything `bind` and the patches changed; unless the mode is `"files"`, `Capture.go` starts capture; and the plugin prints its timing summary. Capture waits for `joined` because the join's patches carry the revision `bind` gave: a change flushed before they land would be accepted as newer than them, and the patch would then write the files' value over it in Studio alone. See [Undoing a join](#undoing-a-join).
+15. **The patches after `bind`, then `joined`.** The plugin applies each patch, sets its revision to the patch's, and answers `applied`, which `Client::received` ignores. See [Files to Studio](#tether-serve-a-saved-file-reaches-studio). `joined` ends the join: `History.endJoin` commits one recording named `tether join {n}`, shown as "Sync with Tether", holding everything `bind` and the patches changed; unless the mode is `"files"`, `Capture.go` starts capture; the status turns `live`; and the plugin prints its timing summary. The status stays `syncing` until then, since the patches after `bind` can take seconds to apply across frames. Capture waits for `joined` because the join's patches carry the revision `bind` gave: a change flushed before they land would be accepted as newer than them, and the patch would then write the files' value over it in Studio alone. See [Undoing a join](#undoing-a-join).
 
 16. **`Studio connected.`** `Session::heard` prints it once the client is live and was not before this message.
 
@@ -3314,11 +3314,14 @@ While `tether serve` runs, a file saved under the project is reread, turned into
 
     ```text
     patch(header, payload):
+        if live: status = "syncing"; render the widget   # a large patch applies across frames
         outcome  = Apply.patch(header, payload)
         revision = header.revision                # the base of the next change Capture sends
         send({ type = "applied", revision = header.revision })
         for failed in outcome.failed: note("warn", `Studio would not take <failed>`)
-        view.bound = Binding.count(); render the widget
+        view.bound = Binding.count()
+        if not joining and status is still "syncing": status = "live"
+        render the widget
     ```
 
 14. **`Apply.patch`** (plugin/Apply.luau). Makes the place match the patch, adding each added instance to the window's [binding](#binding) under its id. The steps run in this order:
