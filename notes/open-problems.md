@@ -104,6 +104,13 @@ The pauses come from single engine calls, each one frame:
 
 The reference lookup for a [replace](how-tether-works.md#how-a-property-travels) was one such: walking the tree for references to a replaced instance took about 150 ms on a 330,000-instance tree, and an index kept by the tree (`Tree::referrers`) answers in under a microsecond, for about 25 ms more when the tree is built. Other walks of the whole tree on each change are candidates for the same treatment.
 
+### 14. A joint to an instance a join does not fetch fails the join
+
+**Read**, from the joint quirk, which was seen. A join fetches only the spans whose shape differs from the files. When a fetched `Weld`, `Motor6D` or attachment constraint joins an instance outside them, Studio leaves the joint out of the serialization ([quirk](quirks.md#a-joint-is-left-out-when-what-it-joins-is-not-serialized-with-it)), and `Client::fetched` stops the join with `Studio serialized … with N children where the plugin walked N+1`. It has not been seen on AnimeExpeditions, whose joints have so far always been fetched with what they join.
+
+1. Serialize each instance such a joint refers to along with it, as a companion the CLI drops after reading, so the joint survives; the reference itself already travels by place.
+2. Fetch the span of what the joint refers to as well, so the target is sent.
+
 ## Windows
 
 tether has never run on Windows. These come from reading the code against how Windows behaves.

@@ -33,7 +33,13 @@ Per-instance connections were measured as the alternative (Rojo's `InstanceMap` 
 
 ### References survive only within one serialization call
 
-**Seen.** `SerializationService:SerializeInstancesAsync` keeps a reference only when its target is serialized in the same call. `Upload.fetch` therefore serializes every span it was asked for in one call. For each reference whose target was not sent, it reports the target's place in the walk (`Outward`), and the CLI points the reference at the tree instance matched there (`Client::fetched`).
+**Seen.** `SerializationService:SerializeInstancesAsync` keeps a reference only when its target is serialized in the same call. A large upload is still serialized in [segments](how-tether-works.md#segments) of at most 1,000 instances, one call each, because one call for AnimeExpeditions's place held a frame for 621 ms. `Upload.fetch` sends each reference a segment does not carry apart: by its target's place in the walk when the target was not sent (`Outward`, pointed at the tree instance matched there), and by position when it was (`across`). The CLI's patches do the same in the other direction (`refs`).
+
+### A joint is left out when what it joins is not serialized with it
+
+**Seen.** `SerializeInstancesAsync` leaves out a `Weld`, a `Motor6D`, a `RigidConstraint` or a `HingeConstraint` entirely, children and all, when a part or attachment it joins is not in the same call. A `WeldConstraint`, a `NoCollisionConstraint`, a `Beam` and an `ObjectValue` are kept with the reference cleared, and a joint whose parts are both unset is kept. So `Upload.fetch` never cuts an instance a `JointInstance` or `Constraint` refers to away from its subtree, and packs the joint's piece and the pieces of what it joins into one segment. The CLI's segments need no such care: it writes a reference that crosses segments as unset, which Studio deserializes, and sets it afterwards.
+
+A joint whose part was walked but not sent is still left out, and the CLI then refuses the upload because its shape differs from the walk (open problem 14).
 
 ### Only references Studio saves are synced
 

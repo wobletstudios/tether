@@ -2498,7 +2498,7 @@ The first sync takes one Studio [window](#window) from finding a `tether serve` 
 | 5 | CLI → plugin | [`pull`](#pull) | `anchors` |
 | 6 | plugin → CLI | `tree` | `anchors` (id, found, roots with name, class, [shape](#shape)) |
 | 7 | CLI → plugin | [`fetch`](#fetch) (only when the walk does not bind whole) | `wanted`: [spans](#span) of the plugin's walks |
-| 8 | plugin → CLI | `fetched` | `refs`: [outward references](#outward-reference); [payload](#payload): the instances in the spans |
+| 8 | plugin → CLI | `fetched` | `refs`: [outward references](#outward-reference); `across`: references between sent instances no segment carried; `segments`, `pieces`: how the payload was cut; [payload](#payload): the instances in the spans |
 | 9 | CLI → plugin | [`bind`](#bind) | `revision`, `anchors` (id, roots as [runs](#runs)) |
 | 10 | CLI → plugin | `patch` (zero or more) | see [Files to Studio](#tether-serve-a-saved-file-reaches-studio) |
 | 11 | CLI → plugin | `notice` (zero or more) | `level`, `text` |
@@ -2654,27 +2654,41 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
     fetch(asked, walks, refs):
         sent = [walks[wanted.anchor][wanted.root][from .. to) for wanted in asked.wanted]   # in order
         roots = [instance in sent whose parent is not in sent]
-        outward = []
+        whole = every sent instance a sent JointInstance or Constraint refers to
+        pieces = cut(roots, whole)     # a root over MOST_INSTANCES (1,000) and not in whole: a
+                                       # Shallow.copy alone, then its children cut the same way
+        groups = pieces joined into one wherever a joint in one refers to an instance in another
+        segments = groups packed in order of their first piece, at most 1,000 instances each
+                   unless one group holds more
+        outward, across = [], []
         for at, instance in sent:
             for property in refs[instance.ClassName]:
                 target = instance[property]
-                if target is an instance, not in sent, and at a place in walks:
+                if target is sent:
+                    unless instance and target are in whole pieces of one segment:
+                        across += { at, property, to: target's position in sent }
+                elif target is an instance at a place in walks:
                     outward += { at, property, anchor, root, place of target }
-        send fetched { refs: outward }, SerializationService:SerializeInstancesAsync(roots) if roots
+        for segment in segments:                    # one call each, breathing between
+            payload += SerializationService:SerializeInstancesAsync(its pieces' instances or copies)
+        send fetched { refs: outward, across, segments: byte lengths,
+                       pieces: { at: position in sent, under: its parent's position or -1 } per piece }, payload
     ```
 
-    - One call serializes everything sent, since a reference survives serialization only when its target is serialized in the same call. A reference to an instance that was walked but not sent is an [outward reference](#outward-reference), sent by its place instead; the place map is built only when the first one is found.
+    - A reference survives serialization only when its target is serialized in the same call, so one that a segment does not carry is sent apart. A reference to an instance that was walked but not sent is an [outward reference](#outward-reference), sent by its place; the place map is built only when the first one is found. A reference to another sent instance goes in `across`, by position. Serializing AnimeExpeditions's place in one call held a frame for 621 ms; segments bound each call as they do for [the files' patches](#segments). A root whose copy fails (`Instance.fromExisting` refuses its class) goes whole. A joint goes in the segment of what it joins, because Studio leaves out a joint whose parts are not in the call ([quirk](quirks.md#a-joint-is-left-out-when-what-it-joins-is-not-serialized-with-it)); that can take a piece out of walk order, which is why each piece carries its position.
     - A wanted span covers whole subtrees, so a root is exactly an instance whose parent is not sent, and the payload's roots come in walk order.
 
 11. **CLI, `fetched` while `Fetching`: `Client::fetched`.** Reads what Studio sent into a [fragment](#fragment), pairs it with the tree's children of each differing instance, and either answers itself (files win) or returns a [proposal](#proposal) (Studio wins).
 
     <details>
-    <summary><code>fetched(fetching, refs, payload, tree, journal, setting):</code></summary>
+    <summary><code>fetched(fetching, upload, payload, tree, journal, setting):</code></summary>
 
     ```text
-    fetched(fetching, refs, payload, tree, journal, setting):
+    fetched(fetching, upload, payload, tree, journal, setting):
         if journal.revision() != fetching.revision: pull(tree); return none   # the files changed meanwhile
-        fragment = empty, or binary::fragment(binary::read(payload))
+        fragment = empty, or binary::fragment(segments::stitched(payload, segments, pieces))
+                   # reads each segment, then, in order of position, moves each piece
+                   # under the piece alone at its parent's position, or to the top
         nodes = fragment.roots()                                  # in the order sent
         for differing in matching.differing:
             roots = []
@@ -2687,7 +2701,8 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
                     roots.push(node)
             anchored.push(Anchored { id: differing.id, roots })
         fail "the plugin sent more instances than it was asked for" if nodes remain
-        for outward in refs: the sent node at outward.at gets property = the tree referent matched at its place
+        for across in upload.across: the sent node at across.at gets property = the sent node at across.to
+        for outward in upload.refs: the sent node at outward.at gets property = the tree referent matched at its place
         walked = Walked { anchors: placed(matching, read), ... }     # each place Matched(id) or Read(node)
         { difference, left_alone } = compare::compare_anchors(tree, fragment, anchored)
         walked.left_alone = fragment.subtree(root) for root in left_alone

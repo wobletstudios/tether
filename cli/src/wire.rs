@@ -31,9 +31,7 @@ pub enum FromPlugin {
         #[serde(default)]
         anchors: Vec<Uploaded>,
     },
-    Fetched {
-        refs: Vec<Outward>,
-    },
+    Fetched(Fetched),
     Change(Change),
     Applied {
         revision: Revision,
@@ -132,6 +130,34 @@ pub struct Wanted {
     pub anchor: Id,
     pub root: usize,
     pub from: usize,
+    pub to: usize,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct Fetched {
+    pub refs: Vec<Outward>,
+    #[serde(default)]
+    pub across: Vec<Across>,
+    #[serde(default)]
+    pub segments: Vec<usize>,
+    #[serde(default)]
+    pub pieces: Vec<Placed>,
+}
+
+/// Where a top-level instance of an uploaded segment belongs: `at` is its position among the
+/// instances sent, `under` the position of its parent among them, or negative at the top.
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct Placed {
+    pub at: usize,
+    pub under: i64,
+}
+
+/// A reference between two instances Studio sent that no one segment carried: `at` and `to`
+/// count the instances sent.
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct Across {
+    pub at: usize,
+    pub property: String,
     pub to: usize,
 }
 

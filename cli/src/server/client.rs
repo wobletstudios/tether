@@ -206,10 +206,10 @@ impl Client {
                 Ok(None)
             }
             FromPlugin::Tree { .. } => Err("the plugin sent a tree nobody asked for".to_string()),
-            FromPlugin::Fetched { refs } => {
+            FromPlugin::Fetched(upload) => {
                 match std::mem::replace(&mut self.state, State::Settling) {
                     State::Fetching(fetching) => {
-                        self.fetched(*fetching, &refs, &frame.payload, tree, journal, &setting)
+                        self.fetched(*fetching, &upload, &frame.payload, tree, journal, &setting)
                     }
                     _ => Err("the plugin sent instances nobody asked for".to_string()),
                 }
@@ -439,7 +439,7 @@ impl Client {
     fn fetched(
         &mut self,
         fetching: Fetching,
-        refs: &[wire::Outward],
+        upload: &wire::Fetched,
         payload: &[u8],
         tree: &Tree,
         journal: &Journal,
@@ -455,7 +455,11 @@ impl Client {
         let mut fragment = if payload.is_empty() {
             Fragment::empty()
         } else {
-            binary::fragment(binary::read(payload)?)
+            binary::fragment(segments::stitched(
+                payload,
+                &upload.segments,
+                &upload.pieces,
+            )?)
         };
 
         let mut nodes = fragment.roots().into_iter();
@@ -504,7 +508,16 @@ impl Client {
         if nodes.next().is_some() {
             return Err("the plugin sent more instances than it was asked for".to_string());
         }
-        for outward in refs {
+        for across in &upload.across {
+            if let (Some(&node), Some(&target)) = (sent.get(across.at), sent.get(across.to))
+                && let Some(instance) = fragment.dom.get_by_ref_mut(node)
+            {
+                instance
+                    .properties
+                    .insert(across.property.as_str().into(), Variant::Ref(target));
+            }
+        }
+        for outward in &upload.refs {
             let target = matching
                 .anchors
                 .iter()
@@ -1900,6 +1913,63 @@ mod tests {
         assert_eq!(
             heard[0].header["updated"],
             json!([{ "id": maths, "source": "return 5" }])
+        );
+    }
+
+    #[test]
+    fn an_upload_cut_into_segments_is_stitched_with_its_references_across_them() {
+        let mut window = window(Authority::Studio);
+        window.hello();
+        let alone = WeakDom::new(
+            InstanceBuilder::new("Folder")
+                .with_child(InstanceBuilder::new("Folder").with_name("Shared")),
+        );
+        let children = WeakDom::new(
+            InstanceBuilder::new("Folder")
+                .with_child(
+                    InstanceBuilder::new("ModuleScript")
+                        .with_name("Maths")
+                        .with_property("Source", "return 1"),
+                )
+                .with_child(
+                    InstanceBuilder::new("Part")
+                        .with_name("Brick")
+                        .with_property("Anchored", true),
+                )
+                .with_child(InstanceBuilder::new("ObjectValue").with_name("Pointer")),
+        );
+        let first = binary::write(&alone, alone.root().children(), Packing::Plain).unwrap();
+        let second = binary::write(&children, children.root().children(), Packing::Plain).unwrap();
+        let storage = named(&window.core.tree, "game.ReplicatedStorage");
+        let listed = json!([{ "name": "Shared", "class": "Folder", "shape": [3, 0, 0, 0] }]);
+        let asked = window.says(
+            json!({ "type": "tree", "anchors": [{ "id": storage, "found": true, "roots": listed }] }),
+            &[],
+        );
+        assert_eq!(kinds(&asked), ["fetch"]);
+
+        window.says(
+            json!({
+                "type": "fetched", "refs": [],
+                "across": [{ "at": 3, "property": "Value", "to": 0 }],
+                "segments": [first.len(), second.len()],
+                "pieces": [
+                    { "at": 0, "under": -1 },
+                    { "at": 1, "under": 0 },
+                    { "at": 2, "under": 0 },
+                    { "at": 3, "under": 0 },
+                ],
+            }),
+            &[first, second].concat(),
+        );
+
+        let tree = &window.core.tree;
+        let shared = window.id(SHARED);
+        let pointer = window.id(&format!("{SHARED}.Pointer"));
+        assert_eq!(tree.children(shared).len(), 3);
+        assert_eq!(
+            tree.instance(pointer).unwrap().properties[&Ustr::from("Value")],
+            Variant::Ref(tree.referent(shared).unwrap())
         );
     }
 
