@@ -1029,14 +1029,18 @@ fn outgoing(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
         }
         patch.updated.push(out);
     }
-    let replaced: HashSet<Id> = patch
+    let replaced: Vec<Id> = patch
         .updated
         .iter()
         .filter(|out| out.replace)
         .map(|out| out.id)
         .collect();
+    for &target in &replaced {
+        for (referrer, property) in tree.referrers(target) {
+            patch.refs.push((referrer, property.to_string(), target));
+        }
+    }
     if !replaced.is_empty() {
-        patch.refs.extend(pointing_at(tree, &replaced));
         patch.refs.sort();
         patch.refs.dedup();
     }
@@ -1055,29 +1059,6 @@ fn outgoing(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
         binary::write(&payload, &roots, Packing::Plain).ok()?
     };
     Some(wire::encoded(&ToPlugin::Patch(patch), &bytes))
-}
-
-/// Finds every reference in the tree to one of the given instances, so that the window points
-/// it at the instance that replaces them.
-fn pointing_at(tree: &Tree, replaced: &HashSet<Id>) -> Vec<(Id, String, Id)> {
-    let Some(root) = tree.root() else {
-        return Vec::new();
-    };
-    let mut found = Vec::new();
-    for id in tree.subtree(root) {
-        let Some(instance) = tree.instance(id) else {
-            continue;
-        };
-        for (property, value) in &instance.properties {
-            if let Variant::Ref(target) = value
-                && let Some(target) = tree.id_of(*target)
-                && replaced.contains(&target)
-            {
-                found.push((id, property.to_string(), target));
-            }
-        }
-    }
-    found
 }
 
 #[cfg(test)]

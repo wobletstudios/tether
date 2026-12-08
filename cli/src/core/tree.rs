@@ -16,6 +16,7 @@ pub struct Tree {
     referents: HashMap<Id, Ref>,
     unknown: HashMap<Id, Vec<Ustr>>,
     open: HashSet<Id>,
+    referrers: HashMap<Ref, HashSet<(Ref, Ustr)>>,
     next: Id,
 }
 
@@ -105,8 +106,22 @@ impl Tree {
             referents: HashMap::from([(HOLDER, holder)]),
             unknown: HashMap::new(),
             open: HashSet::new(),
+            referrers: HashMap::new(),
             next: HOLDER + 1,
         }
+    }
+
+    /// Lists every reference in the tree to an instance, as the referring instance and property.
+    pub fn referrers(&self, id: Id) -> Vec<(Id, Ustr)> {
+        let Some(target) = self.referent(id) else {
+            return Vec::new();
+        };
+        self.referrers
+            .get(&target)
+            .into_iter()
+            .flatten()
+            .filter_map(|&(referrer, property)| Some((self.id_of(referrer)?, property)))
+            .collect()
     }
 
     pub fn dom(&self) -> &WeakDom {
@@ -277,8 +292,30 @@ impl Tree {
             }
             let instance = self.dom.get_by_ref(referent)?;
             waiting.extend(instance.children().iter().rev());
+            let pointing: Vec<(Ustr, Ref)> = references(instance).collect();
+            for (property, target) in pointing {
+                self.point(referent, property, target);
+            }
         }
         Some(first)
+    }
+
+    /// Records that a property of one instance refers to another.
+    fn point(&mut self, referrer: Ref, property: Ustr, target: Ref) {
+        self.referrers
+            .entry(target)
+            .or_default()
+            .insert((referrer, property));
+    }
+
+    /// Forgets that a property of one instance refers to another.
+    fn unpoint(&mut self, referrer: Ref, property: Ustr, target: Ref) {
+        if let Some(pointing) = self.referrers.get_mut(&target) {
+            pointing.remove(&(referrer, property));
+            if pointing.is_empty() {
+                self.referrers.remove(&target);
+            }
+        }
     }
 
     /// Moves one instance under its new parent, unless it is already there or the parent lies within it.
@@ -308,6 +345,16 @@ impl Tree {
         for gone in &ids {
             if let Some(referent) = self.referents.remove(gone) {
                 self.ids.remove(&referent);
+                let pointing: Vec<(Ustr, Ref)> = self
+                    .dom
+                    .get_by_ref(referent)
+                    .into_iter()
+                    .flat_map(references)
+                    .collect();
+                for (property, target) in pointing {
+                    self.unpoint(referent, property, target);
+                }
+                self.referrers.remove(&referent);
             }
             self.unknown.remove(gone);
             self.open.remove(gone);
@@ -348,11 +395,13 @@ impl Tree {
             .map(|name| std::mem::replace(&mut instance.name, name.clone()));
 
         let mut properties = Vec::new();
+        let mut repointed: Vec<(Ustr, Option<Ref>, Option<Ref>)> = Vec::new();
         for set in &updated.properties {
             if unknown.is_some_and(|unknown| unknown.contains(&set.property)) {
                 continue;
             }
             let current = instance.properties.get(&set.property);
+            let before = current.and_then(target_of);
             match &set.value {
                 Some(value) => {
                     if current.is_some_and(|current| values::same(current, value)) {
@@ -366,7 +415,19 @@ impl Tree {
                     }
                 }
             }
+            let after = set.value.as_ref().and_then(target_of);
+            if before.is_some() || after.is_some() {
+                repointed.push((set.property, before, after));
+            }
             properties.push(set.property);
+        }
+        for (property, before, after) in repointed {
+            if let Some(before) = before {
+                self.unpoint(referent, property, before);
+            }
+            if let Some(after) = after {
+                self.point(referent, property, after);
+            }
         }
 
         if renamed_from.is_none() && properties.is_empty() {
@@ -378,6 +439,22 @@ impl Tree {
             properties,
         })
     }
+}
+
+/// The instance a value refers to, when it is a reference to one.
+fn target_of(value: &Variant) -> Option<Ref> {
+    match value {
+        Variant::Ref(target) if target.is_some() => Some(*target),
+        _ => None,
+    }
+}
+
+/// Every reference an instance holds, as the property and the instance it refers to.
+fn references(instance: &Instance) -> impl Iterator<Item = (Ustr, Ref)> + '_ {
+    instance
+        .properties
+        .iter()
+        .filter_map(|(property, value)| Some((*property, target_of(value)?)))
 }
 
 impl Fragment {
@@ -695,6 +772,89 @@ pub mod tests {
         let pointed = tree.instance(house).unwrap().properties[&Ustr::from("PrimaryPart")].clone();
         assert_eq!(pointed, Variant::Ref(handle));
         assert_eq!(tree.id_of(handle), Some(named(&tree, "Town.House.Handle")));
+    }
+
+    /// Finds every reference to an instance by walking the whole tree, as the index should.
+    fn scanned(tree: &Tree, target: Id) -> Vec<(Id, Ustr)> {
+        let mut found: Vec<(Id, Ustr)> = tree
+            .subtree(tree.root().unwrap())
+            .into_iter()
+            .flat_map(|id| {
+                references(tree.instance(id).unwrap())
+                    .filter(|&(_, pointed)| tree.id_of(pointed) == Some(target))
+                    .map(move |(property, _)| (id, property))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn indexed(tree: &Tree, target: Id) -> Vec<(Id, Ustr)> {
+        let mut found = tree.referrers(target);
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn the_referrers_of_an_instance_follow_every_change_to_the_tree() {
+        let mut tree = town();
+        let house = named(&tree, "Town.House");
+        let door = named(&tree, "Town.House.Door");
+        let roof = named(&tree, "Town.House.Roof");
+        let door_ref = tree.referent(door).unwrap();
+        let roof_ref = tree.referent(roof).unwrap();
+
+        let mut fragment = Fragment::of(
+            InstanceBuilder::new("Weld")
+                .with_name("Hinge")
+                .with_property("Part0", Variant::Ref(door_ref))
+                .with_property("Part1", Variant::Ref(roof_ref)),
+        );
+        let hinge = fragment.roots()[0];
+        let mut patch = set(house, "PrimaryPart", Some(Variant::Ref(door_ref)));
+        patch.added.push(Added {
+            parent: house,
+            root: hinge,
+        });
+        tree.apply(patch, &mut fragment);
+        let hinge = named(&tree, "Town.House.Hinge");
+        assert_eq!(
+            indexed(&tree, door),
+            [(house, "PrimaryPart".into()), (hinge, "Part0".into())]
+        );
+        assert_eq!(indexed(&tree, door), scanned(&tree, door));
+        assert_eq!(indexed(&tree, roof), scanned(&tree, roof));
+
+        tree.apply(
+            set(house, "PrimaryPart", Some(Variant::Ref(roof_ref))),
+            &mut Fragment::empty(),
+        );
+        assert_eq!(indexed(&tree, door), scanned(&tree, door));
+        assert_eq!(indexed(&tree, roof), scanned(&tree, roof));
+
+        tree.apply(set(hinge, "Part1", None), &mut Fragment::empty());
+        assert_eq!(indexed(&tree, roof), [(house, "PrimaryPart".into())]);
+        assert_eq!(indexed(&tree, roof), scanned(&tree, roof));
+
+        tree.apply(
+            Patch {
+                removed: vec![hinge],
+                ..Patch::default()
+            },
+            &mut Fragment::empty(),
+        );
+        assert_eq!(indexed(&tree, door), []);
+        assert_eq!(indexed(&tree, door), scanned(&tree, door));
+
+        tree.apply(
+            Patch {
+                removed: vec![roof],
+                ..Patch::default()
+            },
+            &mut Fragment::empty(),
+        );
+        assert!(tree.referrers.is_empty());
     }
 
     #[test]

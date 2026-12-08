@@ -619,6 +619,7 @@ Every failure ends the stage with one `Err(String)`; nothing is partly read.
 | `tree.ids`, `tree.referents` | Referent ↔ id for every instance; the holder is id `HOLDER` (0), the root is 1, the rest count up depth first. |
 | `tree.unknown` | Id → properties a model file held but could not be read, for each instance that has any. |
 | `tree.open` | The ids of open nodes. |
+| `tree.referrers` | Target referent → the referents and properties that refer to it. |
 | `tree.next` | One past the last id given. |
 | `journal` | Revision 1; one entry, origin `Files`, applied `added: [1]`. |
 | `authority` | What the command passed. |
@@ -781,6 +782,7 @@ Callers, each of which acts on the result in its own way:
            ids[referent] = next; referents[next] = referent; next += 1
            move fragment.unknown[referent] to tree.unknown[id], if any
            move fragment.open membership of referent to tree.open, if any
+           record each reference the instance holds in referrers
        return Some(first)
 
    relocate(moved):
@@ -792,7 +794,8 @@ Callers, each of which acts on the result in its own way:
    remove(id):
        parent = parent of id, else None                                         # also None for an id already gone
        ids = subtree(id)                                                        # id first, depth first
-       forget every id in ids: referent mapping, unknown list, open flag
+       forget every id in ids: referent mapping, unknown list, open flag,
+           the references it holds, and the references to it
        destroy the instance in the dom
        return Removed { id, parent, ids }
 
@@ -805,6 +808,7 @@ Callers, each of which acts on the result in its own way:
            skip if set.property is in the instance's unknown list
            Some(value): skip if the current value is values::same as value; else store it
            None:        skip if the property is not stored; else remove it
+           if the old or new value is a reference, move its entry in referrers
            changed properties += set.property
        None if nothing was renamed and no property changed
        return Changed { id, renamed_from, properties }
@@ -866,6 +870,7 @@ A `Variant::Ref` value inside a `Set` or inside an added instance may hold eithe
 | `ids`, `referents` | The two directions of the id-to-referent map. |
 | `unknown` | Per id, the property names that could not be read. |
 | `open` | The set of ids that are open nodes. |
+| `referrers` | Per target referent, each referent and property that refers to it, so that `Tree::referrers` answers without walking the tree. A reference left pointing at a removed instance is dropped from it, since nothing can be added with that referent again. |
 | `next` | The next id to mint. Starts at `HOLDER + 1` (`1`). |
 
 ##### Ids
@@ -3441,7 +3446,7 @@ For each property of an update, `outgoing` takes the tree's value, or the class 
 | 7 | anything else, on a class not fixed in place | `carried` |
 | 8 | anything else, on a class fixed in place | nothing |
 
-A carrier is added when `replace` is set or `carried` is not empty: a new instance of the same class and name holding every property of the tree instance except references. With `replace`, every reference of the instance is also sent in `refs`, because the carrier holds none. Every reference in the tree to an instance with `replace` is sent too (`pointing_at`), because the window swaps in the carrier and those would still point at the instance it took out. A reference from outside the synced tree is not known to the CLI and keeps pointing at the old instance. Instances of a fixed-in-place class never get a carrier.
+A carrier is added when `replace` is set or `carried` is not empty: a new instance of the same class and name holding every property of the tree instance except references. With `replace`, every reference of the instance is also sent in `refs`, because the carrier holds none. Every reference in the tree to an instance with `replace` is sent too (`Tree::referrers`), because the window swaps in the carrier and those would still point at the instance it took out. A reference from outside the synced tree is not known to the CLI and keeps pointing at the old instance. Instances of a fixed-in-place class never get a carrier.
 
 An added subtree travels whole in the payload, cloned from the tree. `refs` lists only the references whose target lies outside every subtree being added; a reference between two instances inside them relies on the clone in the `.rbxm`.
 
