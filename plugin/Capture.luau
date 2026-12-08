@@ -1,6 +1,5 @@
 --!strict
 local selection = game:GetService("Selection")
-local serializationService = game:GetService("SerializationService")
 local workspace = game:GetService("Workspace")
 
 local binding = require("./Binding")
@@ -8,17 +7,45 @@ local expect = require("./Expect")
 local ignored = require("./Ignored")
 local neverSynced = require("./NeverSynced")
 local scheduler = require("./Scheduler")
+local segments = require("./Segments")
 local shallow = require("./Shallow")
 local terrain = require("./Terrain")
+local walk = require("./Walk")
 
 local SECONDS_BETWEEN_FLUSHES: number = 0.2
+local SECONDS_OF_WORK_A_FRAME: number = 0.008
 local PARENT: string = "Parent"
 local TAG_SEPARATOR: string = "\0"
+
+export type Drain = {
+    step: "walking" | "serializing" | "resolving",
+    -- The instances walked so far, which is all of them once the walk is over.
+    total: number,
+    sent: number,
+    since: number,
+    finished: number?,
+    walking: number,
+    packing: number,
+    serializing: number,
+    waiting: number,
+}
 
 export type Setting = {
     refs: { [string]: { string } },
     send: (header: { [string]: any }, payload: buffer?) -> (),
     revision: () -> number,
+    failed: (problem: string) -> (),
+}
+
+-- A change tether has not answered: what was sent, to send again if tether never received it,
+-- and the instance at each position of its delivery, to bind when tether names their ids.
+type Flight = {
+    seq: number,
+    parts: { buffer },
+    header: { [string]: any },
+    sent: walk.Sent,
+    movedUnderSent: { Instance },
+    sentAt: number,
 }
 
 local capture = {}
@@ -34,12 +61,13 @@ local connections: { RBXScriptConnection } = {}
 local setting: Setting? = nil
 local live: boolean = false
 local awaiting: number? = nil
-local inFlight: { header: { [string]: any }, payload: buffer? }? = nil
+local inFlight: Flight? = nil
 local whenAllSettled: (() -> ())? = nil
 local sequence: number = 0
-local nextProvisional: number = -1
-local provisional: { [number]: Instance } = {}
 local generation: number = 0
+local gathering: boolean = false
+local disturbed: boolean = false
+local drain: Drain? = nil
 
 local function read(instance: Instance, property: string): any
     local found: boolean, value: any = pcall(function(): any
@@ -78,51 +106,43 @@ local function isSynced(instance: Instance): boolean
     return parent ~= nil and binding.id(parent) ~= nil and instance:IsDescendantOf(game)
 end
 
-local function takesRoot(instance: Instance, taken: { [Instance]: boolean }): boolean
-    if neverSynced.is(instance) or binding.isLeftAlone(instance) then
+local function takesRoot(instance: Instance): boolean
+    if neverSynced.is(instance) or neverSynced.isService(instance) or binding.isLeftAlone(instance) then
         return false
     end
     local parent: Instance? = instance.Parent
     if parent == nil or not instance:IsDescendantOf(game) then
         return false
     end
-    if binding.id(parent) ~= nil then
-        return not binding.isLeftAlone(parent)
-    end
 
-    return taken[parent] == true
+    return binding.id(parent) ~= nil and not binding.isLeftAlone(parent)
 end
 
-local function refsOf(instance: Instance, refs: { [string]: { string } }): { any }
-    local pointed: { any } = {}
-    local properties: { string }? = refs[instance.ClassName]
-    if properties == nil then
-        return pointed
+-- While a flush walks and serializes new instances, each is bound to the address of its
+-- position. A change to where one of them is, or a new instance under one, means the bytes may
+-- not hold what was walked, so the flush starts again.
+local function noteWhatDisturbs(instance: Instance): ()
+    if not gathering then
+        return
     end
-    for _, property in properties do
-        local target: any = read(instance, property)
-        local id: number? = if typeof(target) == "Instance" then binding.id(target) else nil
-        local pair: { any } = { property, id or 0 }
-        table.insert(pointed, pair)
+    local id: number? = binding.id(instance)
+    local parent: Instance? = instance.Parent
+    local parentId: number? = if parent ~= nil then binding.id(parent) else nil
+    if (id ~= nil and id < 0) or (parentId ~= nil and parentId < 0) then
+        disturbed = true
     end
-
-    return pointed
 end
 
 -- A move inside the place raises no DescendantAdded or DescendantRemoving on game, since the
 -- instance never leaves it; only ItemChanged reports its new Parent.
 local function reparented(instance: Instance): ()
+    noteWhatDisturbs(instance)
     if binding.id(instance) ~= nil then
         leaving[instance] = true
         arriving[instance] = true
         return
     end
     fresh[instance] = true
-    for _, descendant in instance:GetDescendants() do
-        if binding.id(descendant) == nil then
-            fresh[descendant] = true
-        end
-    end
 end
 
 local function noteWhatRaisesNoSignal(): boolean
@@ -151,7 +171,7 @@ local function takeRemovals(): { number }
     local gone: { Instance } = {}
     for instance in leaving do
         local id: number? = binding.id(instance)
-        if id ~= nil and not anchors[instance] and not isSynced(instance) then
+        if id ~= nil and id > 0 and not anchors[instance] and not isSynced(instance) then
             removedIds[id] = true
             table.insert(gone, instance)
         end
@@ -180,42 +200,53 @@ local function takeRemovals(): { number }
     return removed
 end
 
-type Additions = { added: { Instance }, taken: { [Instance]: boolean } }
-
-local function takeAdditions(): Additions
-    local taken: { [Instance]: boolean } = {}
-    local added: { Instance } = {}
-    local settling: boolean = true
-    while settling do
-        settling = false
-        for instance in fresh do
-            if not taken[instance] and binding.id(instance) == nil and takesRoot(instance, taken) then
-                taken[instance] = true
-                table.insert(added, instance)
-                settling = true
+-- Walks every new subtree whose parent is bound and binds each instance to the address of its
+-- place, so that what happens to it before tether answers is still heard. A child that is
+-- already bound, or never synced, is not sent.
+local function takeAdditions(refs: { [string]: { string } }, walkedPastASegment: (count: number) -> ()): walk.Sent
+    local arrived: { [Instance]: boolean } = fresh
+    fresh = {}
+    local isNeverSynced: (instance: Instance, class: string) -> boolean = neverSynced.rule()
+    local sent: walk.Sent = walk.nothing()
+    local taking: walk.Taking = {
+        refs = refs,
+        isLeftOut = function(child: Instance, class: string): boolean
+            return binding.id(child) ~= nil or isNeverSynced(child, class) or binding.isLeftAlone(child)
+        end,
+        took = function(instance: Instance, at: number): ()
+            binding.bindNew(-at, instance)
+            if at > segments.MOST_INSTANCES then
+                walkedPastASegment(at)
             end
+        end,
+    }
+    for instance in arrived do
+        if binding.id(instance) == nil and takesRoot(instance) then
+            walk.into(sent, instance, taking)
         end
-    end
-    table.clear(fresh)
-    for _, instance in added do
-        binding.bind(nextProvisional, instance)
-        provisional[nextProvisional] = instance
-        nextProvisional -= 1
+        scheduler.breathe()
     end
 
-    return { added = added, taken = taken }
+    return sent
 end
 
-local function takeMoves(taken: { [Instance]: boolean }): { any }
+local function placeOf(instance: Instance): number?
+    local id: number? = binding.id(instance)
+    return if id ~= nil and id < 0 then -id else nil
+end
+
+local function takeMoves(movedUnderSent: { Instance }): { any }
     local moved: { any } = {}
     for instance in arriving do
         local id: number? = binding.id(instance)
         local parent: Instance? = instance.Parent
         local parentId: number? = if parent then binding.id(parent) else nil
-        if id ~= nil and parentId ~= nil and not taken[instance] and not anchors[instance] then
-            if binding.parentId(instance) ~= parentId then
-                table.insert(moved, { id, parentId })
-                binding.settle(instance)
+        local isMoved: boolean = id ~= nil and id > 0 and parentId ~= nil and not anchors[instance]
+        if isMoved and binding.parentId(instance) ~= parentId then
+            table.insert(moved, { id, parentId })
+            binding.settle(instance)
+            if (parentId :: number) < 0 then
+                table.insert(movedUnderSent, instance)
             end
         end
     end
@@ -224,76 +255,48 @@ local function takeMoves(taken: { [Instance]: boolean }): { any }
     return moved
 end
 
-type Copied = { copies: { Instance }, made: { Instance }, listed: { any } }
-
-local function copyChanged(added: { Instance }, refs: { [string]: { string } }): Copied
-    local copies: { Instance } = {}
-    local made: { Instance } = {}
-    local listed: { any } = {}
-    local function copy(instance: Instance, parentId: number?): ()
-        local copied: Instance?
+local function takeCarriers(): { segments.Carrier }
+    local carriers: { segments.Carrier } = {}
+    local changed: { [Instance]: boolean } = dirty
+    dirty = {}
+    for instance in changed do
+        local id: number? = binding.id(instance)
+        if id == nil or id < 0 or anchors[instance] or not isSynced(instance) then
+            continue
+        end
         -- A copy of the terrain is not known to keep its voxels, so the terrain itself is
         -- serialized, children and all; the CLI compares each copy alone.
-        if instance:IsA("Terrain") then
-            copied = instance
-        else
-            copied = shallow.copy(instance)
-            if copied ~= nil then
-                table.insert(made, copied)
-            end
+        local standIn: Instance? = if instance:IsA("Terrain") then instance else shallow.copy(instance)
+        if standIn ~= nil then
+            table.insert(carriers, { instance = instance, standIn = standIn })
         end
-        if copied == nil then
-            return
-        end
-        table.insert(copies, copied)
-        table.insert(listed, {
-            id = binding.id(instance),
-            parent = parentId,
-            refs = refsOf(instance, refs),
-        })
         scheduler.breathe()
     end
-    for _, instance in added do
-        local parent: Instance? = instance.Parent
-        if parent ~= nil then
-            binding.settle(instance)
-            copy(instance, binding.id(parent))
-        end
-        dirty[instance] = nil
-    end
-    for instance in dirty do
-        if binding.id(instance) ~= nil and not anchors[instance] and isSynced(instance) then
-            copy(instance, nil)
-        end
-    end
-    table.clear(dirty)
 
-    return { copies = copies, made = made, listed = listed }
+    return carriers
 end
 
-local function send(current: Setting, removed: { number }, moved: { any }, copied: Copied): ()
-    sequence += 1
-    awaiting = sequence
-    local sending: number = generation
-    local payload: buffer? = if #copied.copies > 0
-        then serializationService:SerializeInstancesAsync(copied.copies)
-        else nil
-    for _, made in copied.made do
-        made:Destroy()
+local function putBack(additions: walk.Sent, carriers: { segments.Carrier }): ()
+    for _, instance in additions.instances do
+        local id: number? = binding.id(instance)
+        if id ~= nil and id < 0 then
+            binding.unbind(instance)
+        end
     end
-    if sending ~= generation then
-        return
+    for _, instance in additions.instances do
+        local parent: Instance? = instance.Parent
+        if parent ~= nil and binding.id(parent) ~= nil then
+            fresh[instance] = true
+        end
     end
-    local header: { [string]: any } = {
-        type = "change",
-        base = current.revision(),
-        seq = sequence,
-        removed = removed,
-        moved = moved,
-        copies = copied.listed,
-    }
-    inFlight = { header = header, payload = payload }
-    current.send(header, payload)
+    for _, carrier in carriers do
+        dirty[carrier.instance] = true
+    end
+end
+
+local function parentAddress(instance: Instance): number
+    local parent: Instance? = instance.Parent
+    return (if parent ~= nil then binding.id(parent) else nil) or 0
 end
 
 local function flush(): ()
@@ -307,16 +310,108 @@ local function flush(): ()
     if next(dirty) == nil and next(fresh) == nil and next(leaving) == nil and next(arriving) == nil then
         return
     end
-    scheduler.begin()
+    scheduler.begin(SECONDS_OF_WORK_A_FRAME)
+    local sending: number = generation
+    sequence += 1
+    local seq: number = sequence
 
-    local removed: { number } = takeRemovals()
-    local additions: Additions = takeAdditions()
-    local moved: { any } = takeMoves(additions.taken)
-    local copied: Copied = copyChanged(additions.added, current.refs)
-    if #removed == 0 and #moved == 0 and #copied.listed == 0 then
+    gathering = true
+    disturbed = false
+    local walkingFrom: number = os.clock()
+    local carriers: { segments.Carrier } = takeCarriers()
+    local running: Drain? = nil
+    local additions: walk.Sent = takeAdditions(current.refs, function(count: number): ()
+        local started: Drain = running
+            or {
+                step = "walking",
+                total = count,
+                sent = 0,
+                since = walkingFrom,
+                walking = 0,
+                packing = 0,
+                serializing = 0,
+                waiting = 0,
+            }
+        started.total = count
+        running = started
+        drain = started
+    end)
+    if running ~= nil then
+        running.step = "serializing"
+    end
+    local packingFrom: number = os.clock()
+    local packed: segments.Packed = segments.pack({
+        sent = additions,
+        placeOf = placeOf,
+        carriers = carriers,
+        refs = current.refs,
+        under = parentAddress,
+    })
+    local serializingFrom: number = os.clock()
+    local parts: { buffer } = {}
+    local delivery: segments.Delivery = segments.serialize(packed, function(bytes: buffer, held: number): ()
+        if sending ~= generation then
+            return
+        end
+        table.insert(parts, bytes)
+        current.send({ type = "part", seq = seq }, bytes)
+        if running ~= nil then
+            running.sent = math.min(running.total, running.sent + held)
+        end
+    end)
+    gathering = false
+    if sending ~= generation then
         return
     end
-    send(current, removed, moved, copied)
+    if disturbed then
+        if drain == running then
+            drain = nil
+        end
+        putBack(additions, carriers)
+        return
+    end
+    if running ~= nil then
+        running.walking = packingFrom - walkingFrom
+        running.packing = serializingFrom - packingFrom
+        running.serializing = os.clock() - serializingFrom
+        running.step = "resolving"
+    end
+
+    local removed: { number } = takeRemovals()
+    local movedUnderSent: { Instance } = {}
+    local moved: { any } = takeMoves(movedUnderSent)
+    if #removed == 0 and #moved == 0 and packed.count == 0 then
+        return
+    end
+    for _, left in packed.leaving do
+        local id: number? = binding.id(left.target)
+        if id ~= nil and id > 0 then
+            table.insert(delivery.refs, { from = segments.address(left.from), property = left.property, to = id })
+        end
+    end
+    local updated: { any } = {}
+    for index, carrier in carriers do
+        table.insert(updated, { id = binding.id(carrier.instance), carrier = #additions.instances + index - 1 })
+    end
+    local header: { [string]: any } = {
+        type = "change",
+        base = current.revision(),
+        seq = seq,
+        removed = removed,
+        moved = moved,
+        updated = updated,
+        delivery = delivery,
+    }
+    awaiting = seq
+    inFlight = {
+        seq = seq,
+        parts = parts,
+        header = header,
+        sent = additions,
+        movedUnderSent = movedUnderSent,
+        sentAt = os.clock(),
+    }
+    current.send(header, nil)
 end
 
 function capture.arm(given: Setting): ()
@@ -347,6 +442,7 @@ function capture.arm(given: Setting): ()
     table.insert(
         connections,
         game.DescendantAdded:Connect(function(instance: Instance): ()
+            noteWhatDisturbs(instance)
             if binding.id(instance) == nil then
                 fresh[instance] = true
             elseif not expect.explains(instance, PARENT, instance.Parent) then
@@ -357,6 +453,7 @@ function capture.arm(given: Setting): ()
     table.insert(
         connections,
         game.DescendantRemoving:Connect(function(instance: Instance): ()
+            noteWhatDisturbs(instance)
             if binding.id(instance) ~= nil then
                 leaving[instance] = true
                 arriving[instance] = true
@@ -365,16 +462,29 @@ function capture.arm(given: Setting): ()
     )
     table.insert(connections, selection.SelectionChanged:Connect(watchSelection))
 
+    local function step(): ()
+        if armed == generation then
+            flush()
+        end
+        local settledAll: (() -> ())? = whenAllSettled
+        if armed == generation and live and awaiting == nil and settledAll ~= nil then
+            whenAllSettled = nil
+            settledAll()
+        end
+    end
+
+    -- A failed step may leave new instances bound to addresses tether never heard of, so the
+    -- window reports the failure and leaves rather than look Live.
     task.spawn(function(): ()
         while armed == generation do
             task.wait(SECONDS_BETWEEN_FLUSHES)
-            if armed == generation then
-                flush()
-            end
-            local settledAll: (() -> ())? = whenAllSettled
-            if armed == generation and live and awaiting == nil and settledAll ~= nil then
-                whenAllSettled = nil
-                settledAll()
+            local stepped: boolean, problem: any = pcall(step)
+            if not stepped then
+                local current: Setting? = setting
+                if armed == generation and current ~= nil then
+                    current.failed(tostring(problem))
+                end
+                return
             end
         end
     end)
@@ -393,32 +503,49 @@ function capture.go(fixed: { Instance }): ()
     watchSelection()
 end
 
+-- Binds each instance of the answered change to the id tether gave its position; zero means
+-- tether did not take it.
 function capture.settled(message: any): ()
-    for _, pair in message.ids do
-        local instance: Instance? = provisional[pair[1]]
-        provisional[pair[1]] = nil
-        if instance ~= nil and binding.id(instance) == pair[1] then
-            if pair[2] > 0 then
-                binding.bind(pair[2], instance)
-            else
-                binding.unbind(instance)
-            end
-        end
+    local flight: Flight? = inFlight
+    if flight == nil or flight.seq ~= message.seq then
+        return
     end
-    for _, pair in message.ids do
-        local instance: Instance? = binding.instance(pair[2])
-        if instance ~= nil then
-            binding.settle(instance)
-            for _, child in instance:GetChildren() do
-                if binding.id(child) ~= nil then
-                    binding.settle(child)
+    local settling: number = generation
+    scheduler.begin(SECONDS_OF_WORK_A_FRAME)
+    local sent: { Instance } = flight.sent.instances
+    local parentAt: { [number]: number } = flight.sent.parent
+    local at: number = 0
+    for index = 1, #message.ids, 2 do
+        local start: number, count: number = message.ids[index], message.ids[index + 1]
+        for step = 0, count - 1 do
+            at += 1
+            local instance: Instance? = sent[at]
+            if instance ~= nil and binding.id(instance) == -at then
+                if start > 0 then
+                    local above: number? = parentAt[at]
+                    local parent: Instance? = if above ~= nil then sent[above] else instance.Parent
+                    binding.rebind(instance, start + step, if parent ~= nil then binding.id(parent) else nil)
+                else
+                    binding.unbind(instance)
                 end
             end
+            scheduler.breathe()
+            if settling ~= generation then
+                return
+            end
         end
     end
-    if awaiting == message.seq then
-        awaiting = nil
-        inFlight = nil
+    for _, instance in flight.movedUnderSent do
+        if binding.id(instance) ~= nil then
+            binding.settle(instance)
+        end
+    end
+    awaiting = nil
+    inFlight = nil
+    local running: Drain? = drain
+    if running ~= nil and running.finished == nil then
+        running.waiting = os.clock() - flight.sentAt
+        running.finished = os.clock()
     end
 end
 
@@ -432,13 +559,28 @@ function capture.awaiting(): number?
     return awaiting
 end
 
+-- A drain runs from the walk of an addition larger than a segment until tether has answered it,
+-- so the window does not show Live while a large drop is still being sent. The last one stays
+-- readable once finished, so its total can be shown.
+function capture.drain(): Drain?
+    return drain
+end
+
+function capture.isDraining(): boolean
+    local running: Drain? = drain
+    return running ~= nil and running.finished == nil
+end
+
 -- Sends what collected while paused, first sending again the change in flight when tether never
 -- received it, and calls `allSettled` once tether has answered everything.
 function capture.resume(resend: boolean, allSettled: () -> ()): ()
     local current: Setting? = setting
-    local pending = inFlight
-    if resend and current ~= nil and pending ~= nil then
-        current.send(pending.header, pending.payload)
+    local flight: Flight? = inFlight
+    if resend and current ~= nil and flight ~= nil then
+        for _, part in flight.parts do
+            current.send({ type = "part", seq = flight.seq }, part)
+        end
+        current.send(flight.header, nil)
     end
     whenAllSettled = allSettled
     live = true
@@ -459,13 +601,15 @@ function capture.stop(): ()
     table.clear(leaving)
     table.clear(arriving)
     table.clear(anchors)
-    table.clear(provisional)
     terrain.forget()
     setting = nil
     live = false
     awaiting = nil
     inFlight = nil
     whenAllSettled = nil
+    gathering = false
+    disturbed = false
+    drain = nil
 end
 
 return capture

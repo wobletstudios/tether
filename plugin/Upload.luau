@@ -1,7 +1,6 @@
 --!strict
 local binding = require("./Binding")
 local neverSynced = require("./NeverSynced")
-local references = require("./References")
 local runs = require("./Runs")
 local scheduler = require("./Scheduler")
 local segments = require("./Segments")
@@ -15,11 +14,6 @@ export type Pulled = {
     header: { [string]: any },
     walks: Walks,
     anchors: { Instance },
-}
-
-export type Fetched = {
-    header: { [string]: any },
-    payload: buffer?,
 }
 
 type Place = { anchor: number, root: number, place: number }
@@ -116,57 +110,58 @@ local function wantedOf(asked: any, walks: Walks): { Instance }
     return sent
 end
 
-type Apart = { outward: { any }, across: { any } }
-
-local function referencesApart(packed: segments.Packed, walks: Walks, refs: { [string]: { string } }): Apart
+local function outwardOf(leaving: { segments.Leaving }, walks: Walks): { any }
     local outward: { any } = {}
-    local across: { any } = {}
-    local places: { [Instance]: Place }? = nil
-    for at, instance in packed.sent do
-        for _, reference in references.of(instance, refs) do
-            local property: string, target: Instance = reference.property, reference.target
-            local targetAt: number? = packed.position[target]
-            if targetAt ~= nil then
-                local segment: number? = packed.wholeIn[instance]
-                if segment == nil or packed.wholeIn[target] ~= segment then
-                    table.insert(across, { at = at - 1, property = property, to = targetAt })
-                end
-                continue
-            end
-            places = places or placesOf(walks)
-            local place: Place? = (places :: { [Instance]: Place })[target]
-            if place ~= nil then
-                table.insert(outward, {
-                    at = at - 1,
-                    property = property,
-                    anchor = place.anchor,
-                    root = place.root,
-                    place = place.place,
-                })
-            end
+    if #leaving == 0 then
+        return outward
+    end
+    local places: { [Instance]: Place } = placesOf(walks)
+    for _, left in leaving do
+        local place: Place? = places[left.target]
+        if place ~= nil then
+            table.insert(outward, {
+                at = left.from,
+                property = left.property,
+                anchor = place.anchor,
+                root = place.root,
+                place = place.place,
+            })
         end
-        scheduler.breathe()
     end
 
-    return { outward = outward, across = across }
+    return outward
 end
 
-function upload.fetch(asked: any, walks: Walks, refs: { [string]: { string } }): Fetched
-    scheduler.begin()
-    local packed: segments.Packed = segments.pack(wantedOf(asked, walks), refs)
-    local apart: Apart = referencesApart(packed, walks, refs)
-    local serialized: segments.Serialized = segments.serialize(packed)
+local function atTheTop(_instance: Instance): number
+    return 0
+end
 
-    return {
-        header = {
-            type = "fetched",
-            refs = apart.outward,
-            across = apart.across,
-            segments = serialized.lengths,
-            pieces = serialized.pieces,
-        },
-        payload = serialized.payload,
-    }
+-- Sends the instances at the wanted places through `part`, a segment at a time, and gives the
+-- header that describes them.
+function upload.fetch(
+    asked: any,
+    walks: Walks,
+    refs: { [string]: { string } },
+    part: (bytes: buffer) -> ()
+): { [string]: any }
+    scheduler.begin()
+    local listed: walk.Listed = walk.listed(wantedOf(asked, walks), refs)
+    local packed: segments.Packed = segments.pack({
+        sent = listed.sent,
+        placeOf = function(instance: Instance): number?
+            return listed.at[instance]
+        end,
+        carriers = {},
+        refs = refs,
+        under = atTheTop,
+    })
+    local outward: { any } = outwardOf(packed.leaving, walks)
+    local delivery: segments.Delivery = segments.serialize(packed, function(bytes: buffer, _held: number): ()
+        part(bytes)
+    end)
+    scheduler.begin()
+
+    return { type = "fetched", outward = outward, delivery = delivery }
 end
 
 function upload.bind(message: any, walks: Walks): ()

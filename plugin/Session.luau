@@ -13,7 +13,7 @@ local joinTimer = require("./JoinTimer")
 local upload = require("./Upload")
 local widget = require("./Widget")
 
-local PROTOCOL: number = 7
+local PROTOCOL: number = 8
 local LAUNCH_KEY_ATTRIBUTE: string = "TetherLaunch"
 local SECONDS_BETWEEN_SWEEPS: number = 3
 local SECONDS_BETWEEN_COUNTS: number = 0.5
@@ -44,6 +44,8 @@ local launchKey: string = ""
 local launchKeyIsSpent: boolean = false
 local sessionName: string? = nil
 local hasJoined: boolean = false
+local showingDrain: boolean = false
+local summarized: capture.Drain? = nil
 
 local function render(): ()
     if mounted ~= nil then
@@ -89,6 +91,16 @@ local function joined(): ()
     end)
 end
 
+local function sendingWords(drain: capture.Drain): string
+    if drain.step == "walking" then
+        return "Reading changes"
+    elseif drain.step == "serializing" then
+        return `Serializing: {drain.total - drain.sent} instances remaining`
+    end
+
+    return "Resolving"
+end
+
 local function forget(): ()
     history.endJoin()
     joinTimer.cancel()
@@ -100,6 +112,7 @@ local function forget(): ()
     sessionName = nil
     hasJoined = false
     connection = nil
+    showingDrain = false
     view.status = "offline"
     view.mode = nil
     view.bound = 0
@@ -114,6 +127,7 @@ local function hold(): ()
     view.joining = nil
     capture.pause()
     connection = nil
+    showingDrain = false
     view.status = "offline"
     render()
 end
@@ -159,6 +173,11 @@ function handlers.welcome(header: any): ()
             revision = function(): number
                 return revision
             end,
+            failed = function(problem: string): ()
+                reconnectTo = nil
+                note("error", `Tether stopped sending Studio's changes: {problem}`)
+                leave()
+            end,
         })
     end
     render()
@@ -175,9 +194,11 @@ end
 
 function handlers.fetch(header: any): ()
     joinStep("sending", "Sending what differs from the files")
-    local fetched = upload.fetch(header, walks, refs)
+    local fetched: { [string]: any } = upload.fetch(header, walks, refs, function(bytes: buffer): ()
+        send({ type = "part", seq = 0 }, bytes)
+    end)
     joinStep("comparing", "Tether is comparing what differs with the files")
-    send(fetched.header, fetched.payload)
+    send(fetched)
 end
 
 function handlers.bind(header: any): ()
@@ -219,7 +240,7 @@ function handlers.patch(header: any, payload: buffer?): ()
         note("warn", `Studio would not take {failed}`)
     end
     view.bound = binding.count()
-    if not joinTimer.isRunning() and view.status == "syncing" then
+    if not joinTimer.isRunning() and view.status == "syncing" and not capture.isDraining() then
         view.status = "live"
     end
     render()
@@ -391,9 +412,49 @@ function session.start(plugin: Plugin): ()
     task.spawn(function(): ()
         while running do
             task.wait(SECONDS_BETWEEN_COUNTS)
+            local drain: capture.Drain? = capture.drain()
+            local draining: boolean = capture.isDraining()
+            local shown: string = view.status
+            local said: string? = view.joining
+            if view.status == "live" and draining then
+                view.status = "syncing"
+                showingDrain = true
+            elseif showingDrain and not draining then
+                showingDrain = false
+                if view.status == "syncing" and not joinTimer.isRunning() then
+                    view.status = "live"
+                end
+            end
+            if drain ~= nil and showingDrain then
+                view.joining = sendingWords(drain)
+            elseif drain ~= nil and drain.finished ~= nil and summarized ~= drain then
+                summarized = drain
+                local summary: string =
+                    string.format("Synced %d new instances in %.1f s", drain.total, drain.finished - drain.since)
+                view.joining = summary
+                print(
+                    string.format(
+                        "[Tether] %s: walking %.1f s, packing %.1f s, serializing %.1f s, waiting on tether %.1f s",
+                        summary,
+                        drain.walking,
+                        drain.packing,
+                        drain.serializing,
+                        drain.waiting
+                    )
+                )
+                task.delay(SECONDS_SHOWING_JOINED, function(): ()
+                    if view.joining == summary then
+                        view.joining = nil
+                        render()
+                    end
+                end)
+            end
             local bound: number = binding.count()
-            if view.status == "live" and bound ~= view.bound then
+            local counting: boolean = (view.status == "live" or showingDrain) and bound ~= view.bound
+            if counting then
                 view.bound = bound
+            end
+            if counting or view.status ~= shown or view.joining ~= said then
                 render()
             end
         end

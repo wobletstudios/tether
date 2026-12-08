@@ -81,7 +81,10 @@ local function panel(scope: flux.Scope, props: Props): Frame
                 project = props.project,
                 mode = props.mode,
                 inStep = scope:computed(function(use: flux.Use): number?
-                    return if use(props.status) == "live" then use(props.bound) else nil
+                    local status: header.Status = use(props.status)
+                    local bound: number = use(props.bound)
+                    local counting: boolean = status == "live" or (status == "syncing" and bound > 0)
+                    return if counting then bound else nil
                 end),
             }),
 

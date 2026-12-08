@@ -124,7 +124,7 @@ end
 local function deserialized(header: any, payload: buffer?): { Instance }
     local roots: { Instance } = {}
     local at: number = 0
-    for _, length in header.segments do
+    for _, length in header.delivery.segments do
         if payload == nil then
             break
         end
@@ -140,27 +140,51 @@ local function deserialized(header: any, payload: buffer?): { Instance }
     return roots
 end
 
-type Waiting = { root: Instance, parent: number, instances: { Instance } }
+type Waiting = { root: Instance, under: number, instances: { Instance } }
 
-local function bindAdded(header: any, roots: { Instance }, failed: { string }): { Waiting }
-    local waiting: { Waiting } = {}
-    for index, added in header.added do
+-- The instances a patch delivered, by position counted from one, and those among them that
+-- wait to be parented.
+type Delivered = { at: { [number]: Instance }, waiting: { Waiting } }
+
+local function found(delivered: Delivered, address: number): Instance?
+    if address > 0 then
+        return binding.instance(address)
+    end
+
+    return delivered.at[-address]
+end
+
+local function bindDelivered(header: any, roots: { Instance }, failed: { string }): Delivered
+    local carries: { [number]: boolean } = {}
+    for _, updated in header.updated do
+        if updated.carrier ~= nil then
+            carries[updated.carrier] = true
+        end
+    end
+    local ids: { number } = runs.expand(header.ids)
+    local delivered: Delivered = { at = {}, waiting = {} }
+    for index, piece in header.delivery.pieces do
         local root: Instance? = roots[index]
         if root == nil then
-            table.insert(failed, `an added instance under {added.parent} did not arrive`)
+            table.insert(failed, `an instance under {piece.under} did not arrive`)
+            continue
+        end
+        if carries[piece.at] then
+            delivered.at[piece.at + 1] = root
             continue
         end
         local below = walk.of(root, keepsEverything)
-        for at, id in runs.expand(added.ids) do
-            local arrived: Instance? = below.instances[at]
-            if arrived ~= nil then
+        for offset, arrived in below.instances do
+            local id: number? = ids[piece.at + offset]
+            delivered.at[piece.at + offset] = arrived
+            if id ~= nil and id > 0 then
                 binding.bind(id, arrived)
             end
         end
-        table.insert(waiting, { root = root, parent = added.parent, instances = below.instances })
+        table.insert(delivered.waiting, { root = root, under = piece.under, instances = below.instances })
     end
 
-    return waiting
+    return delivered
 end
 
 local function update(
@@ -216,7 +240,7 @@ end
 
 local function updateAll(
     header: any,
-    roots: { Instance },
+    delivered: Delivered,
     failed: { string },
     sources: { [LuaSourceContainer]: Overwritten }
 ): ()
@@ -225,7 +249,7 @@ local function updateAll(
         if instance == nil then
             continue
         end
-        local carrier: Instance? = if updated.carrier ~= nil then roots[updated.carrier + 1] else nil
+        local carrier: Instance? = if updated.carrier ~= nil then delivered.at[updated.carrier + 1] else nil
         if updated.replace and carrier ~= nil then
             -- Studio holds exactly one terrain and cannot make or reparent another, so a
             -- replacement is pasted into it and its other properties are set as usual.
@@ -252,9 +276,9 @@ local function moveAll(header: any, failed: { string }): ()
     end
 end
 
-local function parentAdded(waiting: { Waiting }, failed: { string }): ()
-    for _, added in waiting do
-        local parent: Instance? = binding.instance(added.parent)
+local function parentDelivered(delivered: Delivered, failed: { string }): ()
+    for _, added in delivered.waiting do
+        local parent: Instance? = found(delivered, added.under)
         if parent == nil then
             unbindBelow(added.root)
             table.insert(failed, `the parent of {added.root.Name} is not in this place`)
@@ -268,11 +292,11 @@ local function parentAdded(waiting: { Waiting }, failed: { string }): ()
     end
 end
 
-local function pointAll(header: any, failed: { string }): ()
-    for _, pointed in header.refs do
-        local instance: Instance? = binding.instance(pointed[1])
+local function pointAll(header: any, delivered: Delivered, failed: { string }): ()
+    for _, pointed in header.delivery.refs do
+        local instance: Instance? = found(delivered, pointed.from)
         if instance ~= nil then
-            set(instance, pointed[2], if pointed[3] == 0 then nil else binding.instance(pointed[3]), failed)
+            set(instance, pointed.property, found(delivered, pointed.to), failed)
         end
     end
 end
@@ -296,11 +320,11 @@ function apply.patch(header: any, payload: buffer?): Outcome
     scheduler.begin()
 
     local roots: { Instance } = deserialized(header, payload)
-    local waiting: { Waiting } = bindAdded(header, roots, failed)
-    updateAll(header, roots, failed, sources)
+    local delivered: Delivered = bindDelivered(header, roots, failed)
+    updateAll(header, delivered, failed, sources)
     moveAll(header, failed)
-    parentAdded(waiting, failed)
-    pointAll(header, failed)
+    parentDelivered(delivered, failed)
+    pointAll(header, delivered, failed)
     removeAll(header)
 
     return { failed = failed, sources = sources }

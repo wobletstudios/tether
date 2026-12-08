@@ -4,133 +4,214 @@ local serializationService = game:GetService("SerializationService")
 local references = require("./References")
 local scheduler = require("./Scheduler")
 local shallow = require("./Shallow")
+local walk = require("./Walk")
 
 local MOST_INSTANCES: number = 8000
-local NO_PIECE: number = -1
+local MOST_INSTANCES_STARTED_A_FRAME: number = 32000
+
+-- An instance the place already holds, sent again as `standIn`, a copy without its children.
+export type Carrier = {
+    instance: Instance,
+    standIn: Instance,
+}
+
+export type Given = {
+    sent: walk.Sent,
+    -- The place in `sent` of an instance, when it is sent.
+    placeOf: (instance: Instance) -> number?,
+    carriers: { Carrier },
+    refs: { [string]: { string } },
+    -- The address of the parent of an instance whose parent is not sent, or 0.
+    under: (instance: Instance) -> number,
+}
+
+-- A reference the bytes do not hold whose target is not in the delivery; `from` is a position.
+export type Leaving = {
+    from: number,
+    property: string,
+    target: Instance,
+}
 
 type Piece = {
-    instance: Instance,
+    at: number,
     serialized: Instance,
-    alone: boolean,
-    size: number,
+    whole: boolean,
+    held: number,
+}
+
+type Segment = {
+    serialized: { Instance },
+    placed: { any },
+    held: number,
 }
 
 export type Packed = {
-    sent: { Instance },
-    position: { [Instance]: number },
-    segments: { { Piece } },
-    wholeIn: { [Instance]: number },
+    count: number,
+    segments: { Segment },
+    refs: { any },
+    leaving: { Leaving },
 }
 
-export type Serialized = {
-    payload: buffer?,
-    lengths: { number },
+export type Delivery = {
+    count: number,
+    segments: { number },
     pieces: { any },
+    refs: { any },
+}
+
+type Pointer = {
+    from: number,
+    found: { references.Reference },
+    kept: boolean,
 }
 
 type Shape = {
-    roots: { Instance },
-    childrenOf: { [Instance]: { Instance } },
-    joints: { [Instance]: { Instance } },
-    whole: { [Instance]: boolean },
+    parent: { [number]: number },
+    size: { number },
+    apart: { [number]: boolean },
+    whole: { [number]: boolean },
+    detached: { number },
+    pointing: { Pointer },
 }
 
 local segments = {}
+
+segments.MOST_INSTANCES = MOST_INSTANCES
+
+function segments.address(position: number): number
+    return -1 - position
+end
 
 local function isJoint(instance: Instance): boolean
     return instance:IsA("JointInstance") or instance:IsA("Constraint")
 end
 
-local function shapeOf(sent: { Instance }, position: { [Instance]: number }, refs: { [string]: { string } }): Shape
-    local roots: { Instance } = {}
-    local childrenOf: { [Instance]: { Instance } } = {}
-    local joints: { [Instance]: { Instance } } = {}
-    local whole: { [Instance]: boolean } = {}
-    for _, instance in sent do
-        local parent: Instance? = instance.Parent
-        if parent ~= nil and position[parent] ~= nil then
-            local children: { Instance }? = childrenOf[parent]
-            if children == nil then
-                childrenOf[parent] = { instance }
-            else
-                table.insert(children, instance)
+local function shapeOf(given: Given): Shape
+    local sent: walk.Sent = given.sent
+    local pointing: { Pointer } = {}
+    local whole: { [number]: boolean } = {}
+    local detached: { number } = {}
+    for _, at in sent.pointing do
+        local instance: Instance = sent.instances[at]
+        local found: { references.Reference } = references.of(instance, given.refs)
+        if #found == 0 then
+            continue
+        end
+        local pointer: Pointer = { from = at, found = found, kept = isJoint(instance) }
+        table.insert(pointing, pointer)
+        if not pointer.kept then
+            continue
+        end
+        for _, reference in found do
+            local targetAt: number? = given.placeOf(reference.target)
+            if targetAt == nil or sent.apart[targetAt] then
+                pointer.kept = false
+            end
+        end
+        if pointer.kept then
+            for _, reference in found do
+                whole[given.placeOf(reference.target) :: number] = true
             end
         else
-            table.insert(roots, instance)
-        end
-        if isJoint(instance) then
-            local targets: { Instance } = {}
-            for _, reference in references.of(instance, refs) do
-                if position[reference.target] ~= nil then
-                    table.insert(targets, reference.target)
-                    whole[reference.target] = true
-                end
-            end
-            joints[instance] = targets
+            table.insert(detached, at)
         end
         scheduler.breathe()
     end
 
-    return { roots = roots, childrenOf = childrenOf, joints = joints, whole = whole }
+    return {
+        parent = sent.parent,
+        size = sent.size,
+        apart = sent.apart,
+        whole = whole,
+        detached = detached,
+        pointing = pointing,
+    }
 end
 
-local function sizesOf(sent: { Instance }, childrenOf: { [Instance]: { Instance } }): { [Instance]: number }
-    local sizes: { [Instance]: number } = {}
-    for at = #sent, 1, -1 do
-        local instance: Instance = sent[at]
-        local size: number = 1
-        for _, child in childrenOf[instance] or {} do
-            size += sizes[child]
+local function firstAtOrAfter(sorted: { number }, wanted: number): number
+    local low: number, high: number = 1, #sorted + 1
+    while low < high do
+        local middle: number = (low + high) // 2
+        if sorted[middle] < wanted then
+            low = middle + 1
+        else
+            high = middle
         end
-        sizes[instance] = size
-        scheduler.breathe()
     end
 
-    return sizes
+    return low
 end
 
-local function cut(shape: Shape, sizes: { [Instance]: number }): { Piece }
+local function cut(sent: { Instance }, shape: Shape): { Piece }
     local pieces: { Piece } = {}
-    local function split(instance: Instance): ()
-        local size: number = sizes[instance]
-        local copy: Instance? = if size > MOST_INSTANCES and not shape.whole[instance]
-            then shallow.copy(instance)
-            else nil
+    local isDetached: { [number]: boolean } = {}
+    for _, at in shape.detached do
+        isDetached[at] = true
+    end
+
+    local split: (at: number) -> ()
+    local function alone(at: number): boolean
+        local copy: Instance? = shallow.copy(sent[at])
         if copy == nil then
-            table.insert(pieces, { instance = instance, serialized = instance, alone = false, size = size })
+            return false
+        end
+        table.insert(pieces, { at = at, serialized = copy, whole = false, held = 1 })
+        scheduler.breathe()
+        local child: number = at + 1
+        local past: number = at + shape.size[at]
+        while child < past do
+            split(child)
+            child += shape.size[child]
+        end
+
+        return true
+    end
+    function split(at: number): ()
+        local fits: boolean = shape.size[at] <= MOST_INSTANCES or shape.whole[at] == true
+        local goesWhole: boolean = fits and not shape.apart[at] and not isDetached[at]
+        if not goesWhole and alone(at) then
             return
         end
-        table.insert(pieces, { instance = instance, serialized = copy, alone = true, size = 1 })
-        scheduler.breathe()
-        for _, child in shape.childrenOf[instance] or {} do
-            split(child)
+        local piece: Piece = { at = at, serialized = sent[at], whole = true, held = shape.size[at] }
+        table.insert(pieces, piece)
+        local past: number = at + shape.size[at]
+        local next: number = firstAtOrAfter(shape.detached, at + 1)
+        while shape.detached[next] ~= nil and shape.detached[next] < past do
+            local joint: number = shape.detached[next]
+            piece.held -= shape.size[joint]
+            split(joint)
+            next = firstAtOrAfter(shape.detached, joint + shape.size[joint])
         end
     end
-    for _, root in shape.roots do
-        split(root)
+
+    local at: number = 1
+    while at <= #sent do
+        split(at)
+        at += shape.size[at]
     end
 
     return pieces
 end
 
-local function jointGroups(
-    pieces: { Piece },
-    joints: { [Instance]: { Instance } },
-    sent: { Instance },
-    position: { [Instance]: number }
-): { { number } }
-    local pieceOf: { [Instance]: number } = {}
-    for index, piece in pieces do
-        if piece.alone then
-            pieceOf[piece.instance] = index
-        else
-            local from: number = position[piece.instance] + 1
-            for at = from, from + piece.size - 1 do
-                pieceOf[sent[at]] = index
-                scheduler.breathe()
-            end
+local function holderOf(pieces: { Piece }, starts: { number }, shape: Shape, at: number): number
+    local index: number = firstAtOrAfter(starts, at + 1) - 1
+    while index > 1 do
+        local piece: Piece = pieces[index]
+        if piece.at == at or (piece.whole and at < piece.at + shape.size[piece.at]) then
+            break
         end
+        index -= 1
     end
+
+    return index
+end
+
+local function grouped(
+    pieces: { Piece },
+    starts: { number },
+    shape: Shape,
+    placeOf: (instance: Instance) -> number?
+): { { number } }
     local leader: { number } = {}
     for index in pieces do
         leader[index] = index
@@ -142,15 +223,20 @@ local function jointGroups(
         end
         return index
     end
-    for joint, targets in joints do
-        for _, target in targets do
-            local one: number, other: number = find(pieceOf[joint]), find(pieceOf[target])
+    for _, pointer in shape.pointing do
+        if not pointer.kept then
+            continue
+        end
+        for _, reference in pointer.found do
+            local one: number = find(holderOf(pieces, starts, shape, pointer.from))
+            local other: number = find(holderOf(pieces, starts, shape, placeOf(reference.target) :: number))
             if one ~= other then
                 leader[math.max(one, other)] = math.min(one, other)
             end
-            scheduler.breathe()
         end
+        scheduler.breathe()
     end
+
     local groups: { [number]: { number } } = {}
     local ordered: { { number } } = {}
     for index in pieces do
@@ -160,85 +246,153 @@ local function jointGroups(
             table.insert(ordered, groups[group])
         end
         table.insert(groups[group], index)
-        scheduler.breathe()
     end
 
     return ordered
 end
 
--- Studio keeps a reference only between instances serialized in the same call, and leaves a
--- joint or constraint out entirely when an instance it joins is not in the call. What is sent
--- goes in segments of at most MOST_INSTANCES, one call each, with every joint in the segment of
--- what it joins; `wholeIn` says which segment carries an instance with its references.
-function segments.pack(sent: { Instance }, refs: { [string]: { string } }): Packed
-    local position: { [Instance]: number } = {}
-    for at, instance in sent do
-        position[instance] = at - 1
-    end
-    local shape: Shape = shapeOf(sent, position, refs)
-    local pieces: { Piece } = cut(shape, sizesOf(sent, shape.childrenOf))
+local function emptySegment(): Segment
+    local serialized: { Instance } = {}
+    local placed: { any } = {}
 
-    local packed: { { Piece } } = {}
-    local wholeIn: { [Instance]: number } = {}
-    local held: number = 0
-    for _, group in jointGroups(pieces, shape.joints, sent, position) do
-        local size: number = 0
-        for _, index in group do
-            size += pieces[index].size
-        end
-        if #packed == 0 or held + size > MOST_INSTANCES then
-            table.insert(packed, {})
-            held = 0
-        end
-        held += size
-        for _, index in group do
-            local piece: Piece = pieces[index]
-            table.insert(packed[#packed], piece)
-            if not piece.alone then
-                local from: number = position[piece.instance] + 1
-                for at = from, from + piece.size - 1 do
-                    wholeIn[sent[at]] = #packed
-                    scheduler.breathe()
-                end
-            end
-        end
-    end
-
-    return { sent = sent, position = position, segments = packed, wholeIn = wholeIn }
+    return { serialized = serialized, placed = placed, held = 0 }
 end
 
-function segments.serialize(packed: Packed): Serialized
-    local parts: { buffer } = {}
-    local lengths: { number } = {}
-    local placed: { any } = {}
-    local total: number = 0
-    for _, segment in packed.segments do
-        local serialized: { Instance } = {}
-        for _, piece in segment do
-            table.insert(serialized, piece.serialized)
-            local parent: Instance? = piece.instance.Parent
-            local under: number? = if parent ~= nil then packed.position[parent] else nil
-            table.insert(placed, { at = packed.position[piece.instance], under = under or NO_PIECE })
+-- Cuts what is sent into segments of at most MOST_INSTANCES, each serialized in one call. An
+-- instance goes whole, with everything below it, unless that is too large or Studio would
+-- serialize something else with it; then a copy of it alone goes, and its children are cut the
+-- same way. Studio keeps a reference only between instances of one call and leaves a joint or
+-- constraint out, children and all, unless everything it joins is in the call: a joint whose
+-- targets are all sent whole shares their segment, and any other goes as a copy with its
+-- references listed apart, which Studio keeps.
+function segments.pack(given: Given): Packed
+    local sent: { Instance } = given.sent.instances
+    local shape: Shape = shapeOf(given)
+    local pieces: { Piece } = cut(sent, shape)
+    local starts: { number } = {}
+    for index, piece in pieces do
+        starts[index] = piece.at
+    end
+
+    local packed: { Segment } = {}
+    local segmentOf: { number } = {}
+    local function place(piece: Piece, under: number): ()
+        table.insert(packed[#packed].serialized, piece.serialized)
+        table.insert(packed[#packed].placed, { at = piece.at - 1, under = under })
+        packed[#packed].held += piece.held
+    end
+    local function open(size: number): ()
+        if #packed == 0 or packed[#packed].held + size > MOST_INSTANCES then
+            table.insert(packed, emptySegment())
         end
-        local part: buffer = serializationService:SerializeInstancesAsync(serialized)
-        table.insert(parts, part)
-        table.insert(lengths, buffer.len(part))
-        total += buffer.len(part)
+    end
+    for _, group in grouped(pieces, starts, shape, given.placeOf) do
+        local size: number = 0
+        for _, index in group do
+            size += pieces[index].held
+        end
+        open(size)
+        for _, index in group do
+            local piece: Piece = pieces[index]
+            local above: number? = shape.parent[piece.at]
+            segmentOf[index] = #packed
+            place(piece, if above ~= nil then -above else given.under(sent[piece.at]))
+        end
         scheduler.breathe()
     end
 
-    local payload: buffer? = nil
-    if total > 0 then
-        local joined: buffer = buffer.create(total)
-        local at: number = 0
-        for _, part in parts do
-            buffer.copy(joined, at, part)
-            at += buffer.len(part)
+    local function wholeIn(at: number): number?
+        local index: number = holderOf(pieces, starts, shape, at)
+        return if pieces[index].whole then segmentOf[index] else nil
+    end
+    local refs: { any } = {}
+    local leaving: { Leaving } = {}
+    local function point(from: number, reference: references.Reference, carried: boolean): ()
+        local targetAt: number? = given.placeOf(reference.target)
+        if targetAt == nil then
+            table.insert(leaving, { from = from, property = reference.property, target = reference.target })
+            return
         end
-        payload = joined
+        local held: number? = if carried then nil else wholeIn(from + 1)
+        if held == nil or wholeIn(targetAt) ~= held then
+            table.insert(refs, {
+                from = segments.address(from),
+                property = reference.property,
+                to = segments.address(targetAt - 1),
+            })
+        end
+    end
+    for _, pointer in shape.pointing do
+        for _, reference in pointer.found do
+            point(pointer.from - 1, reference, false)
+        end
+        scheduler.breathe()
     end
 
-    return { payload = payload, lengths = lengths, pieces = placed }
+    if #given.carriers > 0 then
+        table.insert(packed, emptySegment())
+    end
+    for index, carrier in given.carriers do
+        local at: number = #sent + index
+        open(1)
+        place({ at = at, serialized = carrier.standIn, whole = false, held = 1 }, 0)
+        for _, reference in references.of(carrier.instance, given.refs) do
+            point(at - 1, reference, true)
+        end
+        scheduler.breathe()
+    end
+
+    return {
+        count = #sent + #given.carriers,
+        segments = packed,
+        refs = refs,
+        leaving = leaving,
+    }
+end
+
+-- Serializes each segment in a call of its own and hands the bytes to `deliver` in order. A call
+-- does its work after it is made and resumes a frame later however little it did, so several are
+-- started a frame, up to MOST_INSTANCES_STARTED_A_FRAME.
+function segments.serialize(packed: Packed, deliver: (bytes: buffer, held: number) -> ()): Delivery
+    local lengths: { number } = {}
+    local pieces: { any } = {}
+    local finished: { [number]: buffer } = {}
+    local delivered: number = 0
+    local problem: string? = nil
+    local started: number = 0
+    for index, segment in packed.segments do
+        for _, placed in segment.placed do
+            table.insert(pieces, placed)
+        end
+        if started > 0 and started + segment.held > MOST_INSTANCES_STARTED_A_FRAME then
+            task.wait()
+            started = 0
+        end
+        started += segment.held
+        task.spawn(function(): ()
+            local done: boolean, failure: any = pcall(function(): ()
+                finished[index] = serializationService:SerializeInstancesAsync(segment.serialized)
+                while finished[delivered + 1] ~= nil do
+                    local next: buffer = finished[delivered + 1]
+                    finished[delivered + 1] = nil
+                    lengths[delivered + 1] = buffer.len(next)
+                    deliver(next, packed.segments[delivered + 1].held)
+                    delivered += 1
+                end
+            end)
+            if not done then
+                problem = tostring(failure)
+            end
+        end)
+    end
+    while delivered < #packed.segments and problem == nil do
+        task.wait()
+    end
+    if problem ~= nil then
+        error(problem, 0)
+    end
+
+    return { count = packed.count, segments = lengths, pieces = pieces, refs = packed.refs }
 end
 
 return segments
