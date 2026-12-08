@@ -325,7 +325,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
 
    The model's root gets the only [source](#source); the instances inside the file have none. The name rule is in [Names](#names-and-stems).
 
-10. **Turn the description into a [fragment](#fragment).** `Files::first` calls `Files::taken(described, standing: none)`:
+10. **Turn the description into a [fragment](#fragment).** `Files::first` calls `Files::taken(described, standing: none)` and adds `taken.seen` to `seen`:
 
     ```text
     Files::taken(described, standing):                 # standing: none, or Standing { tree, under }
@@ -335,10 +335,10 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
         links = links::resolved(fragment.dom, elsewhere: id -> standing?.tree.referent(linked[id]))
         fragment.unknown = described.unknown           # referent -> [property]
         fragment.open    = described.open              # referents
-        self.seen  += described.seen
         self.lost  -= entries whose file is in described.lost
         self.lost  += described.lost
-        return Taken { fragment, root, arriving: Arriving { sources: described.sources, links } }
+        return Taken { fragment, root, seen: described.seen,
+                       arriving: Arriving { sources: described.sources, links } }
     ```
 
     On the first read `standing` is none, so `elsewhere` finds nothing and every [link](#link) resolves inside the project or stays an attribute (see [Links](#links)).
@@ -3110,7 +3110,7 @@ While `tether serve` runs, a file saved under the project is reread, turned into
            was = seen[path]
            if path is a file and now == was: skip              # contents unchanged
            if path does not exist and was is None and by_path has no path: skip
-           if now is None: forget seen[path]
+           if now is None: gone += path
            if path == project file:
                notes += "the project file changed; restart tether to use it"; skip
            entries += entry_of(path), when it maps to one
@@ -3119,6 +3119,7 @@ While `tether serve` runs, a file saved under the project is reread, turned into
                Ok(Some(change)) -> changes += change
                Ok(None)         -> nothing
                Err(problem)     -> notes += problem
+       forget seen[path] for each path in gone      # after the rereads, which compare against it
    ```
 
    </details>
@@ -3178,10 +3179,13 @@ While `tether serve` runs, a file saved under the project is reread, turned into
        (None, Some(d))     ->
            parent = by_path[parent folder of entry], else Ok(None)
            taken  = taken(d, Standing { tree, under: parent })?
+           seen += taken.seen
            Change { base, patch: added = [{ parent, root: taken.root }], taken.fragment, taken.arriving }
        (Some(id), Some(d)) ->
            taken = taken(d, Standing { tree, under: the parent of id, none when id is the root })?
            difference = compare(tree, id, taken.fragment, taken.root)
+           keep_what_the_disk_changed(difference)         # before taken.seen joins seen
+           seen += taken.seen
            for (referent, source) in taken.arriving.sources:
                paired node -> record(its id, source, base)     # already in the tree: record now
                otherwise   -> still_arriving.sources += it
@@ -3193,7 +3197,21 @@ While `tether serve` runs, a file saved under the project is reread, turned into
 
    </details>
 
-   `Files::taken` puts the [described](#described) root into a fresh [fragment](#fragment), resolves cross-file [links](#link) against the fragment first and the tree second (`links::resolved`, with `linked` mapping a link id to a tree id), copies the [unknown properties](#unknown-properties) and [open nodes](#open-node) into the fragment, adds the read files' hashes to `seen`, and replaces the [lost](#lost) entries of every file it reread. Its sources and links are the [arriving](#arriving) ones: they name fragment [referents](#referent), because the new instances have no ids until the patch is applied.
+   `Files::taken` puts the [described](#described) root into a fresh [fragment](#fragment), resolves cross-file [links](#link) against the fragment first and the tree second (`links::resolved`, with `linked` mapping a link id to a tree id), copies the [unknown properties](#unknown-properties) and [open nodes](#open-node) into the fragment, returns the read files' hashes for the caller to add to `seen`, and replaces the [lost](#lost) entries of every file it reread. Its sources and links are the [arriving](#arriving) ones: they name fragment [referents](#referent), because the new instances have no ids until the patch is applied.
+
+   `keep_what_the_disk_changed` drops what the disk only lags behind on. The tree runs ahead of the disk for every Studio change still waiting to be written ([Writing files](#writing-files)), so comparing a reread folder with the tree finds those changes too; under `files` authority they would win and be undone. Each part of the difference is judged by the files that hold it: an instance's own file and meta file, or the model file it sits inside. A file changed when its hash in the reread differs from `seen`, which still holds what tether last read or wrote.
+
+   ```text
+   keep_what_the_disk_changed(difference):
+       missing id:   its own source   -> keep if the reread found no source, or another one, at its path,
+                                         or its files changed
+                     inside a model   -> keep if the model's files changed
+                     no file yet      -> drop                     # Studio added it; not written yet
+       differing:    keep if the files holding the fragment node changed
+       extra:        keep if the files holding the fragment node changed   # a new file always has
+   ```
+
+   The unit test `rereading_a_folder_leaves_alone_what_studio_changed_and_tether_has_yet_to_write` holds an addition, a rename and an edit from Studio unwritten while a sibling file changes, under `files` authority. When a file and a waiting Studio change touch the same instance, the file changed and its whole content is compared, so that conflict still goes to the authority.
 
    A paired instance keeps `base` as its `in_step_at`, not the new revision. The file still reflects nothing another [origin](#origin) did after `base`, so the next reread must still see those later changes as conflicts.
 

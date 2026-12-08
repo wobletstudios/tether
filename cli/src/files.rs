@@ -9,7 +9,7 @@ pub mod watch;
 pub mod write;
 
 use crate::binary::Lost;
-use crate::core::compare::compare;
+use crate::core::compare::{Difference, compare};
 use crate::core::journal::Revision;
 use crate::core::tree::{Added, Applied, Fragment, HOLDER, Id, Patch, Tree};
 use crate::project::Project;
@@ -90,6 +90,7 @@ impl<'a> Files<'a> {
         }
         .whole()?;
         let taken = self.taken(described, None)?;
+        self.seen.extend(taken.seen);
         Ok(Change {
             base: 0,
             patch: Patch {
@@ -119,6 +120,7 @@ impl<'a> Files<'a> {
     pub fn changed(&mut self, paths: &[PathBuf], tree: &Tree, revision: Revision) -> Changes {
         let mut changes = Changes::default();
         let mut entries: Vec<PathBuf> = Vec::new();
+        let mut gone: Vec<PathBuf> = Vec::new();
         let mut listings = Listings::default();
         for path in paths {
             let path = &self.as_spelled_on_disk(path);
@@ -141,7 +143,7 @@ impl<'a> Files<'a> {
                 continue;
             }
             if now.is_none() {
-                self.seen.remove(path);
+                gone.push(path.clone());
             }
             if self.project_files.contains(path) {
                 changes.notes.push(format!(
@@ -162,6 +164,9 @@ impl<'a> Files<'a> {
                 Ok(None) => {}
                 Err(problem) => changes.notes.push(problem),
             }
+        }
+        for path in gone {
+            self.seen.remove(&path);
         }
         changes
     }
@@ -338,13 +343,13 @@ impl<'a> Files<'a> {
         .links;
         fragment.unknown = described.unknown.into_iter().collect();
         fragment.open = Some(described.open.into_iter().collect());
-        self.seen.extend(described.seen);
         self.lost
             .retain(|(path, _)| !described.lost.iter().any(|(reread, _)| reread == path));
         self.lost.extend(described.lost);
         Ok(Taken {
             fragment,
             root,
+            seen: described.seen,
             arriving: Arriving {
                 sources: described.sources,
                 links,
@@ -452,6 +457,7 @@ impl<'a> Files<'a> {
                         under: Some(parent),
                     }),
                 )?;
+                self.seen.extend(taken.seen);
                 Ok(Some(Change {
                     base,
                     patch: Patch {
@@ -469,6 +475,7 @@ impl<'a> Files<'a> {
                 let Taken {
                     mut fragment,
                     root,
+                    seen,
                     arriving,
                 } = self.taken(
                     described,
@@ -477,7 +484,14 @@ impl<'a> Files<'a> {
                         under: tree.parent(id).filter(|_| Some(id) != tree.root()),
                     }),
                 )?;
-                let difference = compare(tree, id, &fragment, root);
+                let mut difference = compare(tree, id, &fragment, root);
+                self.keep_what_the_disk_changed(
+                    tree,
+                    &fragment,
+                    &Found::of(&seen, &arriving.sources),
+                    &mut difference,
+                );
+                self.seen.extend(seen);
                 let paired: HashMap<Ref, Id> = difference
                     .pairs
                     .iter()
@@ -535,6 +549,53 @@ impl Listings {
 }
 
 impl Files<'_> {
+    /// Keeps of a reread's difference only what the disk changed. The tree runs ahead of the
+    /// disk for whatever tether has yet to write, so a difference in files unchanged since tether
+    /// last read or wrote them is the disk lagging behind, not an edit, and an instance tether
+    /// has written no file for is not missing from the disk.
+    fn keep_what_the_disk_changed(
+        &self,
+        tree: &Tree,
+        fragment: &Fragment,
+        found: &Found,
+        difference: &mut Difference,
+    ) {
+        let changed = |source: &Source| {
+            source
+                .file()
+                .into_iter()
+                .chain([source.meta()])
+                .any(|path| found.hashes.get(path.as_path()) != self.seen.get(&path))
+        };
+        difference.missing.retain(|&id| match self.held(tree, id) {
+            Some(Held::InItsOwnFiles(source)) => {
+                found.at.get(source.path.as_path()) != Some(&source) || changed(source)
+            }
+            Some(Held::InsideAModel(source)) => changed(source),
+            None => false,
+        });
+        difference
+            .differing
+            .retain(|differing| found.holder(fragment, differing.node).is_none_or(changed));
+        difference
+            .extra
+            .retain(|extra| found.holder(fragment, extra.root).is_none_or(changed));
+    }
+
+    /// Where tether last read or wrote an instance, if it has.
+    fn held(&self, tree: &Tree, id: Id) -> Option<Held<'_>> {
+        if let Some(source) = self.sources.get(&id) {
+            return Some(Held::InItsOwnFiles(source));
+        }
+        let mut at = tree.parent(id)?;
+        loop {
+            if let Some(source) = self.sources.get(&at) {
+                return (source.form == Form::Model).then_some(Held::InsideAModel(source));
+            }
+            at = tree.parent(at)?;
+        }
+    }
+
     /// Whether a path still opens but its folder now spells it differently. On a filesystem that
     /// ignores case, a file renamed only in case opens under its old name too, so the old name is
     /// recognised as gone by its spelling. A path the project names is spelled as the project
@@ -573,7 +634,53 @@ struct Standing<'a> {
 struct Taken {
     fragment: Fragment,
     root: Ref,
+    seen: Vec<(PathBuf, u64)>,
     arriving: Arriving,
+}
+
+/// What a reread found on disk: the hash of each file it read, and the source of each node
+/// that has a file or folder of its own.
+struct Found<'a> {
+    hashes: HashMap<&'a Path, u64>,
+    sources: HashMap<Ref, &'a Source>,
+    at: HashMap<&'a Path, &'a Source>,
+}
+
+impl<'a> Found<'a> {
+    /// Indexes what a reread found.
+    fn of(seen: &'a [(PathBuf, u64)], sources: &'a [(Ref, Source)]) -> Found<'a> {
+        Found {
+            hashes: seen
+                .iter()
+                .map(|(path, hash)| (path.as_path(), *hash))
+                .collect(),
+            sources: sources
+                .iter()
+                .map(|(node, source)| (*node, source))
+                .collect(),
+            at: sources
+                .iter()
+                .map(|(_, source)| (source.path.as_path(), source))
+                .collect(),
+        }
+    }
+
+    /// The source whose files hold a node: its own, or that of the model file it is inside.
+    fn holder(&self, fragment: &Fragment, node: Ref) -> Option<&'a Source> {
+        let mut at = fragment.dom.get_by_ref(node)?;
+        loop {
+            if let Some(source) = self.sources.get(&at.referent()) {
+                return Some(source);
+            }
+            at = fragment.dom.get_by_ref(at.parent())?;
+        }
+    }
+}
+
+/// Where tether last read or wrote an instance.
+enum Held<'a> {
+    InItsOwnFiles(&'a Source),
+    InsideAModel(&'a Source),
 }
 
 #[cfg(test)]
@@ -865,6 +972,55 @@ pub mod tests {
             synced.property(&format!("{SHARED}.Maths"), "Source"),
             Some(Variant::String("return 2".to_string()))
         );
+    }
+
+    #[test]
+    fn rereading_a_folder_leaves_alone_what_studio_changed_and_tether_has_yet_to_write() {
+        use crate::core::tree::{Set, Updated};
+        let folder = laid_out(&[("src/Maths.luau", b"return 1"), ("src/Other.luau", b"")]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        synced.core.authority = Authority::Files;
+        let mut fragment = Fragment::of(InstanceBuilder::new("Folder").with_name("Pending"));
+        let patch = Patch {
+            added: vec![Added {
+                parent: named(&synced.core.tree, SHARED),
+                root: fragment.roots()[0],
+            }],
+            updated: vec![Updated {
+                name: Some("Sums".to_string()),
+                properties: vec![Set {
+                    property: "Source".into(),
+                    value: Some(Variant::String("return 5".to_string())),
+                }],
+                ..Updated::of(named(&synced.core.tree, &format!("{SHARED}.Maths")))
+            }],
+            ..Patch::default()
+        };
+        let revision = synced.core.journal.revision();
+        let accepted = synced
+            .core
+            .accept(Origin::Client(1), revision, patch, &mut fragment);
+        synced.files.reflect(
+            &synced.core.tree,
+            &accepted.applied,
+            std::time::Instant::now(),
+        );
+
+        write(&folder, "src/Other.luau", b"return 2");
+        synced.touch(&folder, &["src"]);
+
+        named(&synced.core.tree, &format!("{SHARED}.Pending"));
+        assert_eq!(
+            synced.property(&format!("{SHARED}.Sums"), "Source"),
+            Some(Variant::String("return 5".to_string()))
+        );
+        assert_eq!(
+            synced.property(&format!("{SHARED}.Other"), "Source"),
+            Some(Variant::String("return 2".to_string()))
+        );
+        let shared = named(&synced.core.tree, SHARED);
+        assert_eq!(synced.core.tree.children(shared).len(), 3);
     }
 
     #[test]
