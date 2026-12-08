@@ -48,6 +48,7 @@ The Tether window shows Syncing until the first sync has applied in Studio, then
 | `--until-stdin-closes` | `serve` | Stops, after writing what is waiting, when standard input closes, as when the program that started it exits. Needs `--yes`, since standard input cannot then answer a question. |
 | `--input FILE` | `unpack` | The place to write into the files. |
 | `--services-only` | `unpack` | Writes only the services' own properties and attributes, and leaves every other file as it is. |
+| `--exact` | `unpack` | Gives each instance exactly the properties the place holds: a property the files lack is written, one the place lacks is removed. Unpack a place Studio saved to bring the files up to what the engine saves. |
 | `--strict` | `build` | Fails when a model file was not fully read. |
 
 ## Moving a project to tether

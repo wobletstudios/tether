@@ -16,6 +16,7 @@ Usage:
                    [--until-stdin-closes]
   tether build     [--project FILE] --output FILE [--strict]
   tether unpack    [--project FILE] --input FILE [--yes] [--services-only]
+                   [--exact]
   tether sourcemap [--project FILE] [--output FILE] [--watch]
                    [--include-non-scripts]
   tether plugin    install [--output FILE] | uninstall
@@ -42,6 +43,10 @@ Options:
   --input FILE      The place `unpack` writes into the project's files.
   --services-only   `unpack` writes only the properties and attributes of the
                     services, and leaves every other file as it is.
+  --exact           `unpack` gives each instance exactly the properties the
+                    place holds: one the files lack is written, one the place
+                    lacks is removed. Unpack a place Studio saved to bring the
+                    files up to what the engine saves.
   --output FILE     Where to write. `sourcemap` prints when it is left out;
                     `plugin install` writes there instead of Studio's plugins
                     folder.
@@ -75,6 +80,7 @@ struct Given {
     include_non_scripts: bool,
     until_stdin_closes: bool,
     services_only: bool,
+    exact: bool,
 }
 
 pub fn parse(arguments: &[String]) -> Result<Command, String> {
@@ -107,7 +113,13 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             "--until-stdin-closes",
         ],
         "build" => &["--project", "--output", "--strict"],
-        "unpack" => &["--project", "--input", "--yes", "--services-only"],
+        "unpack" => &[
+            "--project",
+            "--input",
+            "--yes",
+            "--services-only",
+            "--exact",
+        ],
         "sourcemap" => &["--project", "--output", "--watch", "--include-non-scripts"],
         other => return Err(format!("`{other}` is not a tether command")),
     };
@@ -134,6 +146,7 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             "--open" => given.open = true,
             "--yes" => given.yes = true,
             "--services-only" => given.services_only = true,
+            "--exact" => given.exact = true,
             "--watch" => given.watch = true,
             "--include-non-scripts" => given.include_non_scripts = true,
             "--until-stdin-closes" => given.until_stdin_closes = true,
@@ -191,6 +204,7 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             input: given.input.ok_or("`tether unpack` needs --input FILE")?,
             yes: given.yes,
             services_only: given.services_only,
+            exact: given.exact,
         }),
         _ if given.watch => Command::KeepSourcemap(Watched {
             project,
@@ -330,6 +344,7 @@ mod tests {
 
         assert!(!whole.services_only);
         assert!(services.services_only);
+        assert!(!whole.exact);
         assert_eq!(
             parsed(&["build", "--output", "game.rbxl", "--services-only"])
                 .err()

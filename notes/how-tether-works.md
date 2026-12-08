@@ -3439,7 +3439,7 @@ Its uses are moving a project to tether from files tether cannot read, such as a
 
 #### `tether unpack`: in and out
 
-- Arguments: `--input FILE` (required), `--project FILE` (default `default.project.json` in the current folder), `--yes`, `--services-only`.
+- Arguments: `--input FILE` (required), `--project FILE` (default `default.project.json` in the current folder), `--yes`, `--services-only`, `--exact`.
 - Read: the project file and everything it points at ([Reading the project](#reading-the-project)), and `FILE`.
 - Written: the project's files, through the files view's write path ([Writing files](#writing-files)). `FILE` is not changed.
 - Ends:
@@ -3495,7 +3495,7 @@ Its uses are moving a project to tether from files tether cannot read, such as a
    - Every anchor in `absent` is printed as `warning: <tree path> is not in <FILE>, so its files are left as they are`. Nothing under it is compared or removed.
    - The list of never-synced classes must match `CLASSES_LEFT_OUT` in `plugin/NeverSynced.luau`. A place saved by Studio holds no instance with `Archivable` off, so that rule only matters for files written by other tools.
 
-5. **Compare.** `compare::compare_anchors(tree, fragment, walk.anchored)` ([Accepting a patch](#accepting-a-patch)) compares what is below the anchors; with `--services-only` it is skipped, so every other file stays as it is. Then `own_properties(tree, fragment, walk.bound)` compares the anchors themselves with `compare::compare_alone`, keeping only property differences: an anchor's name is the project's, and a reference property is dropped, since a meta file cannot hold one. Both go into one difference, and `difference.toward_tree(tree, fragment)` makes the patch. Extras under an open node are dropped, as in a first sync.
+5. **Compare.** `compare::compare_anchors(tree, fragment, walk.anchored)` ([Accepting a patch](#accepting-a-patch)) compares what is below the anchors; with `--services-only` it is skipped, so every other file stays as it is. Then `own_properties(tree, fragment, walk.bound)` compares the anchors themselves with `compare::compare_alone`, keeping only property differences: an anchor's name is the project's, and a reference property is dropped, since a meta file cannot hold one. Both go into one difference. With `--exact`, `held_exactly` then marks, for each pair, every property only one side holds as differing, other than references, properties never compared and the properties either side could not read, so the files take each instance's properties as the place holds them, including the ones a comparison counts as the same because one side lacks them. `difference.toward_tree(tree, fragment)` makes the patch. Extras under an open node are dropped, as in a first sync.
 
    An anchor stored as a directory takes its properties into its `init.meta.json` ([Writing files](#writing-files)), where defaults are left out. An anchor declared in the project file without `$path` has no file to take them, so `fitted` refuses them in step 6 and the project file is left as it is.
 
