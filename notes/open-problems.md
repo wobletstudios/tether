@@ -65,7 +65,7 @@ All **reported**.
 
 All **reported**, except the last, which is **read**.
 
-- A socket's reader thread writes pong and close frames on the stream the writer thread uses, with no lock between them. Two frames could interleave.
+- A socket's reader thread writes pong and close frames on the stream the writer thread uses, with no lock between them, so two frames could interleave. Studio sent no ping in any session measured, so only the reply to Studio's close can land inside a message, and Studio has stopped taking messages by then.
 - A sourcemap path outside the project folder (a `$path` with `..`) is written with its root, which doubles the leading `/` on Unix.
 - A meta file appearing or disappearing beside a script changes which files the sourcemap lists, but does not mark the sourcemap stale.
 - When `$path` names a single file, only that file is watched, so a meta file beside it is never noticed.
@@ -85,9 +85,22 @@ Measured on AnimeExpeditions: 300,892 instances, 17,045 files.
 
 ### 13. Syncing AnimeExpeditions's files into an empty place stalls in several places
 
-**Seen in Studio, not yet measured.** Joining an empty Studio place to a server on AnimeExpeditions's files works and is faster than Rojo, but Studio pauses at several points along the way. The goal is a sync that stays smooth in any case, however large the place or the change.
+**Measured** on AnimeExpeditions's `tether` branch (300,813 instances), with frames of 50 ms or more counted as pauses. The goal is a sync that stays smooth in any case, however large the place or the change.
 
-Find each pause before fixing any. The join's summary line in Output (`Synced N instances in X s: connecting, reading, comparing, binding`) splits only the first part; time the rest the same way: the CLI building each patch, sending it, Studio deserializing the payload, `Apply.patch`, and the terrain load and its first check. Then look in each slow step for work that grows with the whole place rather than with the change.
+| Case | Join | Longest frame | Paused in all |
+| --- | --- | --- | --- |
+| tether builds the place and opens it | 1.3 s | 56 ms | 0.1 s |
+| The files go into an emptied window | 4.7 s | 1,010 ms | 3.3 s |
+| A window that already matches reconnects | 3.9 s | 732 ms | 1.1 s |
+
+The pauses come from single engine calls, each one frame:
+
+- **One payload.** An emptied window gets one 157 MB payload, and `DeserializeInstancesAsync` holds the frame for 752 ms.
+- **One parenting per added root.** Parenting `ServerScriptService.ToDispatch` (157,175 instances) takes 718 ms; `ServerStorage.AnimEditorSavesArchive_20261017` 179 ms and `ServerStorage.Assets` 169 ms.
+- **A reconnect uploads the whole place.** Without a built place to trust, the window serializes all 109 synced roots (621 ms in one frame), and the CLI compares them for 1.4 s.
+- **False differences.** A window that matches the files is still sent 1,119 updates on each reconnect, and the 630 whose property a plugin cannot write are replaced: `ParticleEmitter.TextureContent` (407), `Texture.TexturePackContent` (242), `MaterialVariant.TexturePackContent` (217), `Decal.ResampleMode` (119), `MeshPart.PivotOffset` (61), `Atmosphere.StartDistance` (43), `CFrame` of bones, attachments and a part (18), `Actor.SlimNormalizationData` (5), `Sky` textures (6), one `ObjectValue.Value`.
+- **Echoes after a join.** After the files go into an emptied window, Studio sends about 500 copies over 2.5 s that differ from nothing, and the terrain is read back and its file written twice with the same bytes.
+- **Studio moves a rig.** After a reconnect Studio changes `Workspace.Workplate.Units.Rukia_Bankai.HumanoidRootPart.CFrame`, and tether writes `Rukia_Bankai.rbxm`.
 
 The reference lookup for a [replace](how-tether-works.md#how-a-property-travels) was one such: walking the tree for references to a replaced instance took about 150 ms on a 330,000-instance tree, and an index kept by the tree (`Tree::referrers`) answers in under a microsecond, for about 25 ms more when the tree is built. Other walks of the whole tree on each change are candidates for the same treatment.
 
