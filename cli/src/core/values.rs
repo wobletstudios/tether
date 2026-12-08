@@ -85,6 +85,12 @@ pub fn agree(
 /// Whether two values are the same, counting values a rounding apart, a value in another stored
 /// type that converts without loss, and the forms Studio reports in place of what a file stores.
 pub fn same(one: &Variant, other: &Variant) -> bool {
+    stored_alike(&reported(one), &reported(other))
+}
+
+/// Whether two values mean the same in a file: `same` without the forms Studio reports, which
+/// would mean something else there.
+pub fn stored_alike(one: &Variant, other: &Variant) -> bool {
     let one = settled(one);
     let other = settled(other);
     if one == other {
@@ -104,17 +110,24 @@ pub fn same(one: &Variant, other: &Variant) -> bool {
     }
 }
 
-/// The form Studio reports a value in: no content for an empty URI, and the identity for a pivot
-/// that was never set.
+/// The form Studio reports a value in where it differs from the file's: the identity for a pivot
+/// that was never set, which in a file would move the pivot of a model holding parts.
+fn reported(value: &Variant) -> Cow<'_, Variant> {
+    match value {
+        Variant::OptionalCFrame(None) => Cow::Owned(Variant::OptionalCFrame(Some(CFrame::new(
+            Vector3::new(0.0, 0.0, 0.0),
+            Matrix3::identity(),
+        )))),
+        _ => Cow::Borrowed(value),
+    }
+}
+
+/// One form for values that mean the same: no content for an empty URI.
 fn settled(value: &Variant) -> Cow<'_, Variant> {
     match value {
         Variant::Content(content) if content.as_uri() == Some("") => {
             Cow::Owned(Content::none().into())
         }
-        Variant::OptionalCFrame(None) => Cow::Owned(Variant::OptionalCFrame(Some(CFrame::new(
-            Vector3::new(0.0, 0.0, 0.0),
-            Matrix3::identity(),
-        )))),
         _ => Cow::Borrowed(value),
     }
 }
@@ -270,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pivot_never_set_is_the_same_as_the_identity() {
+    fn a_pivot_never_set_is_the_same_as_the_identity_but_not_in_a_file() {
         let identity = Variant::OptionalCFrame(Some(CFrame::new(
             Vector3::new(0.0, 0.0, 0.0),
             Matrix3::identity(),
@@ -282,6 +295,7 @@ mod tests {
 
         assert!(same(&Variant::OptionalCFrame(None), &identity));
         assert!(!same(&Variant::OptionalCFrame(None), &moved));
+        assert!(!stored_alike(&Variant::OptionalCFrame(None), &identity));
     }
 
     #[test]

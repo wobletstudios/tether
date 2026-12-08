@@ -1,5 +1,6 @@
 pub mod chunks;
 pub mod patch;
+pub mod split;
 
 use crate::core::tree::Fragment;
 use crate::reflection;
@@ -160,8 +161,23 @@ pub fn write(dom: &WeakDom, roots: &[Ref], packing: Packing) -> Result<Vec<u8>, 
         Packing::Compressed => CompressionType::Lz4,
         Packing::Plain => CompressionType::None,
     };
+    let split = split::of(dom, roots);
+    if split.is_empty() {
+        return serialized(dom, roots, reflection::database(), compression);
+    }
+    split.written(dom, roots, compression)
+}
+
+/// The roots and everything under them as one rbx-binary file, defaults taken from `database`.
+fn serialized(
+    dom: &WeakDom,
+    roots: &[Ref],
+    database: &ReflectionDatabase,
+    compression: CompressionType,
+) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     Serializer::new()
+        .reflection_database(database)
         .compression_type(compression)
         .serialize(&mut bytes, dom, roots)
         .map_err(|error| error.to_string())?;

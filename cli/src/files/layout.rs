@@ -1,14 +1,19 @@
 use super::forms::script::{RUN_CONTEXT, Script};
-use super::forms::{self, Form, Source, json_module, model, text};
+use super::forms::{self, Form, Source, json_model, json_module, model, text};
 use super::names;
 use super::read::file_name;
 use crate::core::tree::{Id, Tree};
 use crate::project::Project;
 use crate::reflection;
+use rbx_dom_weak::types::Variant;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const FOLDER: &str = "Folder";
+const ANIMATION: &str = "KeyframeSequence";
+// Past this a JSON model is too long to review as a diff, which is what it is for. On
+// AnimeExpeditions the trees over it are particle effects, one ParticleEmitter writing ~15 KB.
+const LONGEST_JSON_MODEL: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placed {
@@ -178,12 +183,35 @@ impl Layout<'_> {
                 path: folder.join(stem),
                 init: Form::Model.init(),
             },
-            None => Source {
+            None if self.needs_binary(id) || !self.fits_as_json(id) => Source {
                 form: Form::Model,
                 path: folder.join(format!("{stem}{}", model::ENDING)),
                 init: None,
             },
+            None => Source {
+                form: Form::JsonModel,
+                path: folder.join(format!("{stem}{}", json_model::ENDING)),
+                init: None,
+            },
         }
+    }
+
+    /// Whether the tree under an instance is short enough to be written as a JSON model.
+    fn fits_as_json(&self, id: Id) -> bool {
+        self.tree
+            .referent(id)
+            .is_some_and(|root| json_model::fits(self.tree.dom(), root, LONGEST_JSON_MODEL))
+    }
+
+    /// Whether the tree under an instance holds what only a model file keeps: binary data, an
+    /// animation, or a property this tether cannot read.
+    fn needs_binary(&self, id: Id) -> bool {
+        self.tree.subtree(id).into_iter().any(|below| {
+            !self.tree.unknown(below).is_empty()
+                || self.tree.instance(below).is_some_and(|instance| {
+                    instance.class == ANIMATION || instance.properties.values().any(is_binary)
+                })
+        })
     }
 
     fn is_one_model(&self, id: Id) -> bool {
@@ -232,6 +260,15 @@ impl Layout<'_> {
     }
 }
 
+/// Whether a value is bytes that JSON would only hold as an unreadable string.
+fn is_binary(value: &Variant) -> bool {
+    match value {
+        Variant::SharedString(shared) => !shared.data().is_empty(),
+        Variant::BinaryString(bytes) => !AsRef::<[u8]>::as_ref(bytes).is_empty(),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,6 +276,7 @@ mod tests {
     use crate::files::tests::slashed;
     use crate::project::tests::parsed;
     use rbx_dom_weak::InstanceBuilder;
+    use rbx_dom_weak::types::BinaryString;
 
     fn laid_out(root: InstanceBuilder) -> Vec<(String, Form, bool)> {
         laid_out_by(
@@ -323,7 +361,11 @@ mod tests {
             placed,
             [
                 ("Things".to_string(), Form::Directory, false),
-                ("Things/Brick.rbxm".to_string(), Form::Model, false),
+                (
+                    "Things/Brick.model.json".to_string(),
+                    Form::JsonModel,
+                    false
+                ),
                 (
                     "Things/Maths.luau".to_string(),
                     Form::Script(Script::Module),
@@ -377,20 +419,80 @@ mod tests {
 
         assert_eq!(
             laid_out(car()),
-            [("Car.rbxm".to_string(), Form::Model, false)]
+            [("Car.model.json".to_string(), Form::JsonModel, false)]
         );
         assert_eq!(
             laid_out(car().with_child(module("Drive"))),
             [
                 ("Car".to_string(), Form::Model, true),
                 ("Car/Wheels".to_string(), Form::Directory, false),
-                ("Car/Wheels/Wheel.rbxm".to_string(), Form::Model, false),
+                (
+                    "Car/Wheels/Wheel.model.json".to_string(),
+                    Form::JsonModel,
+                    false
+                ),
                 (
                     "Car/Drive.luau".to_string(),
                     Form::Script(Script::Module),
                     false
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn a_tree_holding_binary_data_an_animation_or_a_nan_is_a_model_file() {
+        let holding = |child: InstanceBuilder| {
+            laid_out(
+                InstanceBuilder::new("Model")
+                    .with_name("Car")
+                    .with_child(child),
+            )
+        };
+
+        assert_eq!(
+            holding(InstanceBuilder::new("Part").with_name("Wheel")),
+            [("Car.model.json".to_string(), Form::JsonModel, false)]
+        );
+        assert_eq!(
+            holding(
+                InstanceBuilder::new("MeshPart")
+                    .with_property("PhysicsData", BinaryString::from(vec![1, 2])),
+            ),
+            [("Car.rbxm".to_string(), Form::Model, false)]
+        );
+        assert_eq!(
+            holding(
+                InstanceBuilder::new("PartOperation")
+                    .with_property("PhysicsData", BinaryString::from(Vec::new())),
+            ),
+            [("Car.model.json".to_string(), Form::JsonModel, false)]
+        );
+        assert_eq!(
+            holding(InstanceBuilder::new("KeyframeSequence")),
+            [("Car.rbxm".to_string(), Form::Model, false)]
+        );
+        assert_eq!(
+            holding(InstanceBuilder::new("NumberValue").with_property("Value", f64::NAN)),
+            [("Car.rbxm".to_string(), Form::Model, false)]
+        );
+    }
+
+    #[test]
+    fn a_tree_too_long_to_review_as_json_is_a_model_file() {
+        let holding = |length: usize| {
+            laid_out(InstanceBuilder::new("Model").with_name("Car").with_child(
+                InstanceBuilder::new("StringValue").with_property("Value", "a".repeat(length)),
+            ))
+        };
+
+        assert_eq!(
+            holding(LONGEST_JSON_MODEL / 2),
+            [("Car.model.json".to_string(), Form::JsonModel, false)]
+        );
+        assert_eq!(
+            holding(LONGEST_JSON_MODEL),
+            [("Car.rbxm".to_string(), Form::Model, false)]
         );
     }
 
@@ -411,7 +513,7 @@ mod tests {
                 "Things",
                 "Things/a_b.luau",
                 "Things/Maths.luau",
-                "Things/maths.__2.rbxm"
+                "Things/maths.__2.model.json"
             ]
         );
     }

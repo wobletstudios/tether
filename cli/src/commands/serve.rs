@@ -507,6 +507,7 @@ mod tests {
     use super::*;
     use crate::binary::{self, Packing};
     use crate::core::tree::tests::named;
+    use crate::files::forms::json_model::tests::read_back;
     use crate::files::read::tests::{laid_out, model, project};
     use crate::files::tests::{PROJECT, SHARED};
     use crate::wire;
@@ -649,7 +650,7 @@ mod tests {
             fs::read_to_string(folder.path().join("src/Maths.luau")).unwrap(),
             "return 9\n"
         );
-        assert!(folder.path().join("src/Brick.rbxm").exists());
+        assert!(folder.path().join("src/Brick.model.json").exists());
         assert!(!folder.path().join("src/Old.luau").exists());
     }
 
@@ -703,10 +704,8 @@ mod tests {
             .write(&session.core.tree, session.core.journal.revision());
 
         assert_eq!(heard(&sent)[0].header["type"], "settled");
-        let written = binary::read(&fs::read(folder.path().join("src/Brick.rbxm")).unwrap())
-            .unwrap()
-            .dom;
-        let brick = written.get_by_ref(written.root().children()[0]).unwrap();
+        let written = read_back(&folder.path().join("src/Brick.model.json"));
+        let brick = written.root();
         assert_eq!(
             brick.properties.get(&"Anchored".into()),
             Some(&Variant::Bool(true))
@@ -780,11 +779,10 @@ mod tests {
             .write(&session.core.tree, session.core.journal.revision());
         heard(&sent);
         let brick = named(&session.core.tree, &format!("{SHARED}.Brick"));
-        let file = folder.path().join("src/Brick.rbxm");
+        let file = folder.path().join("src/Brick.model.json");
         let anchored = || {
-            let written = binary::read(&fs::read(&file).unwrap()).unwrap().dom;
-            let brick = written.get_by_ref(written.root().children()[0]).unwrap();
-            brick.properties.get(&"Anchored".into()).cloned()
+            let written = read_back(&file);
+            written.root().properties.get(&"Anchored".into()).cloned()
         };
         let before = anchored();
 

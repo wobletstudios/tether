@@ -2,7 +2,7 @@ use crate::core::values;
 use crate::files::json;
 use crate::project::without_comments;
 use crate::reflection;
-use rbx_dom_weak::types::{Attributes, Variant};
+use rbx_dom_weak::types::{Attributes, Ref, Variant};
 use rbx_dom_weak::{InstanceBuilder, Ustr};
 use serde_json::{Map, Value};
 
@@ -85,44 +85,12 @@ pub fn written<'a>(
         fields.insert("ignoreUnknownInstances".to_string(), Value::from(true));
     }
 
-    let mut written: Vec<(&str, Value)> = Vec::new();
-    let mut attributes: Option<&Attributes> = None;
-    for (name, value) in properties {
-        if kept.left_out.contains(&name.as_str())
-            || !values::is_compared(kept.class, name)
-            || !reflection::is_saved(kept.class, name)
-            || matches!(value, Variant::Ref(_))
-        {
-            continue;
-        }
-        if let Variant::Attributes(found) = value {
-            attributes = Some(found);
-            continue;
-        }
-        let goes_without_saying = match reflection::default_of(kept.class, name) {
-            Some(default) => values::same(default, value),
-            None => is_empty(value),
-        };
-        if !goes_without_saying {
-            written.push((name.as_str(), json::written(kept.class, name, value)));
-        }
+    let written = fields_of(kept.class, kept.left_out, properties, |_| None);
+    if !written.properties.is_empty() {
+        fields.insert("properties".to_string(), Value::Object(written.properties));
     }
-    written.sort_by(|one, other| one.0.cmp(other.0));
-    if !written.is_empty() {
-        let properties: Map<String, Value> = written
-            .into_iter()
-            .map(|(name, value)| (name.to_string(), value))
-            .collect();
-        fields.insert("properties".to_string(), Value::Object(properties));
-    }
-    if let Some(attributes) = attributes.filter(|attributes| !attributes.is_empty()) {
-        let mut sorted: Vec<(String, Value)> =
-            json::attributes_written(attributes).into_iter().collect();
-        sorted.sort_by(|one, other| one.0.cmp(&other.0));
-        fields.insert(
-            "attributes".to_string(),
-            Value::Object(sorted.into_iter().collect()),
-        );
+    if !written.attributes.is_empty() {
+        fields.insert("attributes".to_string(), Value::Object(written.attributes));
     }
 
     if fields.is_empty() {
@@ -133,11 +101,81 @@ pub fn written<'a>(
     Some(text.into_bytes())
 }
 
+pub struct Fields {
+    pub properties: Map<String, Value>,
+    pub attributes: Map<String, Value>,
+    pub unwritten: Vec<String>,
+}
+
+/// The properties and attributes a JSON file gives an instance, each sorted by name: those saved
+/// and compared that say more than the default, and each reference that `refer` can write. A
+/// value that would not read back from JSON, such as a NaN, is left out and named in `unwritten`.
+pub fn fields_of<'a>(
+    class: &str,
+    left_out: &[&str],
+    properties: impl Iterator<Item = (&'a Ustr, &'a Variant)>,
+    refer: impl Fn(Ref) -> Option<Value>,
+) -> Fields {
+    let mut written: Vec<(&str, Value)> = Vec::new();
+    let mut unwritten: Vec<String> = Vec::new();
+    let mut attributes: Option<&Attributes> = None;
+    for (name, value) in properties {
+        if left_out.contains(&name.as_str())
+            || !values::is_compared(class, name)
+            || !reflection::is_saved(class, name)
+        {
+            continue;
+        }
+        match value {
+            Variant::Ref(target) => {
+                written.extend(refer(*target).map(|value| (name.as_str(), value)))
+            }
+            Variant::Attributes(found) => attributes = Some(found),
+            _ => {
+                let goes_without_saying = match reflection::default_of(class, name) {
+                    Some(default) => values::stored_alike(default, value),
+                    None => is_empty(value),
+                };
+                if goes_without_saying {
+                    continue;
+                }
+                let as_json = json::written(class, name, value);
+                if json::resolved(class, name, &as_json).is_err() {
+                    unwritten.push(name.to_string());
+                    continue;
+                }
+                written.push((name.as_str(), as_json));
+            }
+        }
+    }
+    written.sort_by(|one, other| one.0.cmp(other.0));
+    let mut attributes: Vec<(String, Value)> = attributes
+        .map(json::attributes_written)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    attributes.sort_by(|one, other| one.0.cmp(&other.0));
+    let mut attributes: Map<String, Value> = attributes.into_iter().collect();
+    if json::attributes(&attributes).is_err() {
+        unwritten.push(ATTRIBUTES.to_string());
+        attributes.clear();
+    }
+    Fields {
+        properties: written
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value))
+            .collect(),
+        attributes,
+        unwritten,
+    }
+}
+
 fn is_empty(value: &Variant) -> bool {
     match value {
         Variant::Tags(tags) => tags.is_empty(),
         Variant::BinaryString(bytes) => AsRef::<[u8]>::as_ref(bytes).is_empty(),
         Variant::String(text) => text.is_empty(),
+        Variant::SharedString(shared) => shared.data().is_empty(),
         _ => false,
     }
 }

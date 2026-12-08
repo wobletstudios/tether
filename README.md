@@ -35,6 +35,9 @@ The Tether window shows Syncing until the first sync has applied in Studio, then
 | `tether unpack --input game.rbxl` | Writes a place into the project's files, as a first sync that Studio wins would, services' own properties included. |
 | `tether sourcemap [--output FILE] [--watch]` | Writes a Rojo-format sourcemap for `luau-lsp`: scripts and the instances that hold them, or every instance with `--include-non-scripts`. |
 | `tether plugin install` / `uninstall` | Adds or removes the Studio plugin. `install --output FILE` writes it to FILE instead, for a setup script that places plugins itself. |
+| `tether setup` | Lets git diff and merge `.rbxm` files through tether, in this clone. See [Model files in git](#model-files-in-git). |
+| `tether diff FILE` | Prints a model file as text. Git runs it to show a `.rbxm` change. |
+| `tether merge ANCESTOR OURS THEIRS [--output FILE]` | Merges two versions of a model file. Git runs it to merge a `.rbxm`. |
 
 | Option | Applies to | Meaning |
 | --- | --- | --- |
@@ -48,6 +51,7 @@ The Tether window shows Syncing until the first sync has applied in Studio, then
 | `--until-stdin-closes` | `serve` | Stops, after writing what is waiting, when standard input closes, as when the program that started it exits. Needs `--yes`, since standard input cannot then answer a question. |
 | `--input FILE` | `unpack` | The place to write into the files. |
 | `--services-only` | `unpack` | Writes only the services' own properties and attributes, and leaves every other file as it is. |
+| `--exact` | `unpack` | Gives each instance exactly the properties the place holds: a property the files lack is written, one the place lacks is removed. Unpack a place Studio saved to bring the files up to what the engine saves. |
 | `--strict` | `build` | Fails when a model file was not fully read. |
 
 ## Moving a project to tether
@@ -58,7 +62,7 @@ A Rojo project tether can read serves as it is. A project it cannot read, such a
 2. Delete the files under each `$path` folder the project names, and keep the folders.
 3. Run `tether unpack --input game.rbxl`.
 
-`unpack` treats the place file as Studio in a first sync that Studio wins. It walks the same services, leaves out what the plugin leaves out (the current camera, instances with `Archivable` off), and writes everything in tether's layout, so any subtree without scripts becomes one `.rbxm`. It also writes each service's own properties and attributes into the service's `init.meta.json`, which a live sync never does. Rojo's `Rojo_Id` and `Rojo_Target_` attributes in the place become references and are removed; one that points at nothing is removed with a warning. A service the project names but the place lacks keeps its files, with a warning. Before deleting a file or overwriting a model file it lists them and asks, as `serve` does; `--yes` skips the question.
+`unpack` treats the place file as Studio in a first sync that Studio wins. It walks the same services, leaves out what the plugin leaves out (the current camera, instances with `Archivable` off), and writes everything in tether's layout, so any subtree without scripts becomes one `.model.json` or `.rbxm`. It also writes each service's own properties and attributes into the service's `init.meta.json`, which a live sync never does. Rojo's `Rojo_Id` and `Rojo_Target_` attributes in the place become references and are removed; one that points at nothing is removed with a warning. A service the project names but the place lacks keeps its files, with a warning. Before deleting a file or overwriting a model file it lists them and asks, as `serve` does; `--yes` skips the question.
 
 Without step 2, `unpack` works on a project tether can read and changes only what differs. Directories it read stay directories, so the files keep their old layout where they already match.
 
@@ -111,12 +115,15 @@ Whatever a first sync changes in Studio is one step in Studio's undo history, "S
 | `Folder` | `Name/`, with `.gitkeep` when empty |
 | `StringValue` without children | `Name.txt` holding its `Value`, read back with `CRLF` as `LF` like a script |
 | Any other instance with a script somewhere below it | `Name/init.rbxm` holding the instance alone, and the children beside it |
-| Any other instance | `Name.rbxm` holding the whole subtree |
+| Any other instance whose subtree holds binary data (meshes, unions, terrain), an animation, a property tether cannot read or a value JSON cannot hold, or would take more than 64 KB as JSON | `Name.rbxm` holding the whole subtree |
+| Any other instance | `Name.model.json` holding the whole subtree as text |
 
 Consequences worth knowing:
 
 - Adding the first script under a model in Studio turns `Name.rbxm` into a `Name/` directory, and removing the last one turns it back. Every script is therefore a text file, except under a model file the project names with `$path` or with `syncbackRules.models`: that stays one file, scripts included.
 - `syncbackRules.models` in the project file lists instances to keep as one model file each, as globs over instance paths from the root: `"models": ["ServerStorage/Cutscenes/*/FX"]`. `*` stays within one instance name and `**` crosses any number. Its use is a deep subtree whose folders would make paths too long for Windows. The cost is that scripts inside the model file cannot be searched, diffed or formatted, so keep the globs narrow. A subtree already on disk changes form the next time tether lays it out, not when the rule is edited.
+- A subtree moves between `Name.model.json` and `Name.rbxm` whenever it is written and the rule above gives the other form, as when a mesh is added to it or it grows past 64 KB. The 64 KB limit keeps every `.model.json` short enough to review in a pull request; on AnimeExpeditions the subtrees past it are particle effects, where one `ParticleEmitter` writes about 15 KB.
+- In a `.model.json`, a reference between two of its instances names the target's `id`, as in `"PrimaryPart": { "Ref": "Body" }`. An instance gets an id only when something in the file points at it, its name at first, and keeps it through renames. Rojo reads the rest of the format but not these references.
 - Properties of scripts and folders live in `Name.meta.json` / `init.meta.json` (`properties`, `attributes`, `className`, `name`, `ignoreUnknownInstances`). A value equal to the class default is left out.
 - A script read from a `.lua` file is written back as `.luau`, and the `.lua` file is removed. That includes `init.lua`. A `.lua` file the project file names directly with `$path` keeps its name.
 - A file keeps its name until its instance is renamed. Names a filesystem refuses (`a/b`, `CON`, `init`, a trailing dot) are written with `_` and the real name goes in the meta file's `name`. Siblings that share a name, or whose names differ only by case, get `.__2`, `.__3`, as Rojo+ names them, and are read back in that order.
@@ -125,6 +132,16 @@ Consequences worth knowing:
 - A nested project is read as Rojo reads it: a `$path` to a `*.project.json`, a `*.project.json` file in a folder, or a folder holding `default.project.json` (as each Wally package does) becomes that project's tree, named by its `name`, with its own `globIgnorePaths` and `emitLegacyScripts`. What it names with `$path` is pinned, as the outer project's paths are. Editing a nested project file while serving asks for a restart.
 - A require through a `.luaurc` alias reaches Studio as a `@game` path, because Studio resolves only `@game` and `@self`. With `"packages": "./Packages"` in `.luaurc` and that folder at `ReplicatedStorage/Packages`, `require("@packages/Signal")` in a file is `require("@game/ReplicatedStorage/Packages/Signal")` in Studio and in a built place. The alias is looked up in the nearest `.luaurc` above the file, as Luau does, and only an alias whose folder is in the tree is changed. Coming back, a `@game` path that an alias covers is written to the file with that alias, the deepest one when several do, even when the path was typed as `@game/...`. Scripts inside a model file keep their `@game` paths. A changed `.luaurc` needs a restart.
 - A `.json` file becomes a `ModuleScript` that returns its data, with the same generated source as Rojo's. It is read-only from Studio: an edit to its source or name, or a move, is put back with a notice, and nothing can be added under it. Its other properties go to its meta file, and removing it deletes the file.
+
+## Model files in git
+
+A `.rbxm` is binary, so git can neither show nor merge a change to it by itself. `tether setup`, run once in each clone, hands both jobs to tether: it sets `diff=tether merge=tether` on the `*.rbxm` line of `.gitattributes` (keeping Git LFS's `filter=lfs`), and defines both drivers in the clone's own git config, which git never shares. Commit `.gitattributes`.
+
+- `git diff` and `git log -p` show a `.rbxm` as its instances in `.model.json` form, with binary data as its length and hash.
+- `git merge` merges a `.rbxm` instance by instance and property by property. Where both sides changed the same property, name, parent, or an instance one side removed, the file keeps ours, git marks it as conflicted, and tether lists each conflict. A file tether cannot fully read, or that both sides added, is left as ours to merge by hand.
+- Files in Git LFS work: tether takes each version out of LFS and stores the merge back in it.
+
+GitHub runs neither driver. When a pull request reports a conflict in a `.rbxm`, merge the base branch into it locally, where tether merges the file, and push. Merge rather than rebase, so each conflict is met once.
 
 ## Model files that are newer than tether
 
@@ -162,7 +179,7 @@ src/Car.rbxm was rewritten without Part.Transparency, which this tether cannot r
 - Properties of services and of nodes declared in the project file go files → Studio only. To bring service properties edited in Studio into the files, save the place to a file (File > Save to File) and run `tether unpack --input game.rbxl --services-only`.
 - Properties Studio never saves and only the engine sets, such as `Sound.IsLoaded` or a `GuiObject`'s `AbsoluteSize`.
 - Attributes and tags changed in Studio are picked up when another property of that instance changes, or while it is selected; Studio does not announce them the way it announces properties.
-- `.model.json`, `.rbxmx`, `.csv` and TOML data modules are not read.
+- `.rbxmx`, `.csv` and TOML data modules are not read.
 - `serve` needs a project whose root is a `DataModel`. `build` and `sourcemap` take any project.
 - The order of children is not synced. Children declared in the project file keep the project's order; children read from a directory are ordered by file name, with `Part.__2` before `Part.__10`.
 - Publishing through Open Cloud is not built.

@@ -38,6 +38,7 @@ pub struct Files<'a> {
     link_of: HashMap<Id, String>,
     linked: HashMap<String, Id>,
     newly_linked: Vec<Id>,
+    ids: HashMap<Id, String>,
     aliases: requires::Aliases,
     pub lost: Vec<(PathBuf, Lost)>,
 }
@@ -54,6 +55,7 @@ pub struct Arriving {
     sources: Vec<(Ref, Source)>,
     links: Vec<links::Link>,
     nested: Vec<Nested>,
+    ids: Vec<(Ref, String)>,
 }
 
 #[derive(Default)]
@@ -79,6 +81,7 @@ impl<'a> Files<'a> {
             link_of: HashMap::new(),
             linked: HashMap::new(),
             newly_linked: Vec::new(),
+            ids: HashMap::new(),
             aliases: requires::Aliases::default(),
             lost: Vec::new(),
         }
@@ -183,6 +186,7 @@ impl<'a> Files<'a> {
                 self.in_step_at.remove(id);
                 self.forget(*id);
                 self.unlink(*id);
+                self.ids.remove(id);
             }
         }
         for (referent, source) in arriving.sources {
@@ -193,6 +197,11 @@ impl<'a> Files<'a> {
         for link in arriving.links {
             if let Some(id) = tree.id_of(link.node) {
                 self.link(id, link.id);
+            }
+        }
+        for (referent, given) in arriving.ids {
+            if let Some(id) = tree.id_of(referent) {
+                self.ids.insert(id, given);
             }
         }
         for nested in arriving.nested {
@@ -354,6 +363,7 @@ impl<'a> Files<'a> {
                 sources: described.sources,
                 links,
                 nested: described.nested,
+                ids: described.ids,
             },
         })
     }
@@ -590,7 +600,8 @@ impl Files<'_> {
         let mut at = tree.parent(id)?;
         loop {
             if let Some(source) = self.sources.get(&at) {
-                return (source.form == Form::Model).then_some(Held::InsideAModel(source));
+                return matches!(source.form, Form::Model | Form::JsonModel)
+                    .then_some(Held::InsideAModel(source));
             }
             at = tree.parent(at)?;
         }

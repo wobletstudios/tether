@@ -162,6 +162,20 @@ pub fn class(chunk: &Chunk) -> Result<Class, String> {
     })
 }
 
+/// The `INST` chunk with its class named otherwise, everything after the name kept.
+pub fn class_renamed(chunk: &Chunk, name: &str) -> Result<Chunk, String> {
+    let mut reader = Reader::new(&chunk.data);
+    let index = reader.u32()?;
+    reader.string()?;
+    let mut data = index.to_le_bytes().to_vec();
+    data.extend(counted(name.as_bytes()));
+    data.extend(reader.rest());
+    Ok(Chunk {
+        name: CLASS.to_string(),
+        data,
+    })
+}
+
 pub fn classes(file: &File) -> Result<HashMap<u32, Class>, String> {
     file.chunks
         .iter()

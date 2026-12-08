@@ -3,7 +3,7 @@
 
 use super::Files;
 use super::forms::script::{self, RUN_CONTEXT, SOURCE};
-use super::forms::{Form, KEPT_EMPTY, Source, meta, model, text};
+use super::forms::{Form, KEPT_EMPTY, Source, json_model, meta, model, text};
 use super::layout::{Layout, Placed, stem_of};
 use super::links;
 use super::read::{self, file_name, hash};
@@ -168,7 +168,7 @@ impl Files<'_> {
         let mut at_stake = AtStake::default();
         let model_holding = |id: Id| {
             let source = self.sources.get(&self.owner(tree, id)?)?;
-            (source.form == Form::Model)
+            matches!(source.form, Form::Model | Form::JsonModel)
                 .then(|| source.file())
                 .flatten()
         };
@@ -415,7 +415,7 @@ impl Files<'_> {
         match self.sources.get(&id) {
             Some(source) if matches!(source.form, Form::Project | Form::Json) => false,
             Some(source) if self.named_by_the_project.contains(&source.path) => {
-                source.folder().is_some() || source.form == Form::Model
+                source.folder().is_some() || matches!(source.form, Form::Model | Form::JsonModel)
             }
             _ => true,
         }
@@ -863,28 +863,8 @@ impl Files<'_> {
                     );
                     (source.meta(), meta)
                 });
-                let within: HashSet<Id> = held.iter().copied().collect();
-                let mut leaving: Vec<Leaving> = Vec::new();
-                for (index, &id) in held.iter().enumerate() {
-                    let properties = tree.instance(id).map(|instance| &instance.properties);
-                    for (property, value) in properties.into_iter().flatten() {
-                        if let Variant::Ref(pointed) = value
-                            && let Some(target) = tree.id_of(*pointed)
-                            && !within.contains(&target)
-                        {
-                            leaving.push(Leaving {
-                                index,
-                                property: *property,
-                                target,
-                            });
-                        }
-                    }
-                }
-                let marks: Vec<(usize, String)> = held
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, id)| Some((index, self.link_of.get(id)?.clone())))
-                    .collect();
+                let leaving = leaving(tree, &held);
+                let marks = self.marks(&held);
                 let is_linked = !leaving.is_empty() || !marks.is_empty();
 
                 if !dropped.is_empty() {
@@ -917,51 +897,133 @@ impl Files<'_> {
                 let bytes = if !is_linked && source.init.is_none() {
                     model::written(tree.dom(), referent)?
                 } else {
-                    let mut copy = WeakDom::new(InstanceBuilder::new(FOLDER));
-                    let root = if source.init.is_some() {
-                        let holder = copy.root_ref();
-                        copy.insert(
-                            holder,
-                            InstanceBuilder::new(instance.class)
-                                .with_name(name)
-                                .with_properties(
-                                    instance
-                                        .properties
-                                        .iter()
-                                        .map(|(property, value)| (*property, value.clone())),
-                                ),
-                        )
-                    } else {
-                        *tree
-                            .dom()
-                            .clone_multiple_into_external(&[referent], &mut copy)
-                            .first()
-                            .ok_or("a model could not be copied")?
-                    };
-                    let copies = in_order(&copy, root);
-                    for leaving in leaving {
-                        let link = self.link_for(tree, leaving.target);
-                        if let Some(copied) = copies
-                            .get(leaving.index)
-                            .and_then(|&node| copy.get_by_ref_mut(node))
-                        {
-                            links::point(copied, leaving.property, &link);
-                        }
-                    }
-                    for (index, link) in marks {
-                        if let Some(copied) = copies
-                            .get(index)
-                            .and_then(|&node| copy.get_by_ref_mut(node))
-                        {
-                            links::mark(copied, &link);
-                        }
-                    }
-                    model::written(&copy, root)?
+                    let copy =
+                        self.linked_copy(tree, placed.id, source.init.is_some(), leaving, marks)?;
+                    model::written(&copy.dom, copy.root)?
                 };
                 Ok(std::iter::once((file, Some(bytes))).chain(meta).collect())
             }
+            Form::JsonModel => {
+                let file = source.file().ok_or("a model without a file")?;
+                let held = tree.subtree(placed.id);
+                let leaving = leaving(tree, &held);
+                let marks = self.marks(&held);
+                let copy = self.linked_copy(tree, placed.id, false, leaving, marks)?;
+                let kept: HashMap<Ref, String> = held
+                    .iter()
+                    .zip(&copy.order)
+                    .filter_map(|(id, &copied)| Some((copied, self.ids.get(id)?.clone())))
+                    .collect();
+                let model = json_model::written(&copy.dom, copy.root, &stem, &kept)?;
+                let held_as: HashMap<Ref, Id> = copy
+                    .order
+                    .iter()
+                    .copied()
+                    .zip(held.iter().copied())
+                    .collect();
+                for id in &held {
+                    self.ids.remove(id);
+                }
+                for (copied, given) in model.ids {
+                    if let Some(&id) = held_as.get(&copied) {
+                        self.ids.insert(id, given);
+                    }
+                }
+                Ok(vec![(file, Some(model.bytes))])
+            }
         }
     }
+
+    /// The link of each instance a file holds that another file's reference points at.
+    fn marks(&self, held: &[Id]) -> Vec<(usize, String)> {
+        held.iter()
+            .enumerate()
+            .filter_map(|(index, id)| Some((index, self.link_of.get(id)?.clone())))
+            .collect()
+    }
+
+    /// A copy of the instances a file holds, the root alone when the file holds only the root,
+    /// with each reference that leaves them and each mark written as a link attribute.
+    fn linked_copy(
+        &mut self,
+        tree: &Tree,
+        root: Id,
+        alone: bool,
+        leaving: Vec<Leaving>,
+        marks: Vec<(usize, String)>,
+    ) -> Result<LinkedCopy, String> {
+        let instance = tree.instance(root).ok_or("an instance left the tree")?;
+        let referent = tree.referent(root).ok_or("an instance left the tree")?;
+        let mut dom = WeakDom::new(InstanceBuilder::new(FOLDER));
+        let copied = if alone {
+            let holder = dom.root_ref();
+            dom.insert(
+                holder,
+                InstanceBuilder::new(instance.class)
+                    .with_name(instance.name.as_str())
+                    .with_properties(
+                        instance
+                            .properties
+                            .iter()
+                            .map(|(property, value)| (*property, value.clone())),
+                    ),
+            )
+        } else {
+            *tree
+                .dom()
+                .clone_multiple_into_external(&[referent], &mut dom)
+                .first()
+                .ok_or("a model could not be copied")?
+        };
+        let order = in_order(&dom, copied);
+        for leaving in leaving {
+            let link = self.link_for(tree, leaving.target);
+            if let Some(copied) = order
+                .get(leaving.index)
+                .and_then(|&node| dom.get_by_ref_mut(node))
+            {
+                links::point(copied, leaving.property, &link);
+            }
+        }
+        for (index, link) in marks {
+            if let Some(copied) = order.get(index).and_then(|&node| dom.get_by_ref_mut(node)) {
+                links::mark(copied, &link);
+            }
+        }
+        Ok(LinkedCopy {
+            dom,
+            root: copied,
+            order,
+        })
+    }
+}
+
+struct LinkedCopy {
+    dom: WeakDom,
+    root: Ref,
+    order: Vec<Ref>,
+}
+
+/// Each reference from an instance a file holds to an instance the file does not hold.
+fn leaving(tree: &Tree, held: &[Id]) -> Vec<Leaving> {
+    let within: HashSet<Id> = held.iter().copied().collect();
+    let mut leaving = Vec::new();
+    for (index, &id) in held.iter().enumerate() {
+        let properties = tree.instance(id).map(|instance| &instance.properties);
+        for (property, value) in properties.into_iter().flatten() {
+            if let Variant::Ref(pointed) = value
+                && let Some(target) = tree.id_of(*pointed)
+                && !within.contains(&target)
+            {
+                leaving.push(Leaving {
+                    index,
+                    property: *property,
+                    target,
+                });
+            }
+        }
+    }
+    leaving
 }
 
 struct Leaving {
@@ -1321,7 +1383,7 @@ mod tests {
         assert_eq!(
             within(&project, &written.written),
             [
-                "src/Tools/Brick.rbxm",
+                "src/Tools/Brick.model.json",
                 "src/Tools/Empty/.gitkeep",
                 "src/Tools/Run.meta.json",
                 "src/Tools/Run.server.luau",
@@ -1412,7 +1474,11 @@ mod tests {
 
         assert_eq!(
             on_disk(&folder),
-            ["src/car.rbxm", "src/maths.luau", "src/things/Deep.luau"]
+            [
+                "src/car.model.json",
+                "src/maths.luau",
+                "src/things/Deep.luau"
+            ]
         );
         assert_the_files_read_back_as_the_tree(&synced, &project);
         let read_as_changes = synced.touch(
@@ -1422,8 +1488,8 @@ mod tests {
                 "src/maths.luau",
                 "src/Things",
                 "src/things",
-                "src/Car.rbxm",
-                "src/car.rbxm",
+                "src/Car.model.json",
+                "src/car.model.json",
             ],
         );
         assert!(read_as_changes.is_empty());
@@ -1444,7 +1510,7 @@ mod tests {
             on_disk(&folder),
             [
                 "src/Things/Deep.luau",
-                "src/car_.rbxm",
+                "src/car_.model.json",
                 "src/sums_.luau",
                 "src/sums_.meta.json"
             ]
@@ -1557,7 +1623,11 @@ mod tests {
 
         assert_eq!(
             on_disk(&folder),
-            ["src/Car.rbxm", "src/Maths.luau", "src/Things/Deep.luau"]
+            [
+                "src/Car.model.json",
+                "src/Maths.luau",
+                "src/Things/Deep.luau"
+            ]
         );
         assert_the_files_read_back_as_the_tree(&synced, &project);
     }
@@ -1664,7 +1734,7 @@ mod tests {
             Fragment::empty(),
         );
 
-        assert_eq!(within(&project, &written.written), ["src/Car.rbxm"]);
+        assert_eq!(within(&project, &written.written), ["src/Car.model.json"]);
         assert_the_files_read_back_as_the_tree(&synced, &project);
         added(
             &mut synced,
@@ -1673,7 +1743,11 @@ mod tests {
         );
         assert_eq!(
             on_disk(&folder),
-            ["src/Car.rbxm", "src/Maths.luau", "src/Things/Deep.luau"]
+            [
+                "src/Car.model.json",
+                "src/Maths.luau",
+                "src/Things/Deep.luau"
+            ]
         );
         assert_the_files_read_back_as_the_tree(&synced, &project);
     }
@@ -1808,12 +1882,12 @@ mod tests {
             on_disk(&folder),
             [
                 "src/Car.rbxm",
-                "src/Kart/Body.rbxm",
-                "src/Kart/Pointer.rbxm",
+                "src/Kart/Body.model.json",
+                "src/Kart/Pointer.model.json",
                 "src/Kart/Run.luau",
                 "src/Kart/Run.meta.json",
-                "src/Kart/Weld.rbxm",
-                "src/Kart/Wheel.rbxm",
+                "src/Kart/Weld.model.json",
+                "src/Kart/Wheel.model.json",
                 "src/Kart/init.rbxm",
                 "src/Maths.luau",
                 "src/Things/Deep.luau"
@@ -1832,10 +1906,47 @@ mod tests {
             None
         );
 
-        let touched = synced.touch(&folder, &["src/Kart/Weld.rbxm", "src/Kart/init.rbxm"]);
+        let touched = synced.touch(&folder, &["src/Kart/Weld.model.json", "src/Kart/init.rbxm"]);
         assert!(touched.is_empty());
         renamed(&mut synced, &format!("{SHARED}.Kart.Body"), "Chassis");
         assert_the_files_read_back_as_the_tree(&synced, &project);
+    }
+
+    #[test]
+    fn a_reference_inside_a_json_model_keeps_its_targets_id_through_a_rename() {
+        let folder = fixture();
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        let body = InstanceBuilder::new("Part").with_name("Body");
+        let weld = InstanceBuilder::new("WeldConstraint")
+            .with_name("Weld")
+            .with_property("Part0", body.referent());
+        added(
+            &mut synced,
+            SHARED,
+            InstanceBuilder::new("Model")
+                .with_name("Kart")
+                .with_children([body, weld]),
+        );
+        let file = folder.path().join("src/Kart.model.json");
+        let text = || fs::read_to_string(&file).unwrap();
+        assert!(text().contains(r#""id": "Body""#), "{}", text());
+
+        renamed(&mut synced, &format!("{SHARED}.Kart.Body"), "Chassis");
+        assert!(text().contains(r#""name": "Chassis""#), "{}", text());
+        assert!(text().contains(r#""id": "Body""#), "{}", text());
+        assert_the_files_read_back_as_the_tree(&synced, &project);
+
+        let mut reread = started(&project);
+        let chassis = named(&reread.core.tree, &format!("{SHARED}.Kart.Chassis"));
+        from_studio(
+            &mut reread,
+            set(chassis, "Anchored", Variant::Bool(true)),
+            Fragment::empty(),
+        );
+        assert!(text().contains(r#""Anchored": true"#), "{}", text());
+        assert!(text().contains(r#""id": "Body""#), "{}", text());
+        assert_the_files_read_back_as_the_tree(&reread, &project);
     }
 
     #[test]

@@ -1,13 +1,15 @@
 use super::{Read, agrees_to, loaded, read, warn_of_what_was_lost};
 use crate::binary;
 use crate::core::Authority;
-use crate::core::compare::{self, Difference, Pair};
+use crate::core::compare::{self, Difference, Differing, Pair};
 use crate::core::journal::Origin;
 use crate::core::tree::Fragment;
 use crate::core::tree::Tree;
+use crate::core::values;
 use crate::files::links;
 use crate::place;
 use crate::reflection;
+use rbx_dom_weak::Ustr;
 use rbx_dom_weak::types::{Ref, Variant, VariantType};
 use std::fs;
 use std::path::PathBuf;
@@ -20,6 +22,7 @@ pub struct Unpack {
     pub input: PathBuf,
     pub yes: bool,
     pub services_only: bool,
+    pub exact: bool,
 }
 
 pub fn unpack(arguments: &Unpack) -> Result<(), String> {
@@ -62,6 +65,9 @@ pub fn unpack(arguments: &Unpack) -> Result<(), String> {
     let own = own_properties(&core.tree, &fragment, walk.bound);
     difference.pairs.extend(own.pairs);
     difference.differing.extend(own.differing);
+    if arguments.exact {
+        held_exactly(&core.tree, &fragment, &mut difference);
+    }
     let mut patch = difference.toward_tree(&core.tree, &mut fragment);
     let fitted = files.fitted(&core.tree, &mut patch);
     for note in &fitted.notes {
@@ -112,6 +118,60 @@ fn own_properties(tree: &Tree, place: &Fragment, bound: Vec<Pair>) -> Difference
     own
 }
 
+/// Marks each property that only one side of a pair holds as differing, so the files take every
+/// paired instance's properties as the place holds them. References are left to the comparison,
+/// which knows what they point at.
+fn held_exactly(tree: &Tree, place: &Fragment, difference: &mut Difference) {
+    for pair in &difference.pairs {
+        let (Some(ours), Some(theirs)) = (tree.instance(pair.id), place.dom.get_by_ref(pair.node))
+        else {
+            continue;
+        };
+        let class = theirs.class.as_str();
+        let unknown = place.unknown.get(&pair.node).map_or(&[][..], Vec::as_slice);
+        let mut one_sided: Vec<Ustr> = ours
+            .properties
+            .iter()
+            .filter(|(name, _)| !theirs.properties.contains_key(*name))
+            .chain(
+                theirs
+                    .properties
+                    .iter()
+                    .filter(|(name, _)| !ours.properties.contains_key(*name)),
+            )
+            .filter(|(name, value)| {
+                !matches!(value, Variant::Ref(_))
+                    && values::is_compared(class, name)
+                    && !tree.unknown(pair.id).contains(name)
+                    && !unknown.contains(name)
+            })
+            .map(|(&name, _)| name)
+            .collect();
+        if one_sided.is_empty() {
+            continue;
+        }
+        let differing = match difference
+            .differing
+            .iter()
+            .position(|differing| differing.id == pair.id)
+        {
+            Some(at) => &mut difference.differing[at],
+            None => {
+                difference.differing.push(Differing {
+                    id: pair.id,
+                    node: pair.node,
+                    name: false,
+                    properties: Vec::new(),
+                });
+                difference.differing.last_mut().unwrap()
+            }
+        };
+        one_sided.retain(|name| !differing.properties.contains(name));
+        differing.properties.extend(one_sided);
+        differing.properties.sort_unstable();
+    }
+}
+
 fn without_links(place: &mut Fragment) -> Vec<String> {
     let mut dropped: Vec<String> = Vec::new();
     for unresolved in links::resolved(&mut place.dom, &|_| None).unresolved {
@@ -155,9 +215,10 @@ fn path(place: &Fragment, node: Ref) -> String {
 mod tests {
     use super::*;
     use crate::binary::Packing;
+    use crate::files::forms::json_model::tests::read_back;
     use crate::files::read::tests::{laid_out, project};
-    use rbx_dom_weak::types::Attributes;
-    use rbx_dom_weak::{InstanceBuilder, WeakDom};
+    use rbx_dom_weak::types::{Attributes, Enum};
+    use rbx_dom_weak::{InstanceBuilder, UstrMap, WeakDom};
 
     const PROJECT: &str = r#"{
         "name": "game",
@@ -182,6 +243,7 @@ mod tests {
             input: saved(place, folder),
             yes: true,
             services_only: false,
+            exact: false,
         })
         .unwrap();
     }
@@ -219,7 +281,7 @@ mod tests {
             fs::read_to_string(at("src/Maths.luau")).unwrap(),
             "return 9\n"
         );
-        assert!(at("src/Car.rbxm").is_file());
+        assert!(at("src/Car.model.json").is_file());
         assert!(at("src/Door/init.rbxm").is_file());
         assert!(at("src/Door/Opens.server.luau").is_file());
     }
@@ -295,7 +357,61 @@ mod tests {
             "{\"spring\": 50}\n"
         );
         assert!(!folder.path().join("src/Codes.meta.json").exists());
-        assert!(folder.path().join("src/Holder.rbxm").is_file());
+        assert!(folder.path().join("src/Holder.model.json").is_file());
+    }
+
+    fn sign(property: &str, value: Variant) -> InstanceBuilder {
+        InstanceBuilder::new("Decal")
+            .with_name("Sign")
+            .with_property(property, value)
+    }
+
+    fn sign_after_unpacking(exact: bool) -> UstrMap<Variant> {
+        let dom = WeakDom::new(sign("Gone", Variant::String(String::new())));
+        let model = binary::write(&dom, &[dom.root_ref()], Packing::Plain).unwrap();
+        let folder = laid_out(&[("src/Sign.rbxm", &model)]);
+        let project = project(&folder, PROJECT);
+        unpack(&Unpack {
+            project: project.file.clone(),
+            input: saved(
+                InstanceBuilder::new("DataModel").with_child(
+                    InstanceBuilder::new("ReplicatedStorage")
+                        .with_child(sign("ResampleMode", Variant::Enum(Enum::from_u32(0)))),
+                ),
+                &folder,
+            ),
+            yes: true,
+            services_only: false,
+            exact,
+        })
+        .unwrap();
+
+        let rewritten = folder.path().join("src/Sign.model.json");
+        if rewritten.exists() {
+            return read_back(&rewritten).root().properties.clone();
+        }
+        let read = binary::read(&fs::read(folder.path().join("src/Sign.rbxm")).unwrap()).unwrap();
+        let sign = read.dom.get_by_ref(read.dom.root().children()[0]).unwrap();
+        sign.properties.clone()
+    }
+
+    #[test]
+    fn a_property_only_one_side_holds_at_its_zero_is_left_alone_without_exact() {
+        let sign = sign_after_unpacking(false);
+
+        assert!(sign.contains_key(&"Gone".into()));
+        assert!(!sign.contains_key(&"ResampleMode".into()));
+    }
+
+    #[test]
+    fn exact_gives_the_files_the_properties_the_place_holds() {
+        let sign = sign_after_unpacking(true);
+
+        assert!(!sign.contains_key(&"Gone".into()));
+        assert_eq!(
+            sign.get(&"ResampleMode".into()),
+            Some(&Variant::Enum(Enum::from_u32(0)))
+        );
     }
 
     fn linked(name: &str, value: &str) -> Attributes {
@@ -375,6 +491,7 @@ mod tests {
             ),
             yes: true,
             services_only: false,
+            exact: false,
         };
 
         unpack(&arguments).unwrap();
@@ -416,6 +533,7 @@ mod tests {
             input: folder.path().join("game.rbxl"),
             yes: true,
             services_only,
+            exact: false,
         }
     }
 
@@ -519,6 +637,7 @@ mod tests {
             input: saved(lit_place(), &folder),
             yes: true,
             services_only: true,
+            exact: false,
         };
 
         unpack(&arguments).unwrap();
@@ -572,6 +691,7 @@ mod tests {
             ),
             yes: true,
             services_only: false,
+            exact: false,
         };
 
         unpack(&arguments).unwrap();
@@ -580,7 +700,7 @@ mod tests {
         assert!(at("player/StarterPlayerScripts/init.rbxm").is_file());
         assert!(at("player/StarterPlayerScripts/Gate.client.luau").is_file());
         assert!(!at("player/StarterCharacterScripts").exists());
-        assert!(at("world/Terrain.rbxm").is_file());
+        assert!(at("world/Terrain.model.json").is_file());
 
         let Read { core, .. } = read(&project, Authority::Studio).unwrap();
         let dom = core.tree.dom();
@@ -615,6 +735,7 @@ mod tests {
             input: folder.path().join("game.rbxl"),
             yes: true,
             services_only: false,
+            exact: false,
         });
 
         assert_eq!(

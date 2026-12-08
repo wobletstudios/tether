@@ -27,6 +27,7 @@ tether, explained for someone about to read or change its code: first the system
   - [`tether serve`: a saved file reaches Studio](#tether-serve-a-saved-file-reaches-studio)
   - [`tether serve`: an edit in Studio reaches the files](#tether-serve-an-edit-in-studio-reaches-the-files)
   - [`tether unpack`](#tether-unpack)
+  - [`tether setup`, `tether diff` and `tether merge`](#tether-setup-tether-diff-and-tether-merge)
 - [Part 3: Terms](#part-3-terms)
   - [Terms: the project and its files](#terms-the-project-and-its-files)
   - [Terms: model files](#terms-model-files)
@@ -115,7 +116,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
    - The top level takes `name`, `tree` (required: "a project file needs a `tree`"), `emitLegacyScripts` (default true), `globIgnorePaths` and `syncbackRules.models` (globs, `*` kept within one name). `READ_BUT_UNUSED` (`servePort`, `serveAddress`, `placeId`, `gameId`, `servePlaceIds`, `blockedPlaceIds`, `syncRules`) and any other `syncbackRules` rule give the warning "`<key>` is a Rojo setting tether does not use". A known key of the wrong type is "`<key>` has the wrong kind of value"; any other key is "`<key>` is not a project setting". A missing or empty `name` is the folder's name.
    - Each object in the tree becomes a [node](#node) (`project::node`), taking `$className`, `$path` (a string, or `{ "optional": string }`), `$properties`, `$attributes` and `$ignoreUnknownInstances`; `$id` gives the Rojo warning; another `$` key is "`<key>` in `<named>` is not a project setting"; any other key holding an object is a child node, and holding anything else is "`<key>` in `<named>` has the wrong kind of value".
    - `without_comments` drops `//` and `/* */` comments outside strings, keeping their newlines so serde's line and column numbers still point at the right place, and drops a comma followed only by whitespace and `}` or `]`. Meta files use the same function.
-   - `serde_json` is built with `preserve_order`, so children keep the order the file gives them.
+   - `serde_json` is built with `preserve_order`, so children keep the order the file gives them, and with `float_roundtrip`, so a number reads back as exactly the float written; without it a JSON model's value could read back one step off and be rewritten on every unpack.
    - `normalized` works on the path's text, not the disk: `.` is dropped and `..` pops the last part. A `$path` may lead out of the project folder.
    - `globIgnorePaths` is matched against a path made relative to the project folder (a path outside it is matched whole).
 
@@ -307,6 +308,8 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
                 in_step_at[id] = revision
         for link in arriving.links:
             if id = tree.id_of(link.node): linked[link.id] = id; link_of[id] = link.id
+        for (referent, given) in arriving.ids:                 # the `id`s of JSON models
+            if id = tree.id_of(referent): ids[id] = given
         root = tree.root()
     ```
 
@@ -326,6 +329,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
 | `.luau`, `.lua` | `Script::Module` | `ModuleScript` | `ModuleScript` |
 | `.meta.json` | `Meta` | read with its instance | |
 | `.project.json` | `Project` | the nested project's tree | |
+| `.model.json` | `JsonModel` | the class in the file's `className` | |
 | `.json` | `Json` | `ModuleScript`, `Source = json_module::source(data)` | `ModuleScript` |
 | `.rbxm` | `Model` | the class stored in the file | |
 | `.txt` | `Text` | `StringValue`, `Value` = the file's text with `CRLF` read as `LF` | `StringValue` |
@@ -336,7 +340,7 @@ What is skipped, in the order `Reader::entry` checks:
 1. A name starting with `.`, which covers `.gitkeep` (kept in a folder only so it exists), hidden files and hidden folders.
 2. A path matching `globIgnorePaths`.
 3. A path that vanished between listing and reading.
-4. A name with no known ending (`README.md`, `.rbxmx`, `.csv`), or one ending in `.model.json` (`NOT_READ`).
+4. A name with no known ending (`README.md`, `.rbxmx`, `.csv`).
 5. A file whose stem is `init` (its folder reads it).
 6. A meta file (read by `with_meta` for its instance).
 
@@ -344,6 +348,7 @@ What is skipped, in the order `Reader::entry` checks:
 | --- | --- | --- |
 | `Name.<script ending>` | the script, `Source` from the file | `Script(kind)`, path = the file, not nested |
 | `Name.rbxm` | the file's one top-level instance and everything under it | `Model`, path = the file, not nested |
+| `Name.model.json` | the instance the file describes and everything under it; see [JSON models](#json-models) | `JsonModel`, path = the file, not nested |
 | `Name/` with `init.<script ending>` | that script, with the folder's entries as children | `Script(kind)`, path = the folder, nested |
 | `Name/` with `init.rbxm` | the model's instance (and its own children), with the folder's entries added as more children | `Model`, path = the folder, nested |
 | `Name/` with no init file | a `Folder`, or the class in `init.meta.json`'s `className` | `Directory`, path = the folder |
@@ -538,6 +543,7 @@ Every failure ends the stage with one `Err(String)` that names the file, worded 
 | `root` | `Some(1)`. |
 | `named_by_the_project` | Every `$path` in the project file. |
 | `linked`, `link_of` | Link id ↔ id, for every `Rojo_Id` found. |
+| `ids` | Id → the `id` a [JSON model](#json-models) gives the instance, for every one found. |
 | `lost` | `(file, Lost)` for every property a model file held that was not read. |
 | `queue`, `newly_linked` | Empty: the write [queue](#queue), and the targets a write gives a new link id to, whose files must be rewritten to carry it. |
 
@@ -888,7 +894,7 @@ A type's zero: `false`, `0` of any number type or `Enum`, empty text, bytes, sha
 
 Where a fragment reference points (`target`): a fragment node that was paired counts as its tree id; a tree referent counts as its id; an unpaired fragment node (an instance that will be added) never equals anything; anything else is nothing. So a reference is compared by what it points at, not by referent.
 
-`values::same` (core/values.rs): each value is first put in the form Studio reports it in (`settled`): an empty URI `Content` becomes no content, and a `WorldPivotData` never set (`OptionalCFrame(None)`) becomes the identity. Equal variants are the same. Otherwise the second value is coerced to the first one's type (`values::coerced`: `Color3` and `Color3uint8`, the number types when nothing is lost, numbers to `Enum` and `BrickColor`, text to `ContentId`, `Content` and `BinaryString` and back); if no coercion exists they differ. The two are then serialized to JSON and compared number by number with a relative tolerance of `1e-6` (`CLOSE_ENOUGH`, scaled by the larger magnitude, at least 1). NaN serializes as `null`, so NaN is the same as NaN.
+`values::same` (core/values.rs): each value is first put in the form Studio reports it in (`reported`): a `WorldPivotData` never set (`OptionalCFrame(None)`) becomes the identity. The rest is `values::stored_alike`, which writers use to tell a value from the default, since in a file an unset pivot and the identity differ for a model holding parts: an empty URI `Content` becomes no content (`settled`), and equal variants are the same. Otherwise the second value is coerced to the first one's type (`values::coerced`: `Color3` and `Color3uint8`, the number types when nothing is lost, numbers to `Enum` and `BrickColor`, text to `ContentId`, `Content` and `BinaryString` and back); if no coercion exists they differ. The two are then serialized to JSON and compared number by number with a relative tolerance of `1e-6` (`CLOSE_ENOUGH`, scaled by the larger magnitude, at least 1). NaN serializes as `null`, so NaN is the same as NaN.
 
 ##### `Difference::toward_tree`
 
@@ -1124,7 +1130,8 @@ put(placed, edits):
 | A `Folder`, or an instance already recorded as `Directory` | `Directory` | `folder/stem` | no |
 | A `StringValue` without children | `Text` | `folder/stem.txt` | no |
 | Anything else with a script anywhere below it | `Model` | `folder/stem` (file `init.rbxm` inside) | yes |
-| Anything else | `Model` | `folder/stem.rbxm` | no |
+| Anything else whose tree holds binary data, an animation or an unknown property (`Layout::needs_binary`), or would not fit in 64 KB as JSON (`Layout::fits_as_json`) | `Model` | `folder/stem.rbxm` | no |
+| Anything else | `JsonModel` | `folder/stem.model.json` | no |
 
 The script kind and its ending follow `Script::of(class, RunContext, emitLegacyScripts)` (cli/src/files/forms/script.rs): `ModuleScript` → `.luau`; `LocalScript` → `.client.luau` with legacy scripts emitted, else `.local.luau`; `Script` with `RunContext` `Plugin` → `.plugin.luau`; with legacy scripts emitted, any other `Script` → `.server.luau`; without, `RunContext` `Client` → `.client.luau`, `Server` → `.server.luau`, anything else → `.legacy.luau`.
 
@@ -1133,7 +1140,8 @@ A form flips when the rule's input changes, always through a whole re-layout or 
 1. A script gains its first child or loses its last: file ↔ nested folder.
 2. A non-folder instance gains its first script anywhere below or loses its last: `Name.rbxm` ↔ `Name/init.rbxm` with the children laid out beside it.
 3. A script's `RunContext` changes: its ending changes.
-4. A `StringValue` gains its first child or loses its last: `Name.txt` ↔ `Name.rbxm`.
+4. A `StringValue` gains its first child or loses its last: `Name.txt` ↔ `Name.model.json` (or `Name.rbxm`, by rule 5).
+5. A tree without scripts gains or loses binary data, an animation, an unknown property or a value JSON cannot hold, or crosses 64 KB as JSON: `Name.model.json` ↔ `Name.rbxm`.
 
 The stem is kept through every flip. An instance recorded as `Directory` stays a directory whatever its class, unless the `models` rule names it. A pinned instance keeps its recorded form and path, whatever its shape: `Layout::kept` never re-forms it.
 
@@ -1204,6 +1212,7 @@ alone(id):                                     # an alone owner
 | `Directory` | Its meta file `folder/init.meta.json`, with `className` unless the class is `Folder` or the project node gives a `$className` (a service the project only gives a `$path` has its class written, although reading could infer it from the name); and `folder/.gitkeep` (empty) only when there is no meta file and the instance has no children, else `None` for it. |
 | `Script(kind)` | The file, from `Source` (empty when absent) with its `@game` requires written as aliases (see [Require aliases](#require-aliases)), through `script::written`: if the file on disk has any `\r\n`, every line ending is written as `\r\n`, else the text as it is. And the meta file, leaving out `Source`, and `RunContext` when it equals what the ending implies. |
 | `Model` | The model file, and for a nested model a meta file. See [Model files](#writing-files-model-files). |
+| `JsonModel` | The JSON model file. See [JSON models](#json-models). |
 
 ##### Writing files: meta files
 
@@ -1215,7 +1224,7 @@ alone(id):                                     # an alone owner
 4. `properties`, sorted by name, each written by `json::written` in its short form when that reads back as the same value, else the explicit typed form (`{ "Vector3": [...] }`).
 5. `attributes`, sorted by name: `Bool`, finite `Float64` and `String` written plainly, every other type in the explicit typed form.
 
-A property is left out when it is in `left_out`, is never compared (`values::is_compared`), is not saved (`DoesNotSerialize` in the reflection database), is a reference, or goes without saying: equal to the class default, or, for a property with no default, an empty `Tags`, `BinaryString` or `String`. References of scripts and directories are therefore never written. An empty `Attributes` is left out.
+`meta::fields_of(class, left_out, properties, refer)` writes `properties` and `attributes` for both meta files and [JSON models](#json-models). A property is left out when it is in `left_out`, is never compared (`values::is_compared`), is not saved (`DoesNotSerialize` in the reflection database), is a reference `refer` does not write (a meta file writes none), or goes without saying: `values::stored_alike` the class default, or, for a property with no default, an empty `Tags`, `BinaryString`, `SharedString` or `String`. References of scripts and directories are therefore never written. An empty `Attributes` is left out. A value that `json::resolved` would not read back, such as a NaN, is left out too and named in `Fields::unwritten`; all the attributes go when one of them would not read back.
 
 ##### Writing files: model files
 
@@ -1260,6 +1269,22 @@ model part of wanted(placed, edits):
 - A nested model's references to its own children leave its file (it holds the instance alone), so they always become links.
 - The in-place patch is tried only for a model that holds unknown properties; a link written into the file would need more than a patch, hence the first refusal. Any other model is rewritten from the tree.
 - The rewrite note goes to the terminal and to every live window (see [Notes](#studio-to-files-notes)).
+
+##### JSON models
+
+`json_model::written(dom, root, stem, kept)` (cli/src/files/forms/json_model.rs) writes the tree under `root` as pretty-printed JSON plus a newline. `wanted` hands it the same link copy a model file gets (`Files::linked_copy`: the subtree cloned out, with `links::point` and `links::mark` applied), so a reference that leaves the file is a `Rojo_Target_<Property>` attribute, as in a model file. Each instance is an object with these fields in this order, each only when it says something:
+
+1. `name`: always below the root; at the root only when the stem is not the name.
+2. `className`.
+3. `id`: on each instance a reference inside the file points at.
+4. `properties` and `attributes`, from `meta::fields_of`. A reference inside the file is `{ "Ref": "<id>" }`.
+5. `children`, in the tree's order.
+
+An instance gets an id only when something in the file points at it. Ids are kept: `Files::ids` holds the one each instance was read or last written with, passed in as `kept`, so renaming a target leaves its id and its pointers alone. An instance without one gets its name, numbered with `names::among` when another id took it. After writing, `ids` is replaced for every instance the file holds.
+
+`json_model::read(bytes, stem)` gives each object a referent first (`numbered`, failing on a repeated `id`), then builds the instances (`built`), so a `Ref` may name an instance later in the file. Each object takes `className` (required), `name` (required below the root; the root takes the stem without one), `id`, `properties` (read by `json::resolved`, or a `{ "Ref": "<id>" }` naming an id in the file), `attributes` and `children`. Any other key is "`<key>` is not a model file setting". A JSON model is read whole, and no meta file beside it is read.
+
+`json_model::fits(dom, root, limit)`, which the layout asks with 64 KB, builds the JSON and counts the bytes as they are written, stopping past the limit. It answers false when the tree holds a value JSON cannot hold.
 
 #### What tether will not delete or overwrite
 
@@ -1444,7 +1469,7 @@ A compressed chunk is zstd when its data starts with `28 b5 2f fd`, otherwise an
 
 **Referent lists.** Referents are `i32`s stored as a list: the bytes are interleaved (all first bytes of each big-endian value, then all second bytes, and so on), each value is zigzag-encoded, and each is the difference from the previous one (`chunks::numbers`).
 
-**`INST`** (one per class): class index (`u32`), class name (`u32` length then bytes), one byte the code skips, instance count (`u32`), then that many referents.
+**`INST`** (one per class, or several when tether wrote the class in groups; each has its own index): class index (`u32`), class name (`u32` length then bytes), one byte the code skips, instance count (`u32`), then that many referents.
 
 **`PROP`** (one per class and property): class index (`u32`), property name (`u32` length then bytes), type id (one byte), then the values: one per instance of the class, in the order of that class's `INST` referents. `patched` never decodes values; it compares and replaces this column as a whole.
 
@@ -1547,7 +1572,7 @@ Not known:
 
 Each command, followed through the code in the order things run. `tether serve` takes four sections: the command itself, then one for each thing that happens while it runs.
 
-Arguments are parsed by `arguments::parse` (`cli/src/arguments.rs`) for every command: options in any order, a repeated option keeping its last value, an unknown one refused as "`<option>` is not an option of `tether <command>`" and a missing value as "`<option>` needs a value". `main` prints a parse error as `error: <problem>`, a blank line and the whole help text, and any other `Err` as `error: <problem>`, then exits with failure.
+Arguments are parsed by `arguments::parse` (`cli/src/arguments.rs`) for every command but `plugin`, `diff`, `merge` and `setup`, which take their words in a fixed order: options in any order, a repeated option keeping its last value, an unknown one refused as "`<option>` is not an option of `tether <command>`" and a missing value as "`<option>` needs a value". `main` prints a parse error as `error: <problem>`, a blank line and the whole help text, and any other `Err` as `error: <problem>`, then exits with failure.
 
 ### `tether build`
 
@@ -1580,7 +1605,7 @@ Builds the [project](#project) into one Roblox binary file: a place (`.rbxl`) wh
        return binary::write(tree.dom(), roots, Packing::Compressed)
    ```
 
-   A place file has no `DataModel` instance in it: its top-level instances are the services (and anything else the project put directly under the root). A model file holds the root itself. `binary::write` serializes with rbx-binary using LZ4 compression. The tree's [unknown properties](#unknown-properties) lists and [open node](#open-node) marks are not part of the file.
+   A place file has no `DataModel` instance in it: its top-level instances are the services (and anything else the project put directly under the root). A model file holds the root itself. `binary::write` serializes with rbx-binary using LZ4 compression. A class whose instances disagree on a property the reflection database has no default for is written in several `INST` chunks, one for each set of such properties its instances hold (`binary::split`), so an instance without the property is saved without it ([quirk](quirks.md#a-property-with-no-default-is-given-a-value-of-rbx_binarys-own)). The tree's [unknown properties](#unknown-properties) lists and [open node](#open-node) marks are not part of the file.
 
 6. **Write the file.** `commands::written(output, bytes)` creates the output's parent folders, then writes the bytes, replacing any file there. Errors are `<folder>: <io error>` or `<file>: <io error>`.
 
@@ -1658,6 +1683,7 @@ Each path is made relative to the project folder and its components joined with 
 | --- | --- | --- |
 | `Script(kind)`, not [nested](#nested) | the script file | `<stem>.meta.json` beside it |
 | `Model`, not nested | the `.rbxm` file | (never read, so never listed) |
+| `JsonModel` | the `.model.json` file | (never read, so never listed) |
 | `Text` | the `.txt` file | `<stem>.meta.json` beside it |
 | `Script(kind)`, nested | `<folder>/<init>`, the init file as it was read (`init.lua` for a folder that has one) | `<folder>/init.meta.json` |
 | `Model`, nested | `<folder>/init.rbxm` | `<folder>/init.meta.json` |
@@ -3414,7 +3440,7 @@ Its uses are moving a project to tether from files tether cannot read, such as a
 
 #### `tether unpack`: in and out
 
-- Arguments: `--input FILE` (required), `--project FILE` (default `default.project.json` in the current folder), `--yes`, `--services-only`.
+- Arguments: `--input FILE` (required), `--project FILE` (default `default.project.json` in the current folder), `--yes`, `--services-only`, `--exact`.
 - Read: the project file and everything it points at ([Reading the project](#reading-the-project)), and `FILE`.
 - Written: the project's files, through the files view's write path ([Writing files](#writing-files)). `FILE` is not changed.
 - Ends:
@@ -3470,7 +3496,7 @@ Its uses are moving a project to tether from files tether cannot read, such as a
    - Every anchor in `absent` is printed as `warning: <tree path> is not in <FILE>, so its files are left as they are`. Nothing under it is compared or removed.
    - The list of never-synced classes must match `CLASSES_LEFT_OUT` in `plugin/NeverSynced.luau`. A place saved by Studio holds no instance with `Archivable` off, so that rule only matters for files written by other tools.
 
-5. **Compare.** `compare::compare_anchors(tree, fragment, walk.anchored)` ([Accepting a patch](#accepting-a-patch)) compares what is below the anchors; with `--services-only` it is skipped, so every other file stays as it is. Then `own_properties(tree, fragment, walk.bound)` compares the anchors themselves with `compare::compare_alone`, keeping only property differences: an anchor's name is the project's, and a reference property is dropped, since a meta file cannot hold one. Both go into one difference, and `difference.toward_tree(tree, fragment)` makes the patch. Extras under an open node are dropped, as in a first sync.
+5. **Compare.** `compare::compare_anchors(tree, fragment, walk.anchored)` ([Accepting a patch](#accepting-a-patch)) compares what is below the anchors; with `--services-only` it is skipped, so every other file stays as it is. Then `own_properties(tree, fragment, walk.bound)` compares the anchors themselves with `compare::compare_alone`, keeping only property differences: an anchor's name is the project's, and a reference property is dropped, since a meta file cannot hold one. Both go into one difference. With `--exact`, `held_exactly` then marks, for each pair, every property only one side holds as differing, other than references, properties never compared and the properties either side could not read, so the files take each instance's properties as the place holds them, including the ones a comparison counts as the same because one side lacks them. `difference.toward_tree(tree, fragment)` makes the patch. Extras under an open node are dropped, as in a first sync.
 
    An anchor stored as a directory takes its properties into its `init.meta.json` ([Writing files](#writing-files)), where defaults are left out. An anchor declared in the project file without `$path` has no file to take them, so `fitted` refuses them in step 6 and the project file is left as it is.
 
@@ -3487,6 +3513,43 @@ Its uses are moving a project to tether from files tether cannot read, such as a
 | An anchor the place lacks | Warned in the Tether window. | Warned on stderr. |
 | Rejections | Put back in Studio. | Nothing to put back; the notes are printed. |
 | Afterwards | Live sync. | Exits. |
+
+### `tether setup`, `tether diff` and `tether merge`
+
+Git cannot show or merge a binary file. These three commands let it hand `.rbxm` files to tether: `setup` wires git up, and git then runs `diff` as a [textconv](https://git-scm.com/docs/gitattributes#_performing_text_diffs_of_binary_files) and `merge` as a [merge driver](https://git-scm.com/docs/gitattributes#_defining_a_custom_merge_driver). GitHub runs neither, so a conflict in a pull request is merged locally.
+
+#### `tether setup`
+
+`commands::setup::setup` (cli/src/commands/setup.rs) finds the repository's root with `git rev-parse --show-toplevel`. `with_drivers` rewrites each `.gitattributes` line whose pattern is `*.rbxm`: its `diff` and `merge` attributes are replaced by `diff=tether merge=tether`, placed after the pattern, and every other attribute (Git LFS's `filter=lfs`, `-text`) stays. Without such a line it adds `*.rbxm diff=tether merge=tether -text`. The file keeps its line endings, and is written only when it changed. Then `git config --local` sets:
+
+| Key | Value |
+| --- | --- |
+| `diff.tether.textconv` | `tether diff` |
+| `diff.tether.cachetextconv` | `true` |
+| `merge.tether.name` | `tether's merge of Roblox model files` |
+| `merge.tether.driver` | `tether merge %O %A %B` |
+
+The git config is the clone's own, which git never shares, so each clone runs `setup` once. `tether` must be on the `PATH` git sees.
+
+#### `tether diff`
+
+`commands::diff::diff(file)` prints nothing for an empty file. Otherwise it reads the file with `binary::read` and prints, for each [lost](#lost) property, `// <Lost::says()>`, then each top-level instance as a [JSON model](#json-models) named by its own name, so the root has no `name`. Before writing, `shown` replaces each value a JSON model would not show well with a `String`: a non-empty `BinaryString` or `SharedString` by `<n> bytes, hash <16 hex digits>` (`read::hash`), and a value `json::resolved` would not read back by its Rust debug form (`Float32(NaN)`). Git gives a textconv the file itself, not its Git LFS pointer.
+
+#### `tether merge`
+
+`commands::merge::merge(Merge { ancestor, ours, theirs, output })` (cli/src/commands/merge.rs); `output` is `ours` unless `--output` is given.
+
+1. **Read the sides.** `side(role, file)`: git hands a merge driver Git LFS pointers, so a file starting with `version https://git-lfs.github.com/spec/v1` is first turned into the file it points at with `git lfs smudge`. A side is refused when it is empty (both sides added the file), holds a property tether cannot read (the merge would drop it), or holds other than one top-level instance.
+2. **Merge.** `merged(ancestor, ours, theirs)` makes a `Core` with `Authority::Files` and accepts the ancestor as the tree. It compares each side with that tree (`compare::compare`, then `Difference::toward_tree`), both before either is applied, then accepts ours as `Origin::Files` and theirs as `Origin::Client(0)`, both from the same base revision. The journal therefore rejects each change of theirs to something ours changed since the ancestor ([Accepting a patch](#accepting-a-patch)); each rejection is a conflict, named by `conflict` (`Car.Wheel.Transparency`, `the name of …`, `…, which theirs removed`, `where … is`, `…, which theirs added`, `…, which ours removed`).
+3. **Write.** The tree's root is written with `binary::write` (LZ4), through `git lfs clean` when ours was a pointer, so the result is stored in Git LFS and the output is its pointer.
+
+| Outcome | Output | Exit |
+| --- | --- | --- |
+| No conflict | the merge | 0 |
+| Conflicts | the merge, with ours kept for each conflict | 1, `error: both sides changed these, so ours was kept:` and one conflict per line |
+| A side refused | ours, unchanged | 1, `error: <role>: <problem>; the file is left as ours` |
+
+Git prints the driver's stderr, and treats a non-zero exit as a conflict, leaving the output in the working tree. `git lfs merge-driver` would do the LFS steps too, but it hides what the driver prints.
 
 ## Part 3: Terms
 
@@ -3524,7 +3587,7 @@ One of the things kept in step with the [tree](#tree): the [files view](#files-v
 
 #### form
 
-How an instance is stored (`forms::Form`): `Project` (declared in the project file, no file of its own), `Directory`, `Script(kind)`, `Model`, `Json` or `Text`.
+How an instance is stored (`forms::Form`): `Project` (declared in the project file, no file of its own), `Directory`, `Script(kind)`, `Model`, `JsonModel`, `Json` or `Text`.
 
 #### nested
 
