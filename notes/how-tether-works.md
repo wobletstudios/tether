@@ -3087,6 +3087,7 @@ While `tether serve` runs, a file saved under the project is reread, turned into
            if path is named .luaurc:
                notes += "<path> changed; restart tether to use it", once; skip
            now = hash of the file's bytes, or None when it cannot be read (gone, a directory)
+                 or when it is respelled: it opens, but its folder lists it in another spelling
            was = seen[path]
            if path is a file and now == was: skip              # contents unchanged
            if path does not exist and was is None and by_path has no path: skip
@@ -3104,6 +3105,8 @@ While `tether serve` runs, a file saved under the project is reread, turned into
    </details>
 
    `as_spelled_on_disk(path)` exists for filesystems that ignore case. After a file is renamed from `Maths.luau` to `maths.luau`, the watcher reports both spellings, and both still open the file. A reported path that is neither in `seen` nor in `by_path` is passed through `fs::canonicalize`, which gives the name as the folder stores it; when that name is one tether knows, it is used in place of the reported one. Without this the old spelling would read as a new file beside the renamed one.
+
+   A rename made by hand in Finder or an editor goes the other way: the old spelling is the one tether knows, and it still opens. `is_respelled` compares the path's last part with its folder's listing (`Listings`, read once per folder per batch); a known path spelled differently there is treated as gone, here and in `reread`, so the old instance is removed and the new spelling is read as a new file. A path the project file names is exempt, since the project may spell it differently from the disk.
 
    [Seen](#seen) holds the hash of each file as tether last read or wrote it. Because the writer stores the hash of every file it writes ([Writing files](#writing-files)), tether's own writes arrive here with `now == was` and are dropped, so they do not [echo](#echo) back as file changes.
 

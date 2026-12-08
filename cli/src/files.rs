@@ -19,6 +19,7 @@ use forms::{Form, Kind, Source};
 use rbx_dom_weak::types::{Ref, Variant};
 use read::{Described, Nested, Reader, file_name, hash};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -118,6 +119,7 @@ impl<'a> Files<'a> {
     pub fn changed(&mut self, paths: &[PathBuf], tree: &Tree, revision: Revision) -> Changes {
         let mut changes = Changes::default();
         let mut entries: Vec<PathBuf> = Vec::new();
+        let mut listings = Listings::default();
         for path in paths {
             let path = &self.as_spelled_on_disk(path);
             if file_name(path) == requires::SETTINGS {
@@ -127,7 +129,10 @@ impl<'a> Files<'a> {
                 }
                 continue;
             }
-            let now = fs::read(path).ok().map(|bytes| hash(&bytes));
+            let now = fs::read(path)
+                .ok()
+                .filter(|_| !self.is_respelled(path, &mut listings))
+                .map(|bytes| hash(&bytes));
             let was = self.seen.get(path).copied();
             if path.is_file() && now == was {
                 continue;
@@ -402,10 +407,14 @@ impl<'a> Files<'a> {
         tree: &Tree,
         revision: Revision,
     ) -> Result<Option<Change>, String> {
-        let described = Reader {
-            project: self.project,
-        }
-        .at(entry)?;
+        let described = if self.is_respelled(entry, &mut Listings::default()) {
+            None
+        } else {
+            Reader {
+                project: self.project,
+            }
+            .at(entry)?
+        };
         let known = self.by_path.get(entry).copied().or_else(|| {
             described
                 .as_ref()
@@ -493,7 +502,42 @@ impl<'a> Files<'a> {
     }
 }
 
+/// The names each folder holds, read once per batch of changes.
+#[derive(Default)]
+struct Listings {
+    by_folder: HashMap<PathBuf, HashSet<OsString>>,
+}
+
+impl Listings {
+    /// Whether a path's last part is spelled as its folder lists it, or the folder cannot be
+    /// listed.
+    fn spell(&mut self, path: &Path) -> bool {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return true;
+        };
+        let names = self
+            .by_folder
+            .entry(folder.to_path_buf())
+            .or_insert_with(|| {
+                fs::read_dir(folder)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|entry| Some(entry.ok()?.file_name()))
+                    .collect()
+            });
+        names.is_empty() || names.contains(name)
+    }
+}
+
 impl Files<'_> {
+    /// Whether a path still opens but its folder now spells it differently. On a filesystem that
+    /// ignores case, a file renamed only in case opens under its old name too, so the old name is
+    /// recognised as gone by its spelling. A path the project names is spelled as the project
+    /// file has it, which need not match the disk, so it is never respelled.
+    fn is_respelled(&self, path: &Path, listings: &mut Listings) -> bool {
+        path.exists() && !self.named_by_the_project.contains(path) && !listings.spell(path)
+    }
+
     /// Finds the child Studio always makes that a new file describes, when its folder held it
     /// without a file until now, so that the file becomes that child's instead of a second one.
     fn provided_in_its_place(
@@ -649,6 +693,33 @@ pub mod tests {
             changes.notes,
             ["default.project.json changed; restart tether to use it"]
         );
+    }
+
+    #[test]
+    fn a_file_renamed_only_in_case_by_hand_is_one_instance_with_the_new_name() {
+        let folder = laid_out(&[("src/Maths.luau", b"return 1")]);
+        let project = project(
+            &folder,
+            r#"{ "name": "game", "tree": { "$className": "DataModel", "ReplicatedStorage": { "$path": "src" } } }"#,
+        );
+        let mut synced = started(&project);
+
+        fs::rename(
+            folder.path().join("src/Maths.luau"),
+            folder.path().join("src/maths.luau"),
+        )
+        .unwrap();
+        synced.touch(&folder, &["src/Maths.luau", "src/maths.luau"]);
+
+        let storage = named(&synced.core.tree, "game.ReplicatedStorage");
+        let names: Vec<String> = synced
+            .core
+            .tree
+            .children(storage)
+            .into_iter()
+            .map(|child| synced.core.tree.instance(child).unwrap().name.clone())
+            .collect();
+        assert_eq!(names, ["maths"]);
     }
 
     #[test]

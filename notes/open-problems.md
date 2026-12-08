@@ -12,12 +12,6 @@ Nothing here was observed in Studio, because the plugin has not been run there y
 
 ## Files or data can be lost or changed
 
-### 2. A case-only rename made by hand adds a second instance
-
-**Read, not reproduced.** On a filesystem that ignores case, renaming `Maths.luau` to `maths.luau` in Finder or an editor makes the watcher report both spellings. `Files::changed` (`cli/src/files.rs`) reads the new spelling as a new file, and never removes the old instance, because its path still opens. The tree ends with `Maths` and `maths` backed by one file.
-
-Fix: in `Files::changed`, a known path whose on-disk spelling has changed is treated as gone.
-
 ### 3. A file rename can leave both the old and the new instance
 
 **Reported.** Under `--auth studio`, renaming a file or changing its class is a removal plus an addition. When the removal is rejected because a window changed that instance since, the addition is still applied.
