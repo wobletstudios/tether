@@ -23,7 +23,9 @@ pub struct Tree {
 pub struct Fragment {
     pub dom: WeakDom,
     pub unknown: HashMap<Ref, Vec<Ustr>>,
-    pub open: HashSet<Ref>,
+    /// The open nodes, when the fragment was read from the files. Studio and a place file have no
+    /// way to mark one, so a fragment from them holds `None` and leaves the tree's marks alone.
+    pub open: Option<HashSet<Ref>>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -287,7 +289,11 @@ impl Tree {
             if let Some(unknown) = fragment.unknown.remove(&referent) {
                 self.unknown.insert(id, unknown);
             }
-            if fragment.open.remove(&referent) {
+            if fragment
+                .open
+                .as_mut()
+                .is_some_and(|open| open.remove(&referent))
+            {
                 self.open.insert(id);
             }
             let instance = self.dom.get_by_ref(referent)?;
@@ -466,7 +472,7 @@ impl Fragment {
         Fragment {
             dom,
             unknown: HashMap::new(),
-            open: HashSet::new(),
+            open: None,
         }
     }
 

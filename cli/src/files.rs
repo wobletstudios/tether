@@ -327,7 +327,7 @@ impl<'a> Files<'a> {
         })
         .links;
         fragment.unknown = described.unknown.into_iter().collect();
-        fragment.open = described.open.into_iter().collect();
+        fragment.open = Some(described.open.into_iter().collect());
         self.seen.extend(described.seen);
         self.lost
             .retain(|(path, _)| !described.lost.iter().any(|(reread, _)| reread == path));

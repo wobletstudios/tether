@@ -12,13 +12,6 @@ Nothing here was observed in Studio, because the plugin has not been run there y
 
 ## Files or data can be lost or changed
 
-### 1. A Studio-wins first sync forgets `ignoreUnknownInstances`
-
-**Read.** After the default first sync, instances Studio adds under an open node below a service start being saved, and the setting is dropped from a meta file the next time tether rewrites it. Studio's upload never fills `fragment.open`, so `Difference::toward_tree` (`cli/src/core/compare.rs`) sets `open = Some(false)` on every paired node.
-
-1. A window's patch never carries the open mark, since Studio has no way to express it (recommended: it makes the mistake impossible).
-2. `Client` copies the tree's open marks onto the paired fragment nodes before comparing.
-
 ### 2. A case-only rename made by hand adds a second instance
 
 **Read, not reproduced.** On a filesystem that ignores case, renaming `Maths.luau` to `maths.luau` in Finder or an editor makes the watcher report both spellings. `Files::changed` (`cli/src/files.rs`) reads the new spelling as a new file, and never removes the old instance, because its path still opens. The tree ends with `Maths` and `maths` backed by one file.

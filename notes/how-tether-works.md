@@ -858,7 +858,7 @@ A patch names existing instances by id and new instances by their referent in th
 | --- | --- |
 | `dom` | The instances to add, under the holder. |
 | `unknown` | Per fragment [referent](#referent), the property names its reader could not read. |
-| `open` | The fragment referents that are open nodes. |
+| `open` | The fragment referents that are open nodes, when the fragment was read from the files. `None` for a fragment from Studio or a place file, which have no way to mark one, so comparing with it never changes the tree's open marks. |
 
 A `Variant::Ref` value inside a `Set` or inside an added instance may hold either a tree referent or a fragment referent. Both stay valid after `apply`, because `WeakDom::transfer` keeps referents, and the tree maps each referent to an id (`Tree::id_of`).
 
@@ -1025,7 +1025,8 @@ toward_tree(tree, fragment):
                       None when the fragment lacks it }        # None removes it from the tree
     for every pair:
         if the tree's unknown list differs from the fragment node's: Updated.unknown = the fragment's list
-        if the tree's open flag differs from the fragment node's:     Updated.open = the fragment's flag
+        if the fragment has open marks (it came from the files)
+           and the tree's open flag differs from the fragment node's:  Updated.open = the fragment's flag
     patch.updated = the Updated values, in pair order
 ```
 
@@ -2877,7 +2878,7 @@ for property in tree's property names, then Studio's names the tree lacks:
 | `extra` | `added { parent, root }`; references inside the extra's subtree that point at a paired node are repointed to the tree's referent |
 | `differing` | `updated`: Studio's name when it differs, and `Set` for each differing property with Studio's value (missing → removed), references repointed the same way |
 | each pair whose unknown list differs | `updated.unknown = Studio's list` |
-| each pair whose open flag differs | `updated.open = whether the node is in fragment.open` |
+| open flags | never changed: Studio's upload carries no open marks (`fragment.open` is `None`) |
 
 The `updated` entries come out in pair order.
 

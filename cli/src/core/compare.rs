@@ -375,7 +375,10 @@ impl Difference {
                     .or_insert_with(|| Updated::of(pair.id))
                     .unknown = Some(theirs.to_vec());
             }
-            let open = fragment.open.contains(&pair.node);
+            let Some(open) = &fragment.open else {
+                continue;
+            };
+            let open = open.contains(&pair.node);
             if tree.is_open(pair.id) != open {
                 updated
                     .entry(pair.id)
@@ -398,6 +401,7 @@ mod tests {
     use crate::core::tree::tests::{grown, named};
     use rbx_dom_weak::InstanceBuilder;
     use rbx_dom_weak::types::Vector3;
+    use std::collections::HashSet;
 
     fn house() -> InstanceBuilder {
         InstanceBuilder::new("Model")
@@ -428,6 +432,25 @@ mod tests {
 
         assert!(difference.is_empty(), "{difference:?}");
         assert_eq!(difference.pairs.len(), 3);
+    }
+
+    #[test]
+    fn only_a_fragment_from_the_files_changes_which_nodes_are_open() {
+        let mut tree = grown(house());
+        let home = tree.root().unwrap();
+        let mut from_the_files = Fragment::of(house());
+        from_the_files.open = Some(HashSet::from([from_the_files.roots()[0]]));
+        settled(&mut tree, &mut from_the_files);
+        assert!(tree.is_open(home));
+
+        let mut from_studio = Fragment::of(house());
+        settled(&mut tree, &mut from_studio);
+        assert!(tree.is_open(home));
+
+        let mut from_the_files = Fragment::of(house());
+        from_the_files.open = Some(HashSet::new());
+        settled(&mut tree, &mut from_the_files);
+        assert!(!tree.is_open(home));
     }
 
     #[test]
