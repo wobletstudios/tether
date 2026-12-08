@@ -3441,7 +3441,7 @@ For each property of an update, `outgoing` takes the tree's value, or the class 
 | 7 | anything else, on a class not fixed in place | `carried` |
 | 8 | anything else, on a class fixed in place | nothing |
 
-A carrier is added when `replace` is set or `carried` is not empty: a new instance of the same class and name holding every property of the tree instance except references. With `replace`, every reference of the instance is also sent in `refs`, because the carrier holds none. Instances of a fixed-in-place class never get a carrier.
+A carrier is added when `replace` is set or `carried` is not empty: a new instance of the same class and name holding every property of the tree instance except references. With `replace`, every reference of the instance is also sent in `refs`, because the carrier holds none. Every reference in the tree to an instance with `replace` is sent too (`pointing_at`), because the window swaps in the carrier and those would still point at the instance it took out. A reference from outside the synced tree is not known to the CLI and keeps pointing at the old instance. Instances of a fixed-in-place class never get a carrier.
 
 An added subtree travels whole in the payload, cloned from the tree. `refs` lists only the references whose target lies outside every subtree being added; a reference between two instances inside them relies on the clone in the `.rbxm`.
 

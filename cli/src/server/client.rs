@@ -1029,6 +1029,17 @@ fn outgoing(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
         }
         patch.updated.push(out);
     }
+    let replaced: HashSet<Id> = patch
+        .updated
+        .iter()
+        .filter(|out| out.replace)
+        .map(|out| out.id)
+        .collect();
+    if !replaced.is_empty() {
+        patch.refs.extend(pointing_at(tree, &replaced));
+        patch.refs.sort();
+        patch.refs.dedup();
+    }
 
     let nothing = patch.removed.is_empty()
         && patch.added.is_empty()
@@ -1044,6 +1055,29 @@ fn outgoing(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
         binary::write(&payload, &roots, Packing::Plain).ok()?
     };
     Some(wire::encoded(&ToPlugin::Patch(patch), &bytes))
+}
+
+/// Finds every reference in the tree to one of the given instances, so that the window points
+/// it at the instance that replaces them.
+fn pointing_at(tree: &Tree, replaced: &HashSet<Id>) -> Vec<(Id, String, Id)> {
+    let Some(root) = tree.root() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for id in tree.subtree(root) {
+        let Some(instance) = tree.instance(id) else {
+            continue;
+        };
+        for (property, value) in &instance.properties {
+            if let Variant::Ref(target) = value
+                && let Some(target) = tree.id_of(*target)
+                && replaced.contains(&target)
+            {
+                found.push((id, property.to_string(), target));
+            }
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -1942,6 +1976,56 @@ mod tests {
         assert!(updated.get("carrier").is_none_or(Value::is_null));
         assert_ne!(updated["replace"], true);
         assert!(updated["values"]["Decoration"].is_object());
+    }
+
+    #[test]
+    fn a_replaced_instance_is_pointed_at_again_by_everything_that_referred_to_it() {
+        let wheel = InstanceBuilder::new("MeshPart")
+            .with_name("Wheel")
+            .with_property("MeshId", Variant::ContentId("rbxassetid://1".into()));
+        let wheel_ref = wheel.referent();
+        let tree = grown(
+            InstanceBuilder::new("DataModel")
+                .with_name("game")
+                .with_child(
+                    InstanceBuilder::new("Workspace")
+                        .with_child(wheel)
+                        .with_child(
+                            InstanceBuilder::new("ObjectValue")
+                                .with_name("Spare")
+                                .with_property("Value", Variant::Ref(wheel_ref)),
+                        )
+                        .with_child(
+                            InstanceBuilder::new("Model")
+                                .with_name("Car")
+                                .with_property("PrimaryPart", Variant::Ref(wheel_ref)),
+                        ),
+                ),
+        );
+        let wheel = named(&tree, "game.Workspace.Wheel");
+        let sent = Sent {
+            updated: vec![SentUpdate {
+                id: wheel,
+                renamed: false,
+                properties: vec!["MeshId".into()],
+            }],
+            ..Sent::default()
+        };
+
+        let frame: wire::Frame<Value> = wire::decoded(&outgoing(&sent, 1, &tree).unwrap()).unwrap();
+
+        assert_eq!(frame.header["updated"][0]["replace"], true);
+        let refs = frame.header["refs"].as_array().unwrap();
+        assert!(refs.contains(&json!([
+            named(&tree, "game.Workspace.Spare"),
+            "Value",
+            wheel
+        ])));
+        assert!(refs.contains(&json!([
+            named(&tree, "game.Workspace.Car"),
+            "PrimaryPart",
+            wheel
+        ])));
     }
 
     #[test]
