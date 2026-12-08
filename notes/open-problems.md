@@ -8,8 +8,6 @@ How each was established:
 - **Read**: confirmed by reading the code named.
 - **Reported**: one reading of the code said so and nobody checked it again. Treat it as a lead.
 
-Nothing here was observed in Studio, because the plugin has not been run there yet.
-
 ## Files or data can be lost or changed
 
 ### 3. A file rename can leave both the old and the new instance
@@ -54,7 +52,7 @@ All **reported**.
 
 All **reported**.
 
-- If `shallowCopy` fails for a new instance, the instance keeps a provisional id that is never sent, and nothing resolves it.
+- If `Shallow.copy` fails for a new instance, the instance keeps a provisional id that is never sent, and nothing resolves it.
 - Capture can send a change with a base older than a patch the window is in the middle of applying.
 - `bind` carries the current revision, sent before the catch-up patches that follow it are applied, so an early change can claim a base it has not reached.
 - A reference to an instance a window has not bound is set to nil in that window.
@@ -77,35 +75,20 @@ Measured on AnimeExpeditions: 300,892 instances, 17,045 files.
 
 ### 9. A restarted serve runs the whole first sync again
 
-**Read.** A window whose socket drops resumes its session when it reconnects to the same `serve` ([A window resuming](how-tether-works.md#a-window-resuming)). A restarted `serve` gives every instance new ids and knows no session, so the plugin walks the place, uploads every synced root and the CLI compares all of it with the tree: about 9.5 s on AnimeExpeditions, 6.8 s of it uploading. Edits made in Studio meanwhile are found by that comparison, so nothing is lost; the cost is time.
+**Read.** A window whose socket drops resumes its session when it reconnects to the same `serve` ([A window resuming](how-tether-works.md#a-window-resuming)). A restarted `serve` gives every instance new ids and knows no session, so the plugin walks the place, uploads every synced root and the CLI compares all of it with the tree: about 4.8 s on AnimeExpeditions, 2.1 s of it uploading. Edits made in Studio meanwhile are found by that comparison, so nothing is lost; the cost is time.
 
 1. Make the first sync cheaper: upload only roots whose shape differs from the tree, and bind the rest by shape as `--open` does. It trusts the shape alone for every root whose structure matches, so property edits made while disconnected would be missed unless the plugin also sends a cheap fingerprint of each root.
 2. Leave it: a restart is something the user does on purpose.
 
-### 13. Syncing AnimeExpeditions's files into an empty place stalls in several places
+### 13. A full join still holds a few frames
 
-**Measured** on AnimeExpeditions's `tether` branch (300,813 instances), with frames of 50 ms or more counted as pauses. The goal is a sync that stays smooth in any case, however large the place or the change.
+**Measured** on AnimeExpeditions (300,813 instances) with Studio focused. Each serializer call holds at most 8,000 instances ([segments](how-tether-works.md#segments)) and every long loop yields after 4 ms. A full join after restarting `serve` takes 4.8 s; its longest frames are 48 to 65 ms. What remains are single engine calls that cannot be split or moved off the main thread ([quirk](quirks.md#studio-serializes-and-deserializes-on-the-main-thread-only)): one segment's serialization, joining the segments into one 58 MB message and sending it, and the terrain snapshot capture takes when it starts. This is accepted for now.
 
-| Case | Join | Longest frame | Paused in all |
-| --- | --- | --- | --- |
-| tether builds the place and opens it | 1.3 s | 56 ms | 0.1 s |
-| The files go into an emptied window | 4.7 s | 1,010 ms | 3.3 s |
-| A window that already matches reconnects | 3.9 s | 732 ms | 1.1 s |
-
-The pauses come from single engine calls, each one frame:
-
-- **One payload.** An emptied window gets one 157 MB payload, and `DeserializeInstancesAsync` holds the frame for 752 ms.
-- **One parenting per added root.** Parenting `ServerScriptService.ToDispatch` (157,175 instances) takes 718 ms; `ServerStorage.AnimEditorSavesArchive_20261017` 179 ms and `ServerStorage.Assets` 169 ms.
-- **A reconnect uploads the whole place.** Without a built place to trust, the window serializes all 109 synced roots (621 ms in one frame), and the CLI compares them for 1.4 s.
-- **False differences.** A window that matches the files is still sent 1,119 updates on each reconnect, and the 630 whose property a plugin cannot write are replaced: `ParticleEmitter.TextureContent` (407), `Texture.TexturePackContent` (242), `MaterialVariant.TexturePackContent` (217), `Decal.ResampleMode` (119), `MeshPart.PivotOffset` (61), `Atmosphere.StartDistance` (43), `CFrame` of bones, attachments and a part (18), `Actor.SlimNormalizationData` (5), `Sky` textures (6), one `ObjectValue.Value`.
-- **Echoes after a join.** After the files go into an emptied window, Studio sends about 500 copies over 2.5 s that differ from nothing, and the terrain is read back and its file written twice with the same bytes.
-- **Studio moves a rig.** After a reconnect Studio changes `Workspace.Workplate.Units.Rukia_Bankai.HumanoidRootPart.CFrame`, and tether writes `Rukia_Bankai.rbxm`.
-
-The reference lookup for a [replace](how-tether-works.md#how-a-property-travels) was one such: walking the tree for references to a replaced instance took about 150 ms on a 330,000-instance tree, and an index kept by the tree (`Tree::referrers`) answers in under a microsecond, for about 25 ms more when the tree is built. Other walks of the whole tree on each change are candidates for the same treatment.
+The files going into an emptied window, which used to pause for 3.3 s in all, has not been measured since segments.
 
 ### 14. A joint to an instance a join does not fetch fails the join
 
-**Read**, from the joint quirk, which was seen. A join fetches only the spans whose shape differs from the files. When a fetched `Weld`, `Motor6D` or attachment constraint joins an instance outside them, Studio leaves the joint out of the serialization ([quirk](quirks.md#a-joint-is-left-out-when-what-it-joins-is-not-serialized-with-it)), and `Client::fetched` stops the join with `Studio serialized … with N children where the plugin walked N+1`. It has not been seen on AnimeExpeditions, whose joints have so far always been fetched with what they join.
+**Read**, from the joint quirk, which was seen. A join fetches only the spans whose shape differs from the files. When a fetched `Weld`, `Motor6D` or attachment constraint joins an instance outside them, Studio leaves the joint out of the serialization ([quirk](quirks.md#a-joint-is-left-out-when-what-it-joins-is-not-serialized-with-it)), and `join::arrived` stops the join with `Studio serialized … with N children where the plugin walked N+1`. It has not been seen on AnimeExpeditions, whose joints have so far always been fetched with what they join.
 
 1. Serialize each instance such a joint refers to along with it, as a companion the CLI drops after reading, so the joint survives; the reference itself already travels by place.
 2. Fetch the span of what the joint refers to as well, so the target is sent.
@@ -121,13 +104,10 @@ tether has never run on Windows. These come from reading the code against how Wi
 - **Lost watcher events on Windows.** When the system says events were lost, `watch::start` reports every watched folder and tether rereads them whole; macOS (`MustScanSubDirs`) and Linux (`IN_Q_OVERFLOW`) say so through `notify`. On Windows they do not reach tether. `notify` 8.2.2 watches with `ReadDirectoryChangesW` and a 16 KB buffer per folder, and a branch switch or a large `unpack` can overflow it. Windows then completes the read with zero bytes, which `notify` parses as one entry it does not recognise and drops, so nothing is reported; an error code it does not know makes it stop watching that folder, with only a log line.
 - **Path length.** On AnimeExpeditions's `tether` branch, where `syncbackRules.models` keeps deep subtrees in one file, the longest path in the repo is 165 characters. Behind a usual clone folder such as `C:\Users\name\Documents\GitHub\AnimeExpeditions\` that is about 215, under Windows' 260, so git's `core.longpaths` is not needed. A clone folder about 95 characters deep, or a new instance with a long name deep in a folder tree, would pass it.
 
-## Not knowable until the plugin runs in Studio
+## Not yet checked in Studio
 
 - The format of Studio's `.lock` file. `studio::holds_open` assumes the first number in it is a process id.
-- The `Host` and `Origin` headers Studio sends. The endpoint refuses any request with an `Origin`.
-- Whether `DeserializeInstancesAsync` returns roots and children in file order. Binding and carriers are matched by position.
-- Whether `game.ItemChanged` reports attribute and tag changes. Capture assumes it does not and watches the selection instead.
-- Whether `Instance.fromExisting` copies `Source`, attributes and tags. `shallowCopy` sets them by hand.
+- Whether `Instance.fromExisting` copies `Source`, attributes and tags. `Shallow.copy` sets them by hand.
 - Whether `SerializeInstancesAsync` leaves out an instance with `Archivable` off. If it does, a bound instance switched to `Archivable` off makes the CLI drop the window with "the plugin listed a different number of copies than it sent".
 - Whether putting back a rejected change with `replace` destroys an instance after a Studio-wins first sync. `Apply`'s `replace` destroys the old instance after moving its children, and the README says such a sync destroys nothing in Studio.
 - Whether rbx-binary orders a dom's children as the file's PRNT chunk lists them. `patch::paired` assumes it and checks only class names and child counts.

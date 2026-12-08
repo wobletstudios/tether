@@ -39,7 +39,7 @@ Being unsaved is not enough by itself. `harness run drive` set every writable un
 
 ### References survive only within one serialization call
 
-**Seen.** `SerializationService:SerializeInstancesAsync` keeps a reference only when its target is serialized in the same call. A large upload is still serialized in [segments](how-tether-works.md#segments) of at most 8,000 instances, one call each, because one call for AnimeExpeditions's place held a frame for 621 ms. `Upload.fetch` sends each reference a segment does not carry apart: by its target's place in the walk when the target was not sent (`Outward`, pointed at the tree instance matched there), and by position when it was (`across`). The CLI's patches do the same in the other direction (`refs`).
+**Seen.** `SerializationService:SerializeInstancesAsync` keeps a reference only when its target is serialized in the same call. A large upload is still serialized in [segments](how-tether-works.md#segments) of at most 8,000 instances, one call each, because one call for AnimeExpeditions's place held a frame for 621 ms. `Upload.referencesApart` sends each reference a segment does not carry apart: by its target's place in the walk when the target was not sent (`Outward`, pointed at the tree instance matched there), and by position when it was (`across`). The CLI's patches do the same in the other direction (`refs`).
 
 ### Studio serializes and deserializes on the main thread only
 
@@ -47,7 +47,7 @@ Being unsaved is not enough by itself. `harness run drive` set every writable un
 
 ### A joint is left out when what it joins is not serialized with it
 
-**Seen.** `SerializeInstancesAsync` leaves out a `Weld`, a `Motor6D`, a `RigidConstraint` or a `HingeConstraint` entirely, children and all, when a part or attachment it joins is not in the same call. A `WeldConstraint`, a `NoCollisionConstraint`, a `Beam` and an `ObjectValue` are kept with the reference cleared, and a joint whose parts are both unset is kept. So `Upload.fetch` never cuts an instance a `JointInstance` or `Constraint` refers to away from its subtree, and packs the joint's piece and the pieces of what it joins into one segment. The CLI's segments need no such care: it writes a reference that crosses segments as unset, which Studio deserializes, and sets it afterwards.
+**Seen.** `SerializeInstancesAsync` leaves out a `Weld`, a `Motor6D`, a `RigidConstraint` or a `HingeConstraint` entirely, children and all, when a part or attachment it joins is not in the same call. A `WeldConstraint`, a `NoCollisionConstraint`, a `Beam` and an `ObjectValue` are kept with the reference cleared, and a joint whose parts are both unset is kept. So `Segments.pack` never cuts an instance a `JointInstance` or `Constraint` refers to away from its subtree, and packs the joint's piece and the pieces of what it joins into one segment. The CLI's segments need no such care: it writes a reference that crosses segments as unset, which Studio deserializes, and sets it afterwards.
 
 A joint whose part was walked but not sent is still left out, and the CLI then refuses the upload because its shape differs from the walk (open problem 14).
 
@@ -68,7 +68,7 @@ A joint whose part was walked but not sent is still left out, and the CLI then r
 - Studio reports an empty URI `Content` (`TextureContent`, `Sky.SunTextureContent`) as no content.
 - Studio reports a property newer than the file at its type's zero (`Atmosphere.StartDistance`, `Actor.SlimNormalizationData`, `Texture.TexturePackContent`), and the reflection database knows no default for it, so an absent value agrees with the zero.
 
-Four other kinds of difference Studio makes are taken as real and written once by a Studio-wins join; a place built from what it wrote loaded with none of them: `Model.WorldPivotData`, which Studio moves at load for about half the models, by thousandths of a stud or by hundreds, while the built place holds the files' value (`harness chunks` and `dump` on the cached place); `Decal.ResampleMode` stored as `-1`, which Studio reports as `0`; rotations Studio orthonormalizes (`MeshPart.PivotOffset` with a left-handed rotation, `Attachment` and `Bone` CFrames a little over `1e-6` apart); and a `Model.PrimaryPart` pointing at a part the engine refuses, which Studio reports as nil.
+Four other kinds of difference Studio makes are taken as real and written once by a Studio-wins join; a place built from what it wrote loaded with none of them, and a second Studio-wins join on it wrote nothing (checked again 2026-12-07, after about 2,000 files were written the first time): `Model.WorldPivotData`, which Studio moves at load for about half the models, by thousandths of a stud or by hundreds, while the built place holds the files' value (`harness chunks` and `dump` on the cached place); `Decal.ResampleMode` stored as `-1`, which Studio reports as `0`; rotations Studio orthonormalizes (`MeshPart.PivotOffset` with a left-handed rotation, `Attachment` and `Bone` CFrames a little over `1e-6` apart); and a `Model.PrimaryPart` pointing at a part the engine refuses, which Studio reports as nil.
 
 ### Duplicate siblings are numbered `.__N`, never `~N`
 

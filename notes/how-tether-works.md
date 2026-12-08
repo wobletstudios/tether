@@ -5,10 +5,9 @@ tether, explained for someone about to read or change its code: first the system
 ## How to read this
 
 - **Three parts.** [Part 1](#part-1-the-systems) explains the systems every command is built from. [Part 2](#part-2-the-commands) follows each command step by step and leans on Part 1. [Part 3](#part-3-terms) defines every term of art once; a term is linked from its first use in each section.
-- **Each section has the same shape.** It opens with what it is for, then "in and out" (what it reads, writes and leaves behind), then a walkthrough in numbered steps, then reference material. "Step 8" of a section means step 8 of its walkthrough.
-- **Folded blocks.** Fenced blocks are pseudo code. They use the code's own names, so a name found there can be searched for. A block of twelve lines or more is folded under its first line; click the line to open it.
+- **Each section has the same shape.** What it is for, then "in and out" (what it reads, writes and leaves behind), then a walkthrough in numbered steps, then reference material. "Step 8" of a section means step 8 of its walkthrough.
+- **Folded blocks.** Fenced blocks are pseudo code using the code's own names, so a name found there can be searched for. A block of twelve lines or more is folded under its first line.
 - **Names.** Rust is named `module::function` and lives under `cli/src`. Luau is named `Module.function` and lives under `plugin/`.
-- **What is observed.** The notes describe what the code does. The plugin has not yet been run inside Studio (see Status in the repo's `README.md`), so nothing here about the Studio side is an observation.
 
 ## Contents
 
@@ -40,7 +39,7 @@ tether, explained for someone about to read or change its code: first the system
 
 ## Part 1: The systems
 
-What tether is made of. The first section is the whole picture; the ones after it each take one system apart. Every command in [Part 2](#part-2-the-commands) is some of these systems running in a fixed order.
+Every command in [Part 2](#part-2-the-commands) is some of these systems running in a fixed order.
 
 ### The whole picture
 
@@ -53,14 +52,16 @@ Views never talk to each other. A view that sees a change describes it as a [pat
 
 #### The layers
 
-| Layer                 | Code                                                                                  | What it owns                                                                                                                                                                | Taken apart in                                                               |
-| --------------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Core                  | `cli/src/core.rs`, `cli/src/core/`                                                    | The tree, the journal and the [authority](#authority). `Core::accept` is the only way anything changes. The comparison that turns two states into a patch lives here too.   | [Accepting a patch](#accepting-a-patch)                                      |
-| Files view            | `cli/src/files.rs`, `cli/src/files/`                                                  | What is on disk: reading the project into instances, the name each instance takes as a file, [links](#link) between files, the layout and the writes, and the file watcher. | [Reading the project](#reading-the-project), [Writing files](#writing-files) |
-| Model and place files | `cli/src/binary.rs`, `cli/src/binary/`                                                | Reading and writing Roblox binary files, and replacing values inside one without rewriting the rest.                                                                        | [Patching a model in place](#patching-a-model-in-place)                      |
-| Server                | `cli/src/server.rs`, `cli/src/server/`, `cli/src/wire.rs`                             | The [endpoint](#endpoint) Studio connects to, one [client](#client) per window, and the [frames](#frame) that cross the wire.                                               | [`tether serve`](#tether-serve)                                              |
-| Plugin                | `plugin/`                                                                             | The Studio side of a window: the [binding](#binding) between ids and instances, [capture](#capture) of edits made in Studio, and applying patches from the CLI.             | The three `tether serve` sections after the first                            |
-| Commands              | `cli/src/main.rs`, `cli/src/arguments.rs`, `cli/src/commands.rs`, `cli/src/commands/` | Each command's order of steps, and the `serve` loop that passes results between views.                                                                                      | [Part 2](#part-2-the-commands)                                               |
+| Layer | Code | What it owns | Taken apart in |
+| --- | --- | --- | --- |
+| Core | `cli/src/core.rs`, `cli/src/core/` | The tree, the journal and the [authority](#authority). `Core::accept` is the only way anything changes. The comparison that turns two states into a patch lives here too. | [Accepting a patch](#accepting-a-patch) |
+| Files view | `cli/src/files.rs`, `cli/src/files/` | What is on disk: reading the project into instances, the name each instance takes as a file, [links](#link) between files, the layout and the writes, and the file watcher. | [Reading the project](#reading-the-project), [Writing files](#writing-files) |
+| Model and place files | `cli/src/binary.rs`, `cli/src/binary/` | Reading and writing Roblox binary files, and replacing values inside one without rewriting the rest. | [Patching a model in place](#patching-a-model-in-place) |
+| Server | `cli/src/server.rs`, `cli/src/server/`, `cli/src/wire.rs` | The [endpoint](#endpoint) Studio connects to, one [client](#client) per window, the join, what is sent to a window and read from it, and the [frames](#frame) that cross the wire. | [`tether serve`](#tether-serve) |
+| Plugin | `plugin/` | The Studio side of a window: the [binding](#binding) between ids and instances, [capture](#capture) of edits made in Studio, and applying patches from the CLI. | The three `tether serve` sections after the first |
+| Commands | `cli/src/main.rs`, `cli/src/arguments.rs`, `cli/src/commands.rs`, `cli/src/commands/` | Each command's order of steps, and the `serve` loop that passes results between views. | [Part 2](#part-2-the-commands) |
+
+The server's modules: `client.rs` speaks with one window and dispatches its messages; `join.rs` holds a join's bookkeeping (the anchors, what each walked place is, the ids to bind); `shape.rs` matches a walk with the tree by shape; `change.rs` reads a live change; `outgoing.rs` writes the `patch` a window is sent; `segments.rs` cuts what is sent into segments and stitches what is uploaded; `resume.rs` keeps windows that dropped; `endpoint.rs` and `socket.rs` are HTTP and WebSocket.
 
 #### How a change travels
 
@@ -82,7 +83,7 @@ Views never talk to each other. A view that sees a change describes it as a [pat
 | --- | --- | --- | --- | --- |
 | [`tether build`](#tether-build) | Yes | Holds the tree; nothing is proposed. | One place or model file. | None |
 | [`tether sourcemap`](#tether-sourcemap) | Yes | With `--watch`, the `serve` loop with no Studio side. | The sourcemap. | None |
-| [`tether plugin`](#tether-plugin) | No | Not used. | The packed plugin, into Studio's plugins folder. | None |
+| [`tether plugin`](#tether-plugin) | No | Not used. | The packed plugin, into Studio's plugins folder or a chosen file. | None |
 | [`tether serve`](#tether-serve) | Yes | Every change from either side is accepted here. | The project's files, the launch place, the sourcemap. | The plugin, one window per place. |
 | [`tether unpack`](#tether-unpack) | Yes | One patch, from the place file. | The project's files. | None; a place file stands in. |
 
@@ -92,7 +93,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
 
 #### Reading the project: in and out
 
-- In: the `--project` path (a project file, or a folder holding `default.project.json`; `default.project.json` in the current folder when not given), and the [authority](#authority) the command passes: `Authority::Files` for `build` and `sourcemap`, the `--auth` value for `serve`.
+- In: the `--project` path (a project file, or a folder holding `default.project.json`; `default.project.json` in the current folder when not given), and the [authority](#authority) the command passes: `Authority::Files` for `build` and `sourcemap`, `Authority::Studio` for `unpack`, the `--auth` value for `serve`.
 - Read: the project file; every file and folder under each `$path`, except those skipped (see [What each file becomes](#what-each-file-becomes)).
 - Written: nothing. Warnings go to stderr.
 - Ends: with `commands::Read { core, files }`, or an `Err(String)` naming the file and the problem, which `main` prints as `error: <problem>` and exits with failure (see [Failures](#failures)).
@@ -111,62 +112,12 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
 
 2. **Validate it.** `Project::parse` strips comments, parses JSON and refuses anything it does not know by name, so a typo fails loudly instead of being ignored.
 
-   <details>
-   <summary><code>Project::parse(text, file):</code></summary>
-
-   ```text
-   Project::parse(text, file):
-       folder = file.parent
-       value  = JSON(without_comments(text))        # must be an object: "a project file is an object"
-       for (key, value) in value, in file order:
-           "name"              + string -> project.name
-           "tree"              + object -> project.tree = node(tree, "tree")
-           "emitLegacyScripts" + bool   -> project.emit_legacy_scripts      # default true
-           "globIgnorePaths"   + array  -> project.ignored = GlobSet of each entry
-                                           # a non-string entry: "globIgnorePaths holds text"
-           "syncbackRules"     + object -> for (rule, value) in it:
-               "models" + array         -> project.models = GlobSet of each entry, `*` kept within one name
-                                           # a non-string entry: "syncbackRules.models holds text"
-               "models", other type     -> error "`syncbackRules.models` has the wrong kind of value"
-               any other rule           -> warning "`syncbackRules.<rule>` is a Rojo setting tether does not use"
-           key in READ_BUT_UNUSED       -> warning "`<key>` is a Rojo setting tether does not use"
-           one of the five, other type  -> error "`<key>` has the wrong kind of value"
-           anything else                -> error "`<key>` is not a project setting"
-       no "tree"          -> error "a project file needs a `tree`"
-       name missing/empty -> name = file name of folder
-   ```
-
-   </details>
-
-   `READ_BUT_UNUSED` is `servePort`, `serveAddress`, `placeId`, `gameId`, `servePlaceIds`, `blockedPlaceIds`, `syncRules`. Both glob sets are built by `glob_set`; `Project::is_ignored(path)` and `Project::is_one_model(instance path)` ask them.
-
-   Each object in the tree becomes a [node](#node) (`project::node`):
-
-   <details>
-   <summary><code>node(fields, named):</code></summary>
-
-   ```text
-   node(fields, named):
-       for (key, value) in fields, in file order:
-           "$className"              + string -> class_name
-           "$path"                   + string -> path = normalized(folder / value)
-           "$path"   + { "optional": string } -> path = normalized(folder / it); optional = true
-           "$properties"             + object -> properties
-           "$attributes"             + object -> attributes
-           "$ignoreUnknownInstances" + bool   -> ignore_unknown
-           "$id"                              -> warning "`$id` in `<named>` is a Rojo setting tether does not use"
-           one of the five, other type        -> error "`<key>` in `<named>` has the wrong kind of value"
-           any other "$" key                  -> error "`<key>` in `<named>` is not a project setting"
-           any other key + object             -> child { name: key, node: node(value, key) }
-           any other key, other type          -> error "`<key>` in `<named>` has the wrong kind of value"
-   ```
-
-   </details>
-
+   - The top level takes `name`, `tree` (required: "a project file needs a `tree`"), `emitLegacyScripts` (default true), `globIgnorePaths` and `syncbackRules.models` (globs, `*` kept within one name). `READ_BUT_UNUSED` (`servePort`, `serveAddress`, `placeId`, `gameId`, `servePlaceIds`, `blockedPlaceIds`, `syncRules`) and any other `syncbackRules` rule give the warning "`<key>` is a Rojo setting tether does not use". A known key of the wrong type is "`<key>` has the wrong kind of value"; any other key is "`<key>` is not a project setting". A missing or empty `name` is the folder's name.
+   - Each object in the tree becomes a [node](#node) (`project::node`), taking `$className`, `$path` (a string, or `{ "optional": string }`), `$properties`, `$attributes` and `$ignoreUnknownInstances`; `$id` gives the Rojo warning; another `$` key is "`<key>` in `<named>` is not a project setting"; any other key holding an object is a child node, and holding anything else is "`<key>` in `<named>` has the wrong kind of value".
    - `without_comments` drops `//` and `/* */` comments outside strings, keeping their newlines so serde's line and column numbers still point at the right place, and drops a comma followed only by whitespace and `}` or `]`. Meta files use the same function.
    - `serde_json` is built with `preserve_order`, so children keep the order the file gives them.
    - `normalized` works on the path's text, not the disk: `.` is dropped and `..` pops the last part. A `$path` may lead out of the project folder.
-   - `globIgnorePaths` is matched by `Project::is_ignored` against a path made relative to the project folder (a path outside it is matched whole).
+   - `globIgnorePaths` is matched against a path made relative to the project folder (a path outside it is matched whole).
 
 3. **Make the two halves.** `commands::read` creates both and runs the first change through them.
 
@@ -180,7 +131,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
        return Read { core, files }
    ```
 
-   `Files::new` (`cli/src/files.rs`) starts every map empty and collects `named_by_the_project`: every `$path` in the project tree (`files::paths_named_by`), which later writing uses to tell [pinned](#pinned) paths apart. `Core::new` (`cli/src/core.rs`) starts an empty tree (only the [holder](#holder)) and an empty [journal](#journal) at revision 0.
+   `Files::new` (`cli/src/files.rs`) starts every map empty and collects `named_by_the_project`, every `$path` in the project tree (`Node::paths_named`), which writing uses to tell [pinned](#pinned) paths apart. `Core::new` starts an empty tree (only the [holder](#holder)) and an empty [journal](#journal) at revision 0.
 
 4. **Describe the project.** `Files::first` calls `Reader::whole` (`cli/src/files/read.rs`), which is `Reader::node(project.name, project.tree, parent: none)`. The root instance is named after the project, whatever the tree says.
 
@@ -221,11 +172,10 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
    </details>
 
    - A plain directory is a root whose [form](#form) is `Directory` and whose class is still `Folder` (no `init` file, no `className` in its `init.meta.json`). Only that can take an [inferred class](#inferred-class); `$className` can re-class any `Directory`, but a script or model file keeps the class its file gives.
-   - `inferred(name, parent)` gives `name` as the class when the parent is `DataModel` and `name` is a class the reflection database tags `Service`, or when `name` is a class [provided](#provided) under the parent's class. Otherwise none.
-   - `Described::provide` adds, under a node read from a folder, each child [provided](#provided) under its class that neither the folder nor the project gave it, as an instance of that class named for it with no source. It is [unrecorded](#unrecorded) until something is written to it. Only services have provided children, and a service is always a project node, so `entry` does not need to provide.
+   - `inferred(name, parent)` gives `name` as the class when the parent is `DataModel` and `name` is a class the reflection database tags `Service`, or when `name` is a class [provided](#provided) under the parent's class.
+   - `Described::provide` adds, under a node read from a folder, each child [provided](#provided) under its class that neither the folder nor the project gave it, as an instance of that class with no source. It is [unrecorded](#unrecorded) until something is written to it. Only services have provided children, and a service is always a project node, so `entry` does not need to provide.
    - A node without `$path` is an [open node](#open-node) unless it says `"$ignoreUnknownInstances": false`; a node with `$path` is one only when it says `true` (or its meta file does, step 7).
-   - `$properties` and `$attributes` are applied after the `$path` was read, so they override what the files gave. `Attributes` is replaced whole, not merged: `$attributes` replaces attributes from an `init.meta.json` or from `$properties.Attributes`.
-   - `Described::take` adds the child's root under this root, records its class among this root's `children`, and appends the child's `sources`, `unknown`, `open`, `lost` and `seen` to this one's.
+   - `$properties` and `$attributes` are applied after the `$path` was read, so they override what the files gave. `Attributes` is replaced whole, not merged.
 
 5. **Read one path.** `Reader::entry` turns one file or folder into a described subtree, or `None` when nothing tether reads is there.
 
@@ -286,7 +236,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
 
    </details>
 
-   An [init file](#init-file) turns its folder into that instance: the folder's entries become its children. The init file and `init.meta.json` are skipped when the folder's entries are read (step 5 returns `None` for stem `init`). Entries are sorted by `names::in_numbered_order` on their [stems](#stem) (a folder's whole name is its stem), then by full path: by stem without its `.__N`, the stem without a number first and the numbered ones by number. So children read from a folder come in file-name order, except that `Part.__2` comes before `Part.__10`: siblings that share a name are read in the order the writer numbered them, which is the order a comparison pairs them in ([Accepting a patch](#accepting-a-patch)).
+   Entries are sorted by `names::in_numbered_order` on their [stems](#stem) (a folder's whole name is its stem), then by full path. So children come in file-name order, except that `Part.__2` comes before `Part.__10`: siblings that share a name are read in the order the writer numbered them, which is the order a comparison pairs them in ([Accepting a patch](#accepting-a-patch)).
 
 7. **Apply a meta file.** `Reader::with_meta(described, path, may_set_class)` reads the [meta file](#meta-file) for the root, if there is one.
 
@@ -305,7 +255,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
 
    `meta::read` (`cli/src/files/forms/meta.rs`) accepts `className` (string), `name` (string), `properties` (object), `attributes` (object), `ignoreUnknownInstances` (bool), and ignores `id`. A known key with the wrong type is "`<key>` has the wrong kind of value", any other key "`<key>` is not a meta file setting", a non-object "a meta file is an object". `meta::apply` sets each property under its canonical name through `json::resolved`, replaces `Attributes` when `attributes` is not empty, then sets the name.
 
-8. **Make a script.** `script::read` (`cli/src/files/forms/script.rs`) builds an instance of the class the [kind](#kind) and `emitLegacyScripts` give (table below), named after the [stem](#stem), with `Source` set to `script::text(bytes)`: the bytes as UTF-8 with invalid sequences replaced, a leading byte order mark removed, and every CRLF turned into LF. `RunContext` is added only when the table gives one.
+8. **Make a script.** `script::read` (`cli/src/files/forms/script.rs`) builds an instance of the class the [kind](#kind) and `emitLegacyScripts` give (table below), named after the [stem](#stem), with `Source` set to `script::text(bytes)`: the bytes as UTF-8 with invalid sequences replaced, a leading byte order mark removed, and every CRLF turned into LF.
 
 9. **Make a model.** `model::read` (`cli/src/files/forms/model.rs`) calls `binary::read` (see [Model files the reader cannot fully decode](#model-files-the-reader-cannot-fully-decode)), then:
 
@@ -325,7 +275,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
 
    The model's root gets the only [source](#source); the instances inside the file have none. The name rule is in [Names](#names-and-stems).
 
-10. **Turn the description into a [fragment](#fragment).** `Files::first` calls `Files::taken(described, standing: none)` and adds `taken.seen` to `seen`:
+10. **Turn the description into a [fragment](#fragment).** `Files::first` calls `Files::taken(described, standing: none)`, adds `taken.seen` to `seen`, and returns a [change](#change) with base 0 whose patch is one `Added { parent: HOLDER, root }`.
 
     ```text
     Files::taken(described, standing):                 # standing: none, or Standing { tree, under }
@@ -341,39 +291,15 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
                        arriving: Arriving { sources: described.sources, links } }
     ```
 
-    On the first read `standing` is none, so `elsewhere` finds nothing and every [link](#link) resolves inside the project or stays an attribute (see [Links](#links)).
+    On the first read `standing` is none, so every [link](#link) resolves inside the project or stays an attribute (see [Links](#links)).
 
-11. **Wrap it as a change.** `Files::first` returns a [change](#change):
+11. **Accept it.** `Core::accept` ([Accepting a patch](#accepting-a-patch)) cannot meet a conflict here: the patch only adds under `HOLDER`. `Tree::add` gives the root id 1 and the rest consecutive ids depth first, and the journal records [journal entry](#journal-entry) 1 with [origin](#origin) `Files` and applied `added: [1]`.
 
-    ```text
-    Change {
-        base:     0,
-        patch:    Patch { added: [Added { parent: HOLDER, root }] },
-        fragment: taken.fragment,
-        arriving: taken.arriving,          # (referent, Source) pairs and links, waiting for ids
-    }
-    ```
-
-12. **Accept it.** `Core::accept` is owned by [Accepting a patch](#accepting-a-patch). On this first call nothing can conflict: the patch has no `updated`, `moved` or `removed`, and the one `added` entry is kept because the tree holds `HOLDER`, so the authority plays no part. `Tree::apply` → `Tree::add` (`cli/src/core/tree.rs`):
+12. **Record where each instance came from.** `Files::settled` is how the files view learns the [id](#id) of everything it described; it runs after every accepted change from files, and here for the first time.
 
     ```text
-    Tree::add(Added { parent: HOLDER, root }, fragment):
-        move root's subtree from fragment.dom into tree.dom under the holder   # referents unchanged
-        walk the subtree depth first, parents before children, children in order:
-            id = next; next += 1                     # the root gets 1
-            ids[referent] = id; referents[id] = referent
-            move fragment.unknown[referent] -> tree.unknown[id]
-            move fragment.open[referent]    -> tree.open[id]
-        return the root's id
-    ```
-
-    The [applied](#applied) result is `added: [1]`. It is not empty, so the journal records it as [journal entry](#journal-entry) 1 with [origin](#origin) `Files`; the [accepted](#accepted) result carries revision `Some(1)` and no rejections.
-
-13. **Record where each instance came from.** `Files::settled` ([settled](#settled)) is how the files view learns the [id](#id) of everything it described; it runs after every accepted change from files, and here for the first time.
-
-    ```text
-    Files::settled(tree, arriving, applied, revision = 1):
-        for each removed id in applied: forget its source and link      # none on the first read
+    Files::settled(tree, arriving, applied, revision):
+        for each removed id in applied: forget its in_step_at, source, by_path entry and link
         for (referent, source) in arriving.sources:
             if id = tree.id_of(referent):
                 if source.form != Project: by_path[source.path] = id
@@ -384,7 +310,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
         root = tree.root()
     ```
 
-    [Arriving](#arriving) exists because a fragment knows instances by [referent](#referent) and the files view keys everything by id, which only the tree assigns.
+    [Arriving](#arriving) exists because a fragment knows instances by [referent](#referent) and the files view keys everything by id, which only the tree assigns. An arriving source whose instance was not added (its parent was gone) has no id and is dropped.
 
 #### What each file becomes
 
@@ -437,7 +363,7 @@ A nested project (`Reader::nested`) is read by a `Reader` for that project, so i
 
 Where an instance's name comes from, later steps winning:
 
-1. A script file: its stem. A file inside a folder with an init file: the same. A folder or init file: the folder's name. A model file: the stored name or the stem (below).
+1. A script file: its stem. A folder or init file: the folder's name. A model file: the stored name or the stem (below).
 2. The meta file's `name`, applied by `meta::apply`.
 3. For a `$path` root or a node without `$path`: the node's key in the project file. For the tree's root: the project's `name`.
 
@@ -500,13 +426,13 @@ binary::read(bytes):
 
 </details>
 
-- **Unknown type ids.** `TYPES_RBX_BINARY_KNOWS` lists the 31 type ids rbx-binary decodes (`0x01`–`0x0e`, `0x10`, `0x12`–`0x1c`, `0x1e`–`0x22`). A chunk of any other type is recorded as lost and left in the bytes; the deserializer reads the rest without it (the unit test `a_property_of_an_unknown_type_is_lost_by_name_and_the_rest_is_read`).
+- **Unknown type ids.** `TYPES_RBX_BINARY_KNOWS` lists the 31 type ids rbx-binary decodes (`0x01`–`0x0e`, `0x10`, `0x12`–`0x1c`, `0x1e`–`0x22`). A chunk of any other type is recorded as lost and left in the bytes; the deserializer reads the rest without it.
 - **Refusals.** rbx-binary refuses a property saved as a type other than the one its reflection database expects, with an error whose wording `named_in` parses. The two remedies are tried in order:
-  1. [Forget](#forgotten) it: `forget` adds the property to `REMEMBERED.forgotten` and drops the cached database. `database()` then builds a copy of the reflection database without that property (on its class and every superclass, and any alias that points at it), leaks it to get a `'static` reference, and caches it until the next forget. Read without a database entry, the value keeps the type it was saved as, so nothing is lost (the unit test `a_property_saved_as_another_type_keeps_its_value_in_that_type`).
-  2. [Strip](#stripped) it, when the same property is refused again after being forgotten: `strip` adds it to `REMEMBERED.stripped`, and `without` rebuilds the file uncompressed without the PROP chunk of that class and property (matched by stored or canonical name), recording `Lost { why: Refused }` for each chunk removed. Every other chunk is kept.
-- **Process-wide memory.** `REMEMBERED` is a static `Mutex`. Every later read in the same process, including the other files of the same read running in parallel and every reread while serving, starts with the forgotten database and strips the stripped properties before the first attempt, recording them as lost for each file that holds them.
-- **Attribute text.** `read_attribute_text_as_text` turns each attribute held as `BinaryString` into `String` when its bytes are valid UTF-8; other bytes stay `BinaryString`.
-- **What is recorded.** Each `Lost { class, property, why }` reaches `Files::lost` paired with the file it came from; `Lost::says` words it as `<Class>.<property> is saved as type 0x<id>, which this tether cannot read` or `<Class>.<property> is saved in a form this tether cannot read`. `model::read` also marks every instance of that class with the property as one of its [unknown properties](#unknown-properties); the tree keeps that list by id and never sets those properties from a patch (`Tree::update`). `build` prints the lost list and `--strict` fails on it ([`tether build`](#tether-build)).
+  1. [Forget](#forgotten) it: `forget` adds the property to `REMEMBERED.forgotten` and drops the cached database. `database()` then builds a copy of the reflection database without that property (on its class and every superclass, and any alias that points at it), leaks it to get a `'static` reference, and caches it until the next forget. Read without a database entry, the value keeps the type it was saved as, so nothing is lost.
+  2. [Strip](#stripped) it, when the same property is refused again after being forgotten: `strip` adds it to `REMEMBERED.stripped`, and `without` rebuilds the file uncompressed without the PROP chunk of that class and property (matched by stored or canonical name), recording `Lost { why: Refused }` for each chunk removed.
+- **Process-wide memory.** `REMEMBERED` is a static `Mutex`. Every later read in the same process, including the other files of the same read running in parallel and every reread while serving, starts with the forgotten database and strips the stripped properties before the first attempt.
+- **Attribute text.** `read_attribute_text_as_text` turns each attribute held as `BinaryString` into `String` when its bytes are valid UTF-8.
+- **What is recorded.** Each `Lost { class, property, why }` reaches `Files::lost` paired with the file it came from; `Lost::says` words it as `<Class>.<property> is saved as type 0x<id>, which this tether cannot read` or `<Class>.<property> is saved in a form this tether cannot read`. `model::read` (and `binary::fragment`, for what Studio or a place file sends) also marks every instance of that class with the property as one of its [unknown properties](#unknown-properties); the tree never sets those from a patch. `build` prints the lost list and `--strict` fails on it ([`tether build`](#tether-build)).
 
 Other failures are plain errors: "not a Roblox binary file" (wrong magic or shorter than the 32-byte header), "the file ends inside a chunk", "<chunk name> chunk: <decompression error>", "a property belongs to a class the file never lists".
 
@@ -543,7 +469,7 @@ nearest(from, holders):
 
 An id that several instances carry comes from copying: a model copied in Studio under a tool that leaves the attributes there, or a folder copied on disk. `nearest` gives each pointer the holder in the smallest subtree around it, so a copy's references stay inside the copy, as a duplicate made in Studio keeps them. When that subtree holds more than one holder, nothing says which was meant: the reference is left unresolved and `elsewhere` is not asked.
 
-Text is a `String`, or a `BinaryString` that is valid UTF-8. A reference left unresolved keeps its `Rojo_Target_` attribute; `Files::taken` does nothing more with `unresolved`, and `unpack` removes those attributes ([`tether unpack`](#tether-unpack), step 3). Because the whole project is one fragment, a reference between any two files of the project resolves on the first read. The returned links travel in `arriving` and `Files::settled` records them, so a later reread of one file can resolve `elsewhere` through `linked` and the tree.
+Text is a `String`, or a `BinaryString` that is valid UTF-8. A reference left unresolved keeps its `Rojo_Target_` attribute; `unpack` removes those attributes ([`tether unpack`](#tether-unpack), step 3). Because the whole project is one fragment, a reference between any two files resolves on the first read. The returned links travel in `arriving` and `Files::settled` records them, so a later reread of one file can resolve `elsewhere` through `linked` and the tree.
 
 #### Require aliases
 
@@ -590,40 +516,16 @@ requires::with_aliases(source, aliases):
 - **Which requires.** `requires::required` reads the source as tokens, skipping comments, quoted text, long brackets and the text of an interpolated string, and takes a `require` that is not a field or a method (`loader.require`, `loader:require`), followed by one quoted string with no escapes, alone in its parentheses or with no parentheses. Anything else, such as `require("@packages/" .. name)`, is left as written.
 - **Which alias.** Luau reads the nearest `.luaurc` that defines the name, so a Wally package whose own `.luaurc` sets `packages` to `./` has `@packages/Promise` respelled to the package's own folder in `_Index`. Only what follows `@name` is copied, name for name, so it is right wherever file names are instance names: not below a name written with `_` or `.__2` (see [Names and stems](#names-and-stems)).
 - **Left alone.** `./` and `../` requires and `@self`, which mean the same on both sides; an alias whose folder is not in the tree (`@lune`); a `@game` path no alias covers.
-- **Writing.** `Files::wanted` passes a script's `Source` through `requires::with_aliases` with the aliases seen from its file, each placed by `tree.names_below_root(by_path[alias.folder])`. A `@game` path a person typed into a file is therefore written back as the alias once the script is written, and a path two aliases cover is written with the deeper one. Reading that file again gives the same `Source`.
+- **Writing.** `Files::wanted` passes a script's `Source` through `requires::with_aliases` with the aliases seen from its file, each placed by `tree.names_below_root(by_path[alias.folder])`. A `@game` path a person typed into a file is therefore written back as the alias, and a path two aliases cover is written with the deeper one. Reading that file again gives the same `Source`.
 - **A changed `.luaurc`.** The aliases are read once per folder and kept. `Files::changed` answers a `.luaurc` path with the note `<path> changed; restart tether to use it`, and `Files::watched` adds every `.luaurc` that was read to the watched paths.
 
 #### Failures
 
-Every failure ends the stage with one `Err(String)`; nothing is partly read.
-
-| Where | Message |
-| --- | --- |
-| `Project::load` | `<file>: <io error>` |
-| `Project::parse` | `<file>: <JSON error>` or one of the messages in step 2 |
-| `Reader::node` | `` <path>: `<name>` points here, but nothing tether reads is here `` |
-| `Reader::node` | `` `<name>` needs a `$className` or a `$path` `` |
-| `Reader::node` | `` `<name>` is given the class <class>, but <path> is a <class read> `` |
-| `Reader::node` | `` `<name>`: <Class>.<property>: <why> `` |
-| `Reader::directory` | `<folder>: holds more than one init file; <file> is the second` |
-| `Reader::entry`, `directory` | `<path>: <io error>` |
-| `model::read` via `entry` | `<file>: holds <n> top-level instances; a model file holds one`, or a `binary::read` error |
-| `with_meta` | `<meta file>: <JSON error>`, a `meta::read` refusal, the `className` refusal, or `<Class>.<property>: <why>` |
+Every failure ends the stage with one `Err(String)` that names the file, worded as in the steps above; nothing is partly read.
 
 #### State when the stage returns
 
-`Core`:
-
-| Field | Holds |
-| --- | --- |
-| `tree.dom` | The holder `Folder`, with the project's root as its only child, and everything under it. Referents are the ones the builders and model files had. |
-| `tree.ids`, `tree.referents` | Referent ↔ id for every instance; the holder is id `HOLDER` (0), the root is 1, the rest count up depth first. |
-| `tree.unknown` | Id → properties a model file held but could not be read, for each instance that has any. |
-| `tree.open` | The ids of open nodes. |
-| `tree.referrers` | Target referent → the referents and properties that refer to it. |
-| `tree.next` | One past the last id given. |
-| `journal` | Revision 1; one entry, origin `Files`, applied `added: [1]`. |
-| `authority` | What the command passed. |
+`Core`: the tree holds the holder (`HOLDER`, 0) with the project's root (id 1) as its only child, every instance numbered depth first, keeping the referents the builders and model files had; `unknown`, `open` and `referrers` are filled from what was read. The journal is at revision 1 with one entry. The authority is what the command passed.
 
 `Files`:
 
@@ -637,35 +539,19 @@ Every failure ends the stage with one `Err(String)`; nothing is partly read.
 | `named_by_the_project` | Every `$path` in the project file. |
 | `linked`, `link_of` | Link id ↔ id, for every `Rojo_Id` found. |
 | `lost` | `(file, Lost)` for every property a model file held that was not read. |
-| `queue`, `newly_linked` | Empty: the write [queue](#queue), and the targets a write gives a new link id to, whose files must be rewritten to carry it; used by writing ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)). |
+| `queue`, `newly_linked` | Empty: the write [queue](#queue), and the targets a write gives a new link id to, whose files must be rewritten to carry it. |
 
 `Files::paths`, which [`tether sourcemap`](#tether-sourcemap) reads, and `Files::watched`, which `serve` and `sourcemap --watch` watch, are computed from `sources`, `seen` and `root`.
 
 #### Reading the project: data shapes
 
-`Project` (`cli/src/project.rs`): `name`; `file` (the canonical path of the project file); `folder` (its parent); `tree` (the root `Node`); `emit_legacy_scripts`; `warnings`; `ignored` (the glob set).
-
-`Node`: `class_name`, `path` (absolute, normalized), `properties` and `attributes` (JSON maps in file order), `ignore_unknown` (`None` when not given), `children` (`Child { name, node }` in file order).
-
-`Described` (`cli/src/files/read.rs`): what reading one path or node produced, before it has ids.
-
-| Field | Meaning |
-| --- | --- |
-| `root` | The instance builder of the subtree's root, with its children. |
-| `class` | The root's class, kept beside the builder so rules can test it. |
-| `sources` | `(referent, Source)` for each instance in the subtree that has a source; `sources[0]` is the root's. |
-| `unknown` | `(referent, [property])` from model files. |
-| `open` | Referents of open nodes. |
-| `lost` | `(file, Lost)` from model files. |
-| `seen` | `(path, hash)` of every file read. |
+`Project`, `Node`, `Described`, `Change` and `Arriving` are defined in [Terms](#terms-the-project-and-its-files). `Described.sources[0]` is always the root's, and `Described.class` is kept beside the builder so the rules can test the class.
 
 `Source` (`cli/src/files/forms.rs`): `form` (`Project`, `Directory`, `Script(kind)`, `Model`, `Json`, `Text`), `path` (the file, or the folder when [nested](#nested) or a directory, or the project file), `init` (the init file's name as read, when the instance is a folder with an init file). `Source::file()` gives the file holding the instance itself (none for `Project` and `Directory`; `path/init` when nested), `Source::folder()` the folder holding its children (when nested or a directory).
 
-`Change` (`cli/src/files.rs`): `base` (the [base](#base) revision the change was read against; 0 here), `patch`, `fragment`, `arriving` (`sources: [(referent, Source)]`, `links: [Link]`).
-
 ### Accepting a patch
 
-Every change to the [tree](#tree), whatever its [origin](#origin), arrives as a [patch](#patch) written against a [base](#base) [revision](#revision), and goes through one function: `Core::accept(origin, base, patch, &mut fragment)`. It drops the steps that lost a conflict, applies the rest to the tree, records what changed in the [journal](#journal), and then [rejects](#rejected) by name every step whose outcome the tree does not show. It leaves behind a changed tree, at most one new journal entry, and an [accepted](#accepted) result whose two lists, [applied](#applied) and rejected, tell the caller what to forward and what to put back.
+Every change to the [tree](#tree), whatever its [origin](#origin), arrives as a [patch](#patch) written against a [base](#base) [revision](#revision), and goes through `Core::accept(origin, base, patch, &mut fragment)`. It drops the steps that lost a conflict, applies the rest to the tree, records what changed in the [journal](#journal), and then [rejects](#rejected) by name every step whose outcome the tree does not show. The [accepted](#accepted) result's two lists, [applied](#applied) and rejected, tell the caller what to forward and what to put back.
 
 #### Accepting a patch: in and out
 
@@ -675,9 +561,7 @@ Every change to the [tree](#tree), whatever its [origin](#origin), arrives as a 
 | Reads | The tree, the journal entries newer than `base`, and the [core](#core)'s [authority](#authority). |
 | Writes | The tree (instances, [ids](#id), [unknown properties](#unknown-properties), [open nodes](#open-node)); one journal entry when anything changed. Added subtrees are moved out of the fragment into the tree. |
 | Returns | `Accepted { revision, applied, rejected }`. `revision` is `Some` only when `applied` is not empty. |
-| Ends | Never fails and prints nothing. A step whose outcome the tree does not show afterwards is a `Rejected` value, whatever refused it (see [Steps that are not rejected](#steps-that-are-not-rejected) for the exceptions). |
-
-Callers, each of which acts on the result in its own way:
+| Ends | Never fails and prints nothing. |
 
 | Caller | Origin | Base | Owned by |
 | --- | --- | --- | --- |
@@ -685,10 +569,11 @@ Callers, each of which acts on the result in its own way:
 | `Session::files_changed` (serve.rs), for each reread file | `Files` | the [entry](#entry)'s `in_step_at`, or the current revision | [Files to Studio](#tether-serve-a-saved-file-reaches-studio) |
 | `Session::heard` (serve.rs), for a Studio-wins first sync | `Client(n)` | the revision when the upload arrived | [First sync](#tether-serve-the-first-sync) |
 | `Session::heard`, for a `change` from a live window | `Client(n)` | the `base` the plugin sent | [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files) |
+| `commands::unpack::unpack` | `Client(0)` | the current revision | [`tether unpack`](#tether-unpack) |
 
 #### Accepting a patch: walkthrough
 
-1. **`Core::accept`** (core.rs). Drops what lost a conflict, applies the rest, names what did not happen, records what did.
+1. **`Core::accept`** (core.rs).
 
    ```text
    accept(origin, base, patch, fragment):
@@ -700,7 +585,7 @@ Callers, each of which acts on the result in its own way:
        return Accepted { revision, applied, rejected }
    ```
 
-   A patch that changes nothing (every value already equal, every step dropped) takes no revision, so the journal holds only real changes. Rejections are found in one place, by looking at the tree afterwards, so a step refused anywhere (a lost conflict, a missing parent, a move that stays blocked) is always reported, and a step whose outcome was already true never is.
+   A patch that changes nothing takes no revision, so the journal holds only real changes. Rejections are found in one place, by looking at the tree afterwards, so a step refused anywhere (a lost conflict, a missing parent, a move that stays blocked) is always reported, and a step whose outcome was already true never is.
 
 2. **`Core::wins`** (core.rs). Decides once per patch whether its origin overrides conflicts.
 
@@ -710,9 +595,9 @@ Callers, each of which acts on the result in its own way:
        Origin::Client(_) -> authority == Authority::Studio
    ```
 
-   Under `Studio` authority every window wins, including against another window, so of two windows that set one property the later arrival stands. When an origin wins, no journal lookup is made for its updates or removals.
+   Under `Studio` authority every window wins, including against another window, so of two windows that set one property the later arrival stands.
 
-3. **`Core::allowed`** (core.rs). Copies the patch and, unless the origin wins, removes the steps another origin overrode since `base`. The journal queries it calls are in step 4.
+3. **`Core::allowed`** (core.rs). Copies the patch and, unless the origin wins, removes the steps another origin overrode since `base`.
 
    ```text
    allowed(origin, base, patch):
@@ -726,7 +611,7 @@ Callers, each of which acts on the result in its own way:
        return allowed
    ```
 
-   Moves and additions are never checked against the journal. A step on an instance that is gone, an addition under a parent that is gone, and a move under a parent that is gone are left in: `Tree::apply` does nothing for them, and `unmet` (step 6) names them. `Updated.unknown` and `Updated.open` are never checked.
+   Moves and additions are never checked against the journal, nor are `Updated.unknown` and `Updated.open`. A step on an instance that is gone, and an addition or move under a parent that is gone, are left in: `Tree::apply` does nothing for them, and `unmet` (step 6) names them.
 
 4. **The journal queries** (core/journal.rs). Each answers "did another origin change this since `base`?" through `Journal::by_others_since(base, origin, touches)`.
 
@@ -745,7 +630,7 @@ Callers, each of which acts on the result in its own way:
    | `renamed_since(base, origin, id)` | some `Changed` has this `id` and a `renamed_from` |
    | `touched_since(base, origin, tree, id)` | some updated id, added root id, or moved id lies within `id`'s subtree, judged by the tree as it is now (`Tree::is_within`) |
 
-   An origin's own entries never conflict with it. Two windows are two origins. A removal made by another origin is not a touch: `touched_since` reads only `updated`, `added` and `moved`.
+   An origin's own entries never conflict with it. Two windows are two origins. A removal made by another origin is not a touch.
 
 5. **`Tree::apply`** (core/tree.rs). Applies the allowed steps in passes. Each pass runs every waiting step in a fixed order: all additions, then all moves, then all removals, then all updates. The order lets a move name a parent added by the same patch, lets a move carry an instance out of a subtree before that subtree is removed, and lets an updated reference point at an instance added by the same patch.
 
@@ -764,11 +649,9 @@ Callers, each of which acts on the result in its own way:
        for updated in waiting.updated: update(&updated)      is Some(c)  -> applied.updated += c; drop it
    ```
 
-   Each helper returns `None` when it does nothing, and nothing is then reported for that step.
+   Steps are tried again because a patch can describe an end state rather than a sequence: a window's capture sends where each instance ended up, one move per instance, in the order of a hash table. A step can then fail only because another step of the same patch has not happened yet (a child and its parent swapped: the parent cannot go under the child until the child is out). A step that does nothing is tried once more and then left; each pass that changes something removes at least one step, so there are at most as many passes as steps.
 
-   Steps are tried again because a patch can describe an end state rather than a sequence: a window's capture sends where each instance ended up, one move per instance, in the order of a hash table. A step can then fail only because another step of the same patch has not happened yet (a child and its parent swapped: the parent cannot go under the child until the child is out). Every step is retried, not only moves, so a step of any kind that waits on another lands as soon as it can. A step that does nothing is tried once more and then left; each pass that changes something removes at least one step, so there are at most as many passes as steps.
-
-   When the moves describe a tree without a loop, every one lands, whatever the order: if every waiting move were blocked, walking up from a blocked move's new parent to the instance would always meet another waiting instance strictly below, and a finite tree has no endless descent. A move still waiting at the end would close a loop, which only happens when another origin moved something since the patch's base; it stays where it is and `unmet` rejects it. `applied` lists each kind in the order it landed. A window replays `applied` kind by kind, which is valid because a later pass only ever lands moves: an addition, a removal or an update that does nothing in one pass cannot start doing something because of a later step. Steps that land in the first pass, the usual case, cost one more pass over whatever was a no-op; the worst case, a chain turned upside down in the worst order, takes one pass per move.
+   When the moves describe a tree without a loop, every one lands, whatever the order: if every waiting move were blocked, walking up from a blocked move's new parent to the instance would always meet another waiting instance strictly below, and a finite tree has no endless descent. A move still waiting at the end would close a loop, which only happens when another origin moved something since the patch's base; it stays where it is and `unmet` rejects it. A window replays `applied` kind by kind, which is valid because a later pass only ever lands moves: an addition, a removal or an update that does nothing in one pass cannot start doing something because of a later step.
 
    <details>
    <summary><code>add(added, fragment):</code></summary>
@@ -819,7 +702,7 @@ Callers, each of which acts on the result in its own way:
 
    An `Updated` that only changes `unknown` or `open` returns `None`: those changes reach the tree but are not reported in `applied` and alone do not take a revision.
 
-6. **`Core::unmet`** (core.rs). Compares each step of the original patch with the tree as it is after `apply`, and names the ones whose outcome is not there.
+6. **`Core::unmet`** (core.rs). Compares each step of the original patch with the tree after `apply`, and names the ones whose outcome is not there.
 
    ```text
    unmet(patch, applied, fragment):
@@ -840,7 +723,7 @@ Callers, each of which acts on the result in its own way:
        return rejected
    ```
 
-7. **`Journal::record`** (core/journal.rs). Increments the revision and appends an entry `{ revision, origin, applied }`. When more than `MOST_ENTRIES_KEPT` (16,384) entries are held, the oldest is dropped. The new revision is returned as `Accepted.revision`.
+7. **`Journal::record`** (core/journal.rs). Increments the revision and appends an entry `{ revision, origin, applied }`, dropping the oldest when more than `MOST_ENTRIES_KEPT` (16,384) are held.
 
 #### Accepting a patch: data shapes
 
@@ -876,7 +759,7 @@ A `Variant::Ref` value inside a `Set` or inside an added instance may hold eithe
 
 ##### Ids
 
-Ids are minted only by `Tree::add`, one per instance, counting up from `next` in depth-first order, parent before children, children in their stored order. A subtree added in one step therefore holds the consecutive ids `first ..= first + size - 1`, in the same order `Tree::subtree` lists them, which is what lets [Files to Studio](#the-patch-message) send a whole subtree's ids as one run. An id is never reused: a removed instance's id stays unknown forever, and a move keeps the instance's id. A change of class is a removal and an addition (see [Comparing the tree with a fragment](#comparing-the-tree-with-a-fragment)), so it gives the instance new ids.
+Ids are minted only by `Tree::add`, one per instance, counting up from `next` in depth-first order, parent before children, children in their stored order. A subtree added in one step therefore holds the consecutive ids `first ..= first + size - 1`, in the same order `Tree::subtree` lists them, which is what lets a `patch` send a whole subtree's ids as one run ([The patch message](#the-patch-message)). An id is never reused, and a move keeps the instance's id. A change of class is a removal and an addition (see [Comparing the tree with a fragment](#comparing-the-tree-with-a-fragment)), so it gives the instance new ids.
 
 ##### Accepting a patch: `Applied`
 
@@ -891,14 +774,14 @@ Ids are minted only by `Tree::add`, one per instance, counting up from `next` in
 
 ##### The journal
 
-`Journal { entries, revision }`. `revision` starts at `0` (the empty tree) and only grows. Each entry is `Entry { revision, origin, applied }`, called a journal entry below. At most 16,384 entries are kept; older ones are dropped from the front. Two consequences:
+`Journal { entries, revision }`. `revision` starts at `0` (the empty tree) and only grows. At most 16,384 entries are kept; older ones are dropped from the front. Two consequences:
 
 1. `by_others_since` treats a base older than the oldest kept entry as conflicting with everything, so a patch from an origin without authority, written against history the journal no longer holds, loses every update and removal it carries.
-2. `Journal::since(base)` returns `None` in the same case. It is the catch-up list a built place is replayed from ([First sync](#tether-serve-the-first-sync)); `Journal::latest` is what `Session::forward` hands to each window ([Files to Studio](#tether-serve-a-saved-file-reaches-studio)).
+2. `Journal::since(base)` returns `None` in the same case. It is the catch-up list a built place and a resuming window are replayed from ([First sync](#tether-serve-the-first-sync), [A window resuming](#a-window-resuming)); `Journal::latest` is what `Session::forward` hands to each window.
 
 ##### Unknown properties and open nodes
 
-Unknown properties are recorded per instance so that what a reader could not read is never overwritten or compared. `Tree::update` skips any `Set` naming one; `compare` skips them on either side. The list arrives with an added instance (from `Fragment.unknown`) and is replaced only by an `Updated.unknown`. Where the lists come from is owned by [Reading the project](#reading-the-project) for files, and by [First sync](#tether-serve-the-first-sync) and [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files) for what a window sends.
+Unknown properties are recorded per instance so that what a reader could not read is never overwritten or compared. `Tree::update` skips any `Set` naming one; `compare` skips them on either side. The list arrives with an added instance (from `Fragment.unknown`) and is replaced only by an `Updated.unknown`.
 
 An open node is an instance whose unknown children are left alone (from `ignoreUnknownInstances`, see [Reading the project](#reading-the-project)). The tree only stores the flag: it arrives with an added instance and changes through `Updated.open`. `Tree::is_open` is read by the [files view](#files-view) and by the first sync, not by `accept`.
 
@@ -908,14 +791,14 @@ An open node is an instance whose unknown children are left alone (from `ignoreU
 
 | Variant | Made by | Means | From files: `Files::restore` | From a window: `Client::settled` |
 | --- | --- | --- | --- | --- |
-| `Set { id, property }` | `unmet`, when the stored value is not the requested one (a lost `set_since`); `Files::fitted`, for any property of an instance whose source is the project file | The property keeps the tree's value. | Rewrites that property in the owner's files. | Sends the tree's current value back in a `patch`. |
-| `Rename { id }` | `unmet`, when the name is not the requested one (a lost `renamed_since`); `Files::fitted`, for a [pinned](#pinned) instance | The instance keeps the tree's name. | Rewrites the files that carry the name. | Sends the current name back. |
+| `Set { id, property }` | `unmet`, when the stored value is not the requested one (a lost `set_since`); `Files::fitted`, for a property of an instance whose source is the project file or a `Source` from a JSON file | The property keeps the tree's value. | Rewrites that property in the owner's files. | Sends the tree's current value back in a `patch`. |
+| `Rename { id }` | `unmet`, when the name is not the requested one (a lost `renamed_since`); `Files::fitted`, for a [pinned](#pinned) instance or one read from a JSON file | The instance keeps the tree's name. | Rewrites the files that carry the name. | Sends the current name back. |
 | `Removal { id }` | `unmet`, when the tree still holds it (a lost `touched_since`); `Files::fitted`, for a pinned instance | The instance stays, with whatever another origin did inside it. | Lays the subtree out again as if it had just arrived. | Sends the subtree back as an addition with its existing ids. |
 | `Move { id }` | `unmet`, when the instance is not under the requested parent (the parent is gone, or the move would close a loop); `Files::fitted` | The instance stays where it is. | Nothing; the files view never proposes a move, since a move on disk is read as a removal and an addition. | Sends a move back to its current parent. |
 | `Addition { root, name }` | `unmet`, when the added subtree is not in the tree (its parent is gone) | Nothing was added. | Nothing; a new file under a parent that is gone stays on disk unread, and tether never deletes a file it has not [seen](#seen). | Destroys the instance by its provisional id, and says so in a notice. |
 | `Missing { id }` | `unmet`: an update or a move naming an id that is gone, unless the same patch removed it | The target no longer exists, so there is nothing to put back. | Nothing. | Nothing. |
 
-The files column is detailed in [Files to Studio](#putting-a-rejected-file-change-back); the window column is detailed in [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files), and the message it sends is the `patch` described in [Files to Studio](#the-patch-message).
+The files column is detailed in [Putting a rejected file change back](#putting-a-rejected-file-change-back); the window column in [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files), step 11.
 
 ##### Steps that are not rejected
 
@@ -929,15 +812,15 @@ The files column is detailed in [Files to Studio](#putting-a-rejected-file-chang
 
 #### Comparing the tree with a fragment
 
-Rereading a file, the Studio-wins first sync and a live Studio change all hold a fresh description of instances the tree already has. `core/compare.rs` turns the difference between the two into a patch, which then goes through `accept` like any other.
+Rereading a file, the Studio-wins first sync, a live Studio change and `tether unpack` all hold a fresh description of instances the tree already has. `core/compare.rs` turns the difference between the two into a patch, which then goes through `accept` like any other.
 
 ##### Entry points
 
 | Function | Pairs | Used by |
 | --- | --- | --- |
 | `compare(tree, id, fragment, node)` | One tree instance with one fragment node, then everything below both. | `Files::reread` ([Files to Studio](#tether-serve-a-saved-file-reaches-studio)) |
-| `compare_anchors(tree, fragment, anchored)` | Pairs the children of each instance whose children Studio sent, then compares every pair's properties at once, with its loose children and the roots Studio sent for them: a [wire anchor](#wire-anchor), or an instance whose children differ from the tree's ([Binding by shape](#binding-by-shape)). Extras under an open node are taken out and returned as `left_alone`. | `Client::fetched`, the first sync ([First sync](#tether-serve-the-first-sync)); `tether unpack` ([`tether unpack`](#tether-unpack)) |
-| `compare_alone(tree, pairs, fragment)` | Nothing: takes the pairs as given and compares only their own names and properties. | `change::proposal`, a live change ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)) |
+| `compare_anchors(tree, fragment, anchored)` | For each instance whose children Studio sent (a [wire anchor](#wire-anchor), or an instance whose children differ from the tree's, see [Binding by shape](#binding-by-shape)), its loose children with the roots Studio sent, then everything below; then compares every pair's properties at once. Extras under an open node are taken out and returned as `left_alone`. | `Client::fetched`, the first sync ([Pairing Studio with the tree](#pairing-studio-with-the-tree)); `tether unpack` |
+| `compare_alone(tree, pairs, fragment)` | Nothing: takes the pairs as given and compares only their own names and properties. | `change::proposal`, a live change; `tether unpack`, for the anchors' own properties |
 
 Each returns a `Difference`:
 
@@ -977,7 +860,7 @@ pair_siblings(parent, children, nodes):
 
 </details>
 
-Pairing is by name and class, never by position, so reordering siblings is not a difference. Siblings sharing a name and class pair in the order they appear on each side. A renamed instance therefore does not pair below the compared root: it shows up as one missing and one extra. Only the root of `compare`, and the pairs handed to `compare_alone`, can differ by name.
+Pairing is by name and class, never by position, so reordering siblings is not a difference. Siblings sharing a name and class pair in the order they appear on each side. A renamed instance therefore does not pair below the compared root: it shows up as one missing and one extra, and so does an instance whose class changed. Only the root of `compare`, and the pairs handed to `compare_alone`, can differ by name.
 
 ##### Which properties are compared
 
@@ -1053,7 +936,7 @@ How the [files view](#files-view) turns what the core [applied](#applied) into b
 
 #### Marking what to write
 
-`Files::reflect(tree, applied, now)` (write.rs) translates an [applied](#applied) result into the [queue](#queue). It returns at once when `applied` is empty. The [files view](#files-view)'s state it reads: `sources` (id → [source](#source)), `named_by_the_project` (every `$path` in the project file), `link_of`.
+`Files::reflect(tree, applied, now)` (write.rs) translates an [applied](#applied) result into the [queue](#queue). It returns at once when `applied` is empty.
 
 <details>
 <summary><code>reflect(tree, applied, now):</code></summary>
@@ -1076,7 +959,8 @@ doom(id):        in_step_at.remove(id); if forget(id) gives a source: queue.doom
 owner(id):       id itself or the nearest ancestor that has a source
 anchor(id):      climb from id; stop at a pinned instance, at the root, or at an instance
                  whose parent's source is Directory or Project
-rewrite(id, ps): o = owner(id); queue.touched += o; queue.alone += o; queue.set[o] += Edited { id, p } for p in ps
+rewrite(id, ps): if id is unrecorded: arrived(id); return              # gets files of its own
+                 o = owner(id); queue.touched += o; queue.alone += o; queue.set[o] += Edited { id, p } for p in ps
 renamed(id):     if id has a source: queue.renamed += id; queue.touched += id; queue.set[id] += Edited { id, "Name" }; arrived(id)
                  else: rewrite(id, ["Name"])
 arrived(id):     match form of sources[parent(id)]:
@@ -1108,7 +992,7 @@ reshaped(id):    if owner(id): queue.touched += it; queue.reshaped += it
 | `reshaped` | ids | Owners whose model file gained, lost or moved instances, so it cannot be patched in place. |
 | `set` | owner → `[Edited { id, property }]` | Every property edit inside an owner's file, for the [in-place patch](#in-place-patch). `"Name"` stands for a rename inside a model. |
 | `doomed` | sources | [Doomed](#doomed) sources: files of removed or moved instances, deleted at the next write unless laid out again. |
-| `first`, `last` | instants | The first and latest `reflect` since the last write; they give `next_write`. |
+| `first`, `last` | instants | The first and latest `reflect` since the last write; they give `next_write` ([Scheduling the next file write](#scheduling-the-next-file-write)). |
 
 #### `Files::write`
 
@@ -1164,8 +1048,8 @@ write(tree, revision):
 
 - `claim(source)` adds `owned(source)` to `wanted` and the source's folder to `folders`. `owned(source)`: nothing for `Form::Project`; otherwise its file (if any), its [meta file](#meta-file), and `<folder>/.gitkeep` when it has a folder.
 - `record(id, source, revision)` stores the source, its `by_path` entry and `in_step_at[id] = revision`.
-- `queue.edits_alone(id, same)` is `Some(queue.set[id] or [])` when the instance keeps its file and is not reshaped, else `None`. `Some` allows the in-place patch.
-- `carry(was, now)` moves an instance's files on disk when only their path changed: same [form](#form) and init, a different path, every existing file it owns (`owned`) known to `seen`, and nothing already at any new path. Each file is renamed, its `seen` hash and any `lost` entry follow it, and the move is reported as a deletion plus a write. Otherwise it moves nothing and `put` writes the file. This keeps a model file's [lost](#lost) properties when a folder above it is renamed or moved.
+- `queue.edits_alone(id, same)` supplies the in-place patch's edits; see [Patching a model in place](#patching-a-model-in-place-walkthrough), step 1.
+- `carry(was, now)` moves an instance's files on disk when only their path changed: same [form](#form) and init, a different path, every existing file it owns known to `seen`, and nothing already at any new path. Each file is renamed, its `seen` hash and any `lost` entry follow it, and the move is reported as a deletion plus a write. This keeps a model file's [lost](#lost) properties when a folder above it is renamed or moved.
 - A file that moved and was not carried (renamed, re-formed, touched) is written at its new path, and its old path, now stale and not wanted, is deleted after all writes.
 
 ##### A new name that is the old one respelled
@@ -1192,8 +1076,8 @@ respell(old, new):
 </details>
 
 - `fs::canonicalize` gives a path as the folders on the way store it, so two spellings are one entry exactly when both resolve to the same result. On a filesystem that tells case apart the new spelling does not exist, the check fails, and the rename goes the ordinary way.
-- Renaming a folder carries everything in it, and the records of everything below follow by prefix. By the time the loop reaches those instances their recorded sources equal their placed ones, so they count as being in the same file and are not written.
-- The renamed instance itself was marked [touched](#touched) with a `Name` edit by `Files::renamed`, so `put` still runs for it. That refreshes a name kept outside the file name: the `name` in a [meta file](#meta-file), or the name stored in a model file, which goes through the [in-place patch](#in-place-patch) when the model holds [unknown properties](#unknown-properties).
+- Renaming a folder carries everything in it, and the records of everything below follow by prefix, so those instances count as being in the same file and are not written.
+- The renamed instance itself was marked [touched](#touched) with a `Name` edit by `Files::renamed`, so `put` still runs for it. That refreshes a name kept outside the file name: the `name` in a [meta file](#meta-file), or the name stored in a model file.
 
 ##### `put`
 
@@ -1242,18 +1126,18 @@ put(placed, edits):
 | Anything else with a script anywhere below it | `Model` | `folder/stem` (file `init.rbxm` inside) | yes |
 | Anything else | `Model` | `folder/stem.rbxm` | no |
 
-The script kind and its ending follow `Script::of(class, RunContext, emitLegacyScripts)` (cli/src/files/forms/script.rs): `ModuleScript` → `.luau`; `LocalScript` → `.client.luau` with legacy scripts emitted, else `.local.luau`; `Script` with `RunContext` `Plugin` → `.plugin.luau`; with legacy scripts emitted, any other `Script` → `.server.luau`; without, `RunContext` `Client` → `.client.luau`, `Server` → `.server.luau`, anything else → `.legacy.luau`. The reading direction is in [Reading the project](#what-each-file-becomes).
+The script kind and its ending follow `Script::of(class, RunContext, emitLegacyScripts)` (cli/src/files/forms/script.rs): `ModuleScript` → `.luau`; `LocalScript` → `.client.luau` with legacy scripts emitted, else `.local.luau`; `Script` with `RunContext` `Plugin` → `.plugin.luau`; with legacy scripts emitted, any other `Script` → `.server.luau`; without, `RunContext` `Client` → `.client.luau`, `Server` → `.server.luau`, anything else → `.legacy.luau`.
 
-A form flips when the rule's input changes, and the flip always comes through a whole re-layout or an alone rewrite:
+A form flips when the rule's input changes, always through a whole re-layout or an alone rewrite:
 
 1. A script gains its first child or loses its last: file ↔ nested folder.
 2. A non-folder instance gains its first script anywhere below or loses its last: `Name.rbxm` ↔ `Name/init.rbxm` with the children laid out beside it.
-3. A script's `RunContext` changes: its ending changes (`.server.luau` ↔ `.client.luau` and so on).
+3. A script's `RunContext` changes: its ending changes.
 4. A `StringValue` gains its first child or loses its last: `Name.txt` ↔ `Name.rbxm`.
 
 The stem is kept through every flip. An instance recorded as `Directory` stays a directory whatever its class, unless the `models` rule names it. A pinned instance keeps its recorded form and path, whatever its shape: `Layout::kept` never re-forms it.
 
-A source read from disk can name a `.lua` file: a script `Name.lua`, or an init file `init.lua`. `own` only gives `.luau` names, and `as_written` does the same for the init file of a pinned source. The placed source then differs from the recorded one, so the script is written at the `.luau` path and the `.lua` file leaves with the stale sweep. A `.lua` file the project file names directly with `$path` is the exception: its path is pinned.
+A source read from disk can name a `.lua` file. `own` only gives `.luau` names, and `as_written` does the same for the init file of a pinned source, so the script is written at the `.luau` path and the `.lua` file leaves with the stale sweep. A `.lua` file the project file names directly with `$path` is the exception: its path is pinned.
 
 `Layout::is_one_model(id)` joins the names of the instance and its ancestors below the root with `/` (`ServerStorage/Cutscenes/Intro/FX`) and asks `Project::is_one_model`, which matches that path against the globs of `syncbackRules.models`. `*` matches within one name and `**` across any number of them. A match gives a model file that is not [nested](#nested), so the whole subtree is written into it, scripts included, and a script added below it later does not turn it into a folder. The rule exists for subtrees deep enough that a folder per instance makes paths too long for Windows.
 
@@ -1300,9 +1184,9 @@ alone(id):                                     # an alone owner
 
 - `stem_of(source)`: the folder name for a source with a folder; otherwise the file name without its ending (`forms::named`), or the whole file name when no ending matches.
 - A kept stem: an instance keeps its recorded stem when its recorded source is not `Form::Project`, lies directly in the folder being laid out, is not in `queue.renamed`, and is not pinned. So a file keeps its name until its instance is renamed or moves to another folder, even if its name would now give another stem.
-- A new stem is `names::stem(name)` (the stand-in rules, in [Reading the project](#names-and-stems): characters a filesystem refuses become `_`, names that would read as an ending or as `init` have their dots replaced, Windows reserved names and trailing dots get `_` appended), then numbered by `names::among(stem, taken)` (cli/src/files/names.rs): the stem itself if no taken stem equals it ignoring ASCII case, otherwise the first of `stem.__2`, `stem.__3`, … that is free. `names::stem` turns a final `.__N` in a name into `___N`, so a `.__N` suffix only ever comes from numbering.
+- A new stem is `names::stem(name)` ([Names and stems](#names-and-stems)), then numbered by `names::among(stem, taken)`: the stem itself if no taken stem equals it ignoring ASCII case, otherwise the first of `stem.__2`, `stem.__3`, … that is free. `names::stem` turns a final `.__N` in a name into `___N`, so a `.__N` suffix only ever comes from numbering.
 - Kept stems are claimed first, so a new sibling never takes an existing file's name.
-- A renamed instance whose new name gives the same stem keeps the same source. `Files::renamed` marks it [touched](#touched) with a `Name` edit, so its files are still written: the new name reaches a meta file's `name` and a model file's stored name.
+- A renamed instance whose new name gives the same stem keeps the same source; it is still [touched](#touched), so the new name reaches a meta file's `name` and a model file's stored name.
 
 #### What each form writes
 
@@ -1371,71 +1255,50 @@ model part of wanted(placed, edits):
 </details>
 
 - `model::written` serializes one root with LZ4 compression (`Packing::Compressed`).
-- `links::point` removes the reference property and adds the attribute `Rojo_Target_<Property> = <link>`; `links::mark` adds `Rojo_Id = <link>`. Reading turns both back into a reference and removes them ([Reading the project](#links)).
+- `links::point` removes the reference property and adds the attribute `Rojo_Target_<Property> = <link>`; `links::mark` adds `Rojo_Id = <link>`. Reading turns both back into a reference ([Links](#links)).
 - `link_for(target)` returns the target's existing link, or makes one from the target's tree referent as text, records it, and pushes the target to `newly_linked`, so that the end of `write` rewrites the target's owner with its `Rojo_Id`.
 - A nested model's references to its own children leave its file (it holds the instance alone), so they always become links.
-- The in-place path and how its edits are built are in [Patching a model in place](#patching-a-model-in-place). It is tried only for a model that holds unknown properties; any other model is rewritten from the tree.
-- The rewrite note goes to the terminal and to every live window (see [Notes](#studio-to-files-notes)). `why` is one of the two texts above or the refusal from the in-place patch.
+- The in-place patch is tried only for a model that holds unknown properties; a link written into the file would need more than a patch, hence the first refusal. Any other model is rewritten from the tree.
+- The rewrite note goes to the terminal and to every live window (see [Notes](#studio-to-files-notes)).
 
 #### What tether will not delete or overwrite
 
 1. It deletes a file only when the path is in `seen`: a file it read or wrote during this run. Both `put` (for a `None`) and the stale sweep check this, and remove the path from `seen` as they go.
 2. It never deletes a path another placed source claims in the same write.
 3. It removes a folder only with `remove_dir`, which fails on a folder that is not empty, and only when no placed source claims that folder.
-4. It never overwrites an existing file absent from `seen`; it notes `<path> is not a file tether reads, so it was left as it is` and moves on (silently for a `.gitkeep`). `put` then answers false, and `write` gives the instance back the files it had, so they are not deleted as stale (the unit test `a_rename_onto_a_file_tether_does_not_read_keeps_the_old_file`). A file excluded by `globIgnorePaths` is never read, so it is never in `seen` (the unit test `a_file_tether_does_not_read_is_never_overwritten`).
+4. It never overwrites an existing file absent from `seen`; it notes `<path> is not a file tether reads, so it was left as it is` and moves on (silently for a `.gitkeep`). `write` then gives the instance back the files it had, so they are not deleted as stale. A file excluded by `globIgnorePaths` is never read, so it is never in `seen`.
 5. It does not rewrite a file whose new bytes hash to what `seen` holds for it.
 
-Every write, rename and deletion goes through `patiently`, which tries the step again while another program holds the file: on Windows an editor, antivirus or the search indexer opening a file makes these fail for a moment. It waits 25 ms, then twice as long each time, giving up after about 0.8 s; a step that still fails, or fails for any other reason, is noted as before. A held file is `PermissionDenied` or `ResourceBusy`, and on Windows also a sharing or lock violation (OS errors 32 and 33).
+Every write, rename and deletion goes through `patiently`, which tries the step again while another program holds the file: on Windows an editor, antivirus or the search indexer opening a file makes these fail for a moment. It waits 25 ms, then twice as long each time, giving up after about 0.8 s. A held file is `PermissionDenied` or `ResourceBusy`, and on Windows also a sharing or lock violation (OS errors 32 and 33).
 
 ### Patching a model in place
 
-`binary::patch::patched(original, edits)` (cli/src/binary/patch.rs) is the [in-place patch](#in-place-patch): it changes some property values inside an existing `.rbxm` by replacing only the property chunks those values live in, keeping every other chunk byte for byte. It exists for model files that hold [unknown properties](#unknown-properties): rewriting such a file from the [tree](#tree) would drop what tether could not read, while patching leaves those bytes where they were. It leaves behind nothing but the returned bytes, which the caller writes; on any doubt it refuses with a reason, and the caller rewrites the file instead and says so.
+`binary::patch::patched(original, edits)` (cli/src/binary/patch.rs) is the [in-place patch](#in-place-patch): it changes some property values inside an existing `.rbxm` by replacing only the property chunks those values live in, keeping every other chunk byte for byte. It exists for model files that hold [unknown properties](#unknown-properties): rewriting such a file from the [tree](#tree) would drop what tether could not read, while patching leaves those bytes where they were. On any doubt it refuses with a reason, and the caller rewrites the file instead and says so.
 
 #### Patching a model in place: in and out
 
 | | |
 | --- | --- |
-| Called by | `in_place` in cli/src/files/write.rs, from `Files::wanted`, during `Files::write` ([Studio to files](#writing-files-model-files)). Nothing else calls it outside tests. |
-| Arguments | `original`: the model file's bytes as they are on disk. `edits`: `[Edit { at, property, value }]`. |
-| `Edit.at` | Child indexes from the file's top-level [instance](#instance) down to the edited instance; `[]` is the top-level instance itself. |
-| `Edit.property` | The property's name as the tree holds it (canonical), or `"Name"` for the instance's name. |
-| `Edit.value` | The new value. |
-| Reads | Nothing but its arguments, the reflection database (defaults, canonical names) and the process-wide memory of `binary::read`. |
-| Returns | `Ok(bytes)`: the patched file. `Err(reason)`: a sentence the caller puts in its note. |
-| Side effects | None. It writes no file and prints nothing. |
+| Called by | `in_place` in cli/src/files/write.rs, from the model part of `Files::wanted` ([Model files](#writing-files-model-files)). Nothing else calls it outside tests. |
+| Arguments | `original`: the model file's bytes as they are on disk. `edits`: `[Edit { at, property, value }]`. `at` is the child indexes from the file's top-level [instance](#instance) down to the edited one (`[]` is the top-level instance); `property` is the canonical name, or `"Name"`. |
+| Reads | Nothing but its arguments, the reflection database and the process-wide memory of `binary::read`. |
+| Returns | `Ok(bytes)`: the patched file. `Err(reason)`: a sentence the caller puts in its note. It writes no file and prints nothing. |
 
 #### Patching a model in place: walkthrough
 
-1. **Deciding to patch** (`Files::wanted`, `Form::Model` branch, cli/src/files/write.rs). A model file is patched only when all of these hold; otherwise it is rewritten from the tree.
-
-   ```text
-   held     = [id] if the source is nested else tree.subtree(id)
-   dropped  = every "<Class>.<property>" among tree.unknown(h) for h in held
-   if dropped is empty:  rewrite from the tree                  # nothing would be lost
-   match edits:
-       Some(_) and the file holds or receives a link  -> Err("it holds references to instances in other files")
-       Some(edits)                                    -> in_place(tree, id, file, edits)
-       None                                           -> Err("its instances were added, removed, moved or renamed")
-   Ok(bytes)  -> write bytes (and the nested model's meta file)
-   Err(why)   -> rewrite from the tree, note:
-       "<file> was rewritten without <dropped joined by \", \">, which this tether cannot read (<why>). Update tether, then save the model from Studio again."
-   ```
-
-   "Holds or receives a link" means a held instance has a reference to an instance outside the file, or is itself the target of a [link](#link): either needs link attributes written into the file, which a patch does not do.
-
-2. **`Queue::edits_alone(id, is_in_the_same_file)`** (write.rs). Supplies `edits`.
+1. **`Queue::edits_alone(id, is_in_the_same_file)`** (write.rs). Supplies `edits`.
 
    ```text
    edits_alone(id, same) = Some(queue.set[id] or [])   if same and id not in queue.reshaped
                            None                        otherwise
    ```
 
-   - `same` is true when the instance's newly laid out [source](#source) equals its recorded one (same form, path and nesting): the file is the one on disk. In the whole re-layout loop of `Files::write` only [touched](#touched) instances that keep their file get this far; in the alone loop `same` compares the recorded source with `Layout::alone`'s.
-   - `queue.reshaped` holds owners whose file gained, lost or moved instances (`Files::reshaped`), and gives `None`. A renamed instance with its own source is laid out again with a new stem; when that stem differs, the path differs and `same` is false, giving `None`.
-   - `queue.set[owner]` gathers, since the last write, one `Edited { id, property }` per property in each [applied](#applied) update inside the owner's file (`Files::rewrite`), and `Edited { id, "Name" }` for each instance inside a model file that was renamed (`Files::renamed`). Repeats are kept; they carry the same current value.
+   - `same` is true when the instance's newly laid out [source](#source) equals its recorded one: the file is the one on disk.
+   - `queue.reshaped` holds owners whose file gained, lost or moved instances, and gives `None`, since a patch cannot add or remove an instance. A renamed instance with its own source whose stem changes has a different path, so `same` is false.
+   - `queue.set[owner]` gathers, since the last write, one `Edited { id, property }` per property in each applied update inside the owner's file, and `Edited { id, "Name" }` for each instance inside a model file that was renamed.
    - `Some([])` is possible (an owner touched with no property). Patching with no edits returns the original bytes, which `put` then finds already written.
 
-3. **`in_place(tree, model, file, edits)`** (write.rs). Builds the `Edit`s from the tree as it is at write time and calls `patched`.
+2. **`in_place(tree, model, file, edits)`** (write.rs). Builds the `Edit`s from the tree as it is at write time and calls `patched`.
 
    <details>
    <summary><code>in_place(tree, model, file, edits):</code></summary>
@@ -1460,54 +1323,17 @@ Every write, rename and deletion goes through `patiently`, which tries the step 
 
    </details>
 
-   The path uses the tree's child order. It matches the file's because the tree's children of a model come from reading that file, and any change to the set or order of instances inside it makes the owner reshaped. A nested model's file holds the instance alone and its children have their own files, so its edits always have `at = []`.
+   The path uses the tree's child order. It matches the file's because the tree's children of a model come from reading that file, and any change to the set or order of instances inside it makes the owner reshaped. A nested model's file holds the instance alone, so its edits always have `at = []`.
 
-4. **`chunks::stored(original)`** (cli/src/binary/chunks.rs). Splits the file into its header and chunks, decompressing each, and keeps every chunk's raw bytes and compression. See [The file layout](#the-file-layout).
+3. **`chunks::stored(original)`** and **`chunks::classes`** (cli/src/binary/chunks.rs). Split the file into its header and chunks, decompressing each but keeping every chunk's raw bytes and compression, and read every `INST` chunk into `Class { index, name, instances }`. See [The file layout](#the-file-layout).
 
-5. **`chunks::classes(&stored.file)`**. Reads every `INST` chunk into `Class { index, name, instances }`, keyed by class index.
+4. **`expected = binary::read(original)`**. Reads the file the way every other reader does, giving the instances and the [lost](#lost) properties. `expected.dom` is what the patched file must read back as; each replacement updates it.
 
-6. **`expected = binary::read(original)`** (cli/src/binary.rs). Reads the file the way every other reader does, giving the instances and the [lost](#lost) properties ([Reading the project](#model-files-the-reader-cannot-fully-decode)). `expected.dom` is what the patched file must read back as; each replacement updates it.
+5. **`paired(dom, file, classes)`**. Pairs each instance of `expected.dom` with its referent in the file, walking both trees from their single top-level instance: the `i`-th child in the dom with the `i`-th child the `PRNT` chunk lists, requiring equal classes and child counts. `parents(file)` requires exactly one `PRNT` chunk of version 0; a parent of `-1` makes the subject a root.
 
-7. **`paired(dom, file, classes)`**. Pairs each instance of `expected.dom` with its referent in the file, so that a path of child indexes can be turned into a referent and a column's referents into instances.
+6. **`columns(dom, pairing, classes, edits)`**. Groups the edits by the chunk they change: one `Column { class, property, edited: referent -> value }` per (class index, property name), a later edit to the same value winning. Each edit's `at` is followed from the top-level instance child by child (`reached`), and its value is checked by `refuse_written_against_other_chunks`.
 
-   <details>
-   <summary><code>paired(dom, file, classes):</code></summary>
-
-   ```text
-   paired(dom, file, classes):
-       class_of = referent -> its INST class
-       parents  = parents(file)                            # from the PRNT chunk
-       tops = dom.root().children()
-       if tops.len() != 1 or parents.roots.len() != 1:
-           Err("the file does not hold exactly one top-level instance")
-       pending = [(tops[0], parents.roots[0])]
-       while (instance, referent) = pending.pop():
-           class = class_of[referent] or Err("an instance in the PRNT chunk has no INST chunk")
-           children = parents.children[referent] or []
-           if class.name != instance.class or children.len() != instance.children().len():
-               Err("the file and the dom it reads as do not line up")
-           pending += zip(instance.children(), children)   # the i-th child with the i-th listed child
-           referent_of[instance] = referent; instance_of[referent] = instance
-   ```
-
-   </details>
-
-   `parents(file)` requires exactly one `PRNT` chunk of version 0 and splits its pairs: a parent of `-1` makes the subject a root, otherwise the subject is appended to its parent's children in the order the chunk lists them.
-
-8. **`columns(dom, pairing, classes, edits)`**. Groups the edits by the chunk they change: one `Column { class, property, edited: referent -> value }` per (class index, property name).
-
-   ```text
-   for edit in edits:
-       refuse_written_against_other_chunks(edit.property, edit.value)
-       instance = reached(dom, edit.at)                    # top-level instance, then child by index
-       referent = referent_of[instance]  or Err("an edited instance is not in the file's tree")
-       class    = the INST class listing referent  or Err("an edited instance has no INST chunk")
-       column(class, edit.property).edited[referent] = edit.value       # a later edit wins
-   ```
-
-   `reached` fails with "the file holds no instance" when the dom is empty and "`<at>` does not lead to an instance" (the index list in Rust debug form, as in `[0, 9]`) when an index is out of range.
-
-9. **`replacement(stored, classes, &mut expected, pairing, column)`**, once per column, in the order columns were first named. Computes the column's new chunk and where it goes.
+7. **`replacement(stored, classes, &mut expected, pairing, column)`**, once per column, in the order columns were first named. Computes the column's new chunk and where it goes.
 
    <details>
    <summary><code>replacement(column):</code></summary>
@@ -1546,48 +1372,48 @@ Every write, rename and deletion goes through `patiently`, which tries the step 
 
    `patched` refuses a second replacement with the same class and stored name: "two edited properties are both stored as `<name>`".
 
-10. **`written(class, property, values)`**. Encodes a column by letting rbx-binary write it, so tether never encodes a value type itself.
+8. **`written(class, property, values)`**. Encodes a column by letting rbx-binary write it, so tether never encodes a value type itself.
 
-    <details>
-    <summary><code>written(Class, property, values):</code></summary>
+   <details>
+   <summary><code>written(Class, property, values):</code></summary>
 
-    ```text
-    written(Class, property, values):
-        dom = a "DataModel" holder with one new Class instance per value, holding only
-              that value: as its Name when property == "Name" (a non-String is
-              Err("<Class>.<property> takes a String")), else as the one property
-        bytes = binary::write(dom, those instances, Packing::Plain)   # rbx-binary's error passes through
-        file = chunks::parse(bytes)
-        if the file has not exactly one class, or its referents are not 0, 1, …, n-1 in order:
-            Err("<Class>.<property> was not written as one column in order")
-        column = the one PROP chunk named "Name" when property == "Name",
-                 else the one PROP chunk not named "Name"
-                 or Err("<Class>.<property> is not written as exactly one chunk")
-        read = binary::read(bytes)
-        read_back = each instance's value as read
-                    or Err("<Class>.<property> does not read back from what it is written as")
-                    (also when anything was lost, or a value is missing)
-        return Written { name: column.name, type_id: column.type_id, values: column bytes, read_back }
-    ```
+   ```text
+   written(Class, property, values):
+       dom = a "DataModel" holder with one new Class instance per value, holding only
+             that value: as its Name when property == "Name" (a non-String is
+             Err("<Class>.<property> takes a String")), else as the one property
+       bytes = binary::write(dom, those instances, Packing::Plain)   # rbx-binary's error passes through
+       file = chunks::parse(bytes)
+       if the file has not exactly one class, or its referents are not 0, 1, …, n-1 in order:
+           Err("<Class>.<property> was not written as one column in order")
+       column = the one PROP chunk named "Name" when property == "Name",
+                else the one PROP chunk not named "Name"
+                or Err("<Class>.<property> is not written as exactly one chunk")
+       read = binary::read(bytes)
+       read_back = each instance's value as read
+                   or Err("<Class>.<property> does not read back from what it is written as")
+                   (also when anything was lost, or a value is missing)
+       return Written { name: column.name, type_id: column.type_id, values: column bytes, read_back }
+   ```
 
-    </details>
+   </details>
 
-    `wanted.name` is the name rbx-binary stores the property under, which can differ from the tree's name (a saved alias). `read_back` is how the new column reads, which is what the patched file will hold even where it differs from the requested value in representation.
+   `wanted.name` is the name rbx-binary stores the property under, which can differ from the tree's name (a saved alias). `read_back` is how the new column reads, which is what the patched file will hold even where it differs from the requested value in representation.
 
-11. **`spliced(original, stored, replacements)`**. Assembles the file.
+9. **`spliced(original, stored, replacements)`**. Assembles the file.
 
-    ```text
-    bytes = stored.file.header                             # the 32 header bytes, unchanged
-    for (at, raw) in stored.raw:
-        bytes += packed(replacement.chunk, replacement.compression)  if a replacement is Instead(at)
-                 raw.bytes                                           otherwise, byte for byte
-        bytes += packed(r.chunk, r.compression) for each replacement r that is After(at)
-    bytes += original[end of the END chunk ..]             # anything after END, unchanged
-    ```
+   ```text
+   bytes = stored.file.header                             # the 32 header bytes, unchanged
+   for (at, raw) in stored.raw:
+       bytes += packed(replacement.chunk, replacement.compression)  if a replacement is Instead(at)
+                raw.bytes                                           otherwise, byte for byte
+       bytes += packed(r.chunk, r.compression) for each replacement r that is After(at)
+   bytes += original[end of the END chunk ..]             # anything after END, unchanged
+   ```
 
-    A replaced chunk keeps the compression of the chunk it replaces; a new chunk takes the compression of the chunk it follows. `packed` compresses with LZ4 (`lz4_flex` block) or zstd (level 0) and writes the chunk header; a zstd failure is "`<NAME>` chunk: `<error>`".
+   A replaced chunk keeps the compression of the chunk it replaces; a new chunk takes the compression of the chunk it follows. `packed` compresses with LZ4 (`lz4_flex` block) or zstd (level 0).
 
-12. **`confirmed(bytes, expected)`**. Rereads the result and refuses it unless it reads as the original with exactly the edits.
+10. **`confirmed(bytes, expected)`**. Rereads the result and refuses it unless it reads as the original with exactly the edits.
 
     ```text
     reread = binary::read(bytes)
@@ -1595,8 +1421,8 @@ Every write, rename and deletion goes through `patiently`, which tries the step 
     if not same_losses(reread.lost, expected.lost):  Err("the patched file would lose different properties on reading")
     ```
 
-    - `same_instances` walks both doms from their roots in parallel, requiring equal names, classes and child counts, and builds a map of counterparts; then every pair must have the same number of properties and equal values. A `Ref`, or a `Content` that names an object, is equal when both are none or the left target's counterpart is the right target.
-    - `same_losses` requires the same number of losses and each loss to occur equally often in both.
+    - `same_instances` walks both doms from their roots in parallel, requiring equal names, classes and child counts, then equal properties for every pair. A `Ref`, or a `Content` that names an object, is equal when both are none or the left target's counterpart is the right target.
+    - `same_losses` requires each loss to occur equally often in both.
 
 #### The file layout
 
@@ -1614,7 +1440,7 @@ Only what `patched` reads or writes. Numbers are little-endian unless said other
 | 4 | Reserved, zero |
 | compressed length, or uncompressed length when plain | The data |
 
-A compressed chunk is zstd when its data starts with `28 b5 2f fd`, otherwise an LZ4 block. Running out of bytes is "the file ends inside a chunk"; a decompression failure is "`<NAME>` chunk: `<error>`". `chunks::stored` keeps each chunk's decompressed data, its compression, and its raw bytes (header and stored data as they were in the file), which is what makes byte-for-byte copying possible.
+A compressed chunk is zstd when its data starts with `28 b5 2f fd`, otherwise an LZ4 block. `chunks::stored` keeps each chunk's decompressed data, its compression, and its raw bytes, which is what makes byte-for-byte copying possible.
 
 **Referent lists.** Referents are `i32`s stored as a list: the bytes are interleaved (all first bytes of each big-endian value, then all second bytes, and so on), each value is zigzag-encoded, and each is the difference from the previous one (`chunks::numbers`).
 
@@ -1626,15 +1452,15 @@ A compressed chunk is zstd when its data starts with `28 b5 2f fd`, otherwise an
 
 #### `Name`
 
-`Name` is a column like any other in the file (a `PROP` chunk named `Name`), but rbx-dom keeps it as the instance's name rather than a property. The code handles it in four places: `held` reads `instance.name` and `hold` sets it (a non-String is "Name takes a String"); `written` puts the values in the scratch instances' names and picks the `Name` chunk; `in_place` sends the tree's name for an `Edited { property: "Name" }`. Renaming an instance inside a model file is therefore patched like a property edit.
+`Name` is a column like any other in the file (a `PROP` chunk named `Name`), but rbx-dom keeps it as the instance's name rather than a property. `held` reads `instance.name` and `hold` sets it; `written` puts the values in the scratch instances' names and picks the `Name` chunk; `in_place` sends the tree's name for an `Edited { property: "Name" }`. Renaming an instance inside a model file is therefore patched like a property edit.
 
 #### Values `patched` will not write
 
-`refuse_written_against_other_chunks` refuses a value whose type is one of `WRITTEN_AGAINST_OTHER_CHUNKS`: `Ref`, `SharedString`, `NetAssetRef`, `Content`. The message is "`<property>` holds a `<Type>`, which is written against other chunks of the file". It is checked for each edit and again for every value of the column after defaults are filled in. An edit to a reference inside a model with unknown properties is therefore always rewritten instead.
+`refuse_written_against_other_chunks` refuses a value whose type is one of `WRITTEN_AGAINST_OTHER_CHUNKS`: `Ref`, `SharedString`, `NetAssetRef`, `Content`, since their bytes point into other chunks of the file. The message is "`<property>` holds a `<Type>`, which is written against other chunks of the file". It is checked for each edit and again for every value of the column after defaults are filled in. An edit to a reference inside a model with unknown properties is therefore always rewritten instead.
 
 #### Every refusal
 
-In the order they can arise. `<named>` is `<Class>.<property>`.
+In the order they can arise. `<named>` is `<Class>.<property>`. Type ids are printed with `{:#04x}`, as in `0x01`.
 
 | Where | Text |
 | --- | --- |
@@ -1645,7 +1471,7 @@ In the order they can arise. `<named>` is `<Class>.<property>`.
 | `chunks::stored` | `not a Roblox binary file` |
 | `chunks::stored`, `chunks::class`, `parents` | `the file ends inside a chunk` |
 | `chunks::stored` | `<NAME> chunk: <decompression error>` |
-| `binary::read` | Its own refusals ([Reading the project](#model-files-the-reader-cannot-fully-decode)) |
+| `binary::read` | Its own refusals ([Model files the reader cannot fully decode](#model-files-the-reader-cannot-fully-decode)) |
 | `paired` | `the file does not hold exactly one top-level instance` |
 | `parents` | `the file has no PRNT chunk` |
 | `parents` | `the file has more than one PRNT chunk` |
@@ -1655,7 +1481,7 @@ In the order they can arise. `<named>` is `<Class>.<property>`.
 | `paired` | `the file and the dom it reads as do not line up` |
 | `columns`, `replacement` | `<property> holds a <Type>, which is written against other chunks of the file` |
 | `reached` | `the file holds no instance` |
-| `reached` | `<at> does not lead to an instance` |
+| `reached` | `<at> does not lead to an instance` (the index list in Rust debug form, as in `[0, 9]`) |
 | `columns` | `an edited instance is not in the file's tree` |
 | `columns` | `an edited instance has no INST chunk` |
 | `replacement` | `<named> could not be read, so it cannot be patched` |
@@ -1678,30 +1504,28 @@ In the order they can arise. `<named>` is `<Class>.<property>`.
 | `confirmed` | `the patched file would not read back as edited` |
 | `confirmed` | `the patched file would lose different properties on reading` |
 
-Type ids are printed with `{:#04x}`, as in `0x01`.
-
 #### Guarantees
 
-1. Every chunk not named by a replacement keeps its raw bytes, including its compression; so does the header and anything after `END` (the unit tests `an_edit_to_one_instance_among_several_changes_only_its_value_and_its_chunk`, `a_compressed_original_stays_compressed_and_keeps_its_untouched_bytes`, `a_chunk_of_an_unknown_type_is_kept_byte_for_byte_and_still_lost`).
+1. Every chunk not named by a replacement keeps its raw bytes, including its compression; so do the header and anything after `END`.
 2. A property chunk of a type tether cannot read is never edited (`could not be read`) and stays in the file, still lost on reading.
-3. An edit that keeps every value of a plain-stored file gives back the original bytes (the unit test `an_edit_that_keeps_the_value_gives_back_the_same_bytes`). A compressed replaced chunk is compressed again by tether, so its bytes need not match the original's.
-4. A property with no chunk yet gets a new chunk placed after the class's last `INST` or `PROP` chunk, with the class default for every other instance (the unit test `an_edit_to_a_property_with_no_chunk_adds_one_and_gives_the_rest_their_default`).
+3. An edit that keeps every value of a plain-stored file gives back the original bytes. A compressed replaced chunk is compressed again by tether, so its bytes need not match the original's.
+4. A property with no chunk yet gets a new chunk placed after the class's last `INST` or `PROP` chunk, with the class default for every other instance.
 5. Every value in a replaced column other than the edited ones is re-encoded, and the replacement is refused unless re-encoding the unedited column reproduces the stored bytes exactly.
 6. The result is returned only after it reads back as the original dom with the edits applied and with the same losses.
 
 ### Syncing the terrain
 
-The terrain is synced whenever the tree holds a `Terrain` under an anchor. A `Workspace` read from a folder always holds one: the folder's `Terrain.rbxm` when there is one, else a [provided](#provided) one that is [unrecorded](#unrecorded) until Studio's is first written. A `Terrain.rbxm` that appears beside it while serving becomes that terrain (`Files::provided_in_its_place`), since Studio holds only one. A project may also name it, as `"Terrain": { "$path": "Workspace/Terrain.rbxm" }`. A `Workspace` declared without `$path` holds none, so its terrain stays [never synced](#never-synced): it is not walked, written or touched in Studio. The wire anchor's `terrain` flag carries the choice to the plugin's walk and to `tether unpack`'s. The terrain is otherwise an ordinary [loose child](#loose-child) of its anchor: it gets an id, is compared property by property, and conflicts per property like any instance. Voxels are not merged.
+The terrain is synced whenever the tree holds a `Terrain` under an anchor. A `Workspace` read from a folder always holds one: the folder's `Terrain.rbxm` when there is one, else a [provided](#provided) one that is [unrecorded](#unrecorded) until Studio's is first written. A `Terrain.rbxm` that appears beside it while serving becomes that terrain (`Files::provided_in_its_place`), since Studio holds only one. A project may also name it, as `"Terrain": { "$path": "Workspace/Terrain.rbxm" }`. A `Workspace` declared without `$path` holds none, so its terrain stays [never synced](#never-synced). The wire anchor's `terrain` flag carries the choice to the plugin's walk and to `tether unpack`'s. The terrain is otherwise an ordinary [loose child](#loose-child) of its anchor: it gets an id, is compared property by property, and conflicts per property like any instance. Voxels are not merged.
 
 | Part | Where | What it does |
 | --- | --- | --- |
 | Stored | its model file | The properties Studio serializes (`SmoothGrid`, `PhysicsGrid`, `Materials`, `MaterialColors`, `WaterColor` and the rest), as rbx_binary reads and writes them. |
-| Studio to files | `Terrain.changed`, called from `Capture.flush` | Serializes the bound terrain and compares the bytes with the last ones. `Capture.go` and the end of each `Terrain.load` take the terrain as it is as the baseline, so only a later edit reports a change. A change marks the terrain dirty, and `copy` serializes the terrain itself, since a copy is not known to keep its voxels. |
-| Files to Studio | `outgoing::patch`, then `Terrain.load`, called from `Apply` | Voxel properties cannot be written by a script, so the update gets `replace` and a [carrier](#carrier). Studio cannot make or reparent a terrain, so `Apply` loads the carrier into the live terrain instead of swapping it, then sets the update's `values` and `carried` as usual. `Apply` destroys no carrier, since Studio refuses to destroy a terrain; a carrier left out of the place is dropped with the patch. |
+| Studio to files | `Terrain.changed`, called from `noteWhatRaisesNoSignal`, the first step of `Capture`'s flush | Serializes the bound terrain and compares the bytes with the last ones. `Capture.go` and the end of each `Terrain.load` take the terrain as it is as the baseline (`Terrain.remember`), so only a later edit reports a change. A change marks the terrain dirty, and the flush serializes the terrain itself, since a copy is not known to keep its voxels. |
+| Files to Studio | `outgoing::patch`, then `Terrain.load`, called from `Apply`'s `updateAll` | Voxel properties cannot be written by a script, so the update gets `replace` and a [carrier](#carrier). Studio cannot make or reparent a terrain, so `Apply` loads the carrier into the live terrain instead of swapping it, then sets the update's `values` and `carried` as usual. A carrier is never parented or destroyed, since Studio refuses to destroy a terrain; it is dropped with the patch. |
 
 Voxel edits and material colours raise no signal, which is why the terrain is compared by its bytes. Checks are spaced by the larger of 1 s and 20 times the last serialize, so checking takes at most about 5% of the time.
 
-`load(live, copy)`: `CopyRegion(copy.MaxExtents)` on the carrier, `Clear` on the live terrain, `PasteRegion(region, copy.MaxExtents.Min, true)`, then each material colour copied with `GetMaterialColor` and `SetMaterialColor`. Properties a plugin can set, `Decoration` among them, travel as `values` instead. After a load the next check sees new bytes and sends the terrain back once; the CLI finds it equal to the tree, or records what the load did not reproduce.
+`load(live, copy)`: `CopyRegion(copy.MaxExtents)` on the carrier, `Clear` on the live terrain, `PasteRegion(region, copy.MaxExtents.Min, true)`, then each material colour copied with `GetMaterialColor` and `SetMaterialColor`. Properties a plugin can set, `Decoration` among them, travel as `values` instead.
 
 What the experiments found (Studio 0.749, 2026-12-05 and 06, `harness run terrain` and `harness run voxels` in `experiments/`, on a generated terrain 512 studs wide, 308,436 cells):
 
@@ -1723,65 +1547,30 @@ Not known:
 
 Each command, followed through the code in the order things run. `tether serve` takes four sections: the command itself, then one for each thing that happens while it runs.
 
+Arguments are parsed by `arguments::parse` (`cli/src/arguments.rs`) for every command: options in any order, a repeated option keeping its last value, an unknown one refused as "`<option>` is not an option of `tether <command>`" and a missing value as "`<option>` needs a value". `main` prints a parse error as `error: <problem>`, a blank line and the whole help text, and any other `Err` as `error: <problem>`, then exits with failure.
+
 ### `tether build`
 
 Builds the [project](#project) into one Roblox binary file: a place (`.rbxl`) when the project's root is a `DataModel`, a model (`.rbxm`) otherwise. It reads the files, never Studio, and leaves behind only the output file.
 
 #### `tether build`: in and out
 
-- Arguments: `--output FILE` (required), `--project FILE` (default `default.project.json` in the current folder), `--strict`.
+- Arguments: `--output FILE` (required: "`tether build` needs --output FILE"), `--project FILE` (default `default.project.json` in the current folder), `--strict`.
 - Read: the project file and everything it points at ([Reading the project](#reading-the-project)).
 - Written: `FILE`, and any missing folders above it.
-- Ends:
-  - Success: `Built <FILE>` on stdout, exit code 0.
-  - Failure: `error: <problem>` on stderr, exit code 1. Warnings (`warning: ...`) go to stderr either way.
+- Ends: `Built <FILE>` on stdout, exit code 0; or `error: <problem>` on stderr, exit code 1. Warnings (`warning: ...`) go to stderr either way.
 
 #### `tether build`: walkthrough
 
-1. **Parse the arguments.** `main` (`cli/src/main.rs`) passes everything after the program name to `arguments::parse` (`cli/src/arguments.rs`).
+1. **Read the project.** `commands::build` (`cli/src/commands.rs`) calls `commands::loaded`, then `commands::read(project, Authority::Files)` ([Reading the project](#reading-the-project)). The authority does not matter: the single accept has nothing to conflict with.
 
-   ```text
-   parse(["build", rest...]):
-       allowed = ["--project", "--output", "--strict"]
-       for option in rest, in any order:
-           option not in allowed -> error "`<option>` is not an option of `tether build`"
-           "--project" | "--output" -> take the next word as its value
-                                       # none left: error "`<option>` needs a value"
-           "--strict" -> strict = true
-       project = --project ?? "default.project.json"
-       output  = --output  ?? error "`tether build` needs --output FILE"
-       return Command::Build(Build { project, output, strict })
-   ```
+2. **Report what was [lost](#lost).** `commands::warn_of_what_was_lost` prints, for each `(file, Lost)` in `files.lost`, `warning: <file relative to the project folder>: <Lost::says()>` (a file outside the project folder with its full path, `commands::shown`), and, when there was at least one, `warning: the properties above were not read, because this tether is older than the Studio that saved them. Update tether.`
 
-   A repeated option keeps its last value. A parse error is printed by `main` as `error: <problem>`, a blank line, and the whole help text, then exit code 1.
+3. **Apply `--strict`.** When something was lost and `--strict` was given, the build stops with `some model files were not fully read, and --strict was given`. Without it the lost properties are absent from the output.
 
-2. **Read the project.** `commands::build` (`cli/src/commands.rs`) calls `commands::loaded`, then `commands::read(project, Authority::Files)`: the whole stage in [Reading the project](#reading-the-project). It returns the [core](#core), whose [tree](#tree) holds the project, and the [files view](#files-view). The [authority](#authority) does not matter here: the single accept has nothing to conflict with.
+4. **Check the output's ending.** `place::ending` (`cli/src/place.rs`) gives `rbxl` when the tree's root is a `DataModel` and `rbxm` otherwise. The output's extension must be exactly that (case-sensitive), or the build fails with `this project builds a .<ending> file; give --output a name ending in .<ending>`, since the two endings hold different things (next step).
 
-3. **Report what was [lost](#lost).** `commands::warn_of_what_was_lost` prints, for each `(file, Lost)` in `files.lost`:
-
-   ```text
-   warning: <file relative to the project folder>: <Lost::says()>
-   ```
-
-   and, when there was at least one, a closing line:
-
-   ```text
-   warning: the properties above were not read, because this tether is older than the Studio that saved them. Update tether.
-   ```
-
-   It returns whether anything was lost. A file outside the project folder is shown with its full path (`commands::shown`). The wording of each loss and why a property is lost are in [Reading the project, Model files the reader cannot fully decode](#model-files-the-reader-cannot-fully-decode).
-
-4. **Apply `--strict`.** When something was lost and `--strict` was given, the build stops with `some model files were not fully read, and --strict was given`, after the warnings. Without `--strict` it goes on, and the lost properties are absent from the output.
-
-5. **Check the output's ending.** `place::ending` (`cli/src/place.rs`) gives `rbxl` when the tree's root is a `DataModel` and `rbxm` otherwise. The output's extension must be exactly that string (the comparison is case-sensitive, and a name without an extension fails):
-
-   ```text
-   this project builds a .<ending> file; give --output a name ending in .<ending>
-   ```
-
-   The check exists because the two endings hold different things (next step). The ending is taken from the tree, so a wrong one is reported after the whole project has been read and the lost-property warnings printed.
-
-6. **Produce the bytes.** `place::built(tree)`:
+5. **Produce the bytes.** `place::built(tree)`:
 
    ```text
    place::built(tree):
@@ -1791,15 +1580,13 @@ Builds the [project](#project) into one Roblox binary file: a place (`.rbxl`) wh
        return binary::write(tree.dom(), roots, Packing::Compressed)
    ```
 
-   A place file has no `DataModel` instance in it: its top-level instances are the services (and anything else the project put directly under the root), so those are written as the roots. A model file holds the root itself. `binary::write` (`cli/src/binary.rs`) serializes with rbx-binary using LZ4 compression. What is written is the [instance](#instance) data in the tree as it is: every property read from files and from the project file, and `Ref` properties (including those turned back from [links](#link)). The tree's [unknown properties](#unknown-properties) lists and [open node](#open-node) marks are not part of the file. Both error messages are unreachable after a successful read, which always adds a root.
+   A place file has no `DataModel` instance in it: its top-level instances are the services (and anything else the project put directly under the root). A model file holds the root itself. `binary::write` serializes with rbx-binary using LZ4 compression. The tree's [unknown properties](#unknown-properties) lists and [open node](#open-node) marks are not part of the file.
 
-7. **Write the file.** `commands::written(output, bytes)` creates the output's parent folders (`fs::create_dir_all`, skipped when the path has no parent folder), then writes the bytes, replacing any file there. Errors are `<folder>: <io error>` or `<file>: <io error>`.
-
-8. **Report.** `Built <output>` on stdout, as the path was given. `main` returns exit code 0.
+6. **Write the file.** `commands::written(output, bytes)` creates the output's parent folders, then writes the bytes, replacing any file there. Errors are `<folder>: <io error>` or `<file>: <io error>`.
 
 #### The launch build is not this
 
-`serve --open` builds the place through `place::built_to_launch`, which differs from `place::built`: it adds a [launch key](#launch-key) attribute to `ServerStorage` and writes to the [cached place](#cached-place). That is described in [`tether serve`](#tether-serve).
+`serve --open` builds the place through `place::built_to_launch`, which adds a [launch key](#launch-key) attribute to `ServerStorage` and writes to the [cached place](#cached-place). That is described in [`tether serve`](#tether-serve-walkthrough), step 4.
 
 ### `tether sourcemap`
 
@@ -1807,88 +1594,46 @@ Writes a [sourcemap](#sourcemap): the [project](#project)'s [tree](#tree) as JSO
 
 #### `tether sourcemap`: in and out
 
-- Arguments: `--project FILE` (default `default.project.json` in the current folder), `--output FILE`, `--watch`, `--include-non-scripts`. `--watch` needs `--output`.
+- Arguments: `--project FILE` (default `default.project.json` in the current folder), `--output FILE`, `--watch`, `--include-non-scripts`. `--watch` needs `--output` ("`tether sourcemap --watch` needs --output FILE").
 - Read: the project and its files ([Reading the project](#reading-the-project)); with `--watch`, every file that changes under the watched roots afterwards.
 - Written: `FILE` (and missing folders above it), or stdout when `--output` is not given.
 - Ends:
   - One-shot: exit code 0 after writing, or `error: <problem>` on stderr and exit code 1.
-  - `--watch`: prints `Keeping <FILE> up to date. Press Ctrl+C to stop.` and runs until the process is killed. There is no signal handling. It returns (exit code 0) only if the watcher's channel closes. Errors before the loop starts end it with `error: <problem>` and exit code 1.
+  - `--watch`: prints `Keeping <FILE> up to date. Press Ctrl+C to stop.` and runs until the process is killed. There is no signal handling. It returns (exit code 0) only if the watcher's channel closes.
 
 #### Walkthrough: one-shot
 
-1. **Parse the arguments.** `arguments::parse` (`cli/src/arguments.rs`) allows `--project`, `--output`, `--watch` and `--include-non-scripts` after `sourcemap`; any other word is "`<option>` is not an option of `tether sourcemap`". Without `--watch` the result is `Command::Sourcemap(Sourcemap { project, output, listed })`, `output` optional, `listed` `Listed::Everything` with `--include-non-scripts` and `Listed::Scripts` without. A parse error is printed with the help text and exits 1.
+1. **Parse.** Without `--watch` the result is `Command::Sourcemap(Sourcemap { project, output, listed })`: `listed` is `Listed::Everything` with `--include-non-scripts` and `Listed::Scripts` without.
 
-2. **Read the project.** `commands::sourcemap` (`cli/src/commands.rs`) calls `commands::loaded` and `commands::read(project, Authority::Files)` ([Reading the project](#reading-the-project)). Lost properties are not reported: neither form of `sourcemap` calls `warn_of_what_was_lost`.
+2. **Read the project.** `commands::sourcemap` calls `commands::loaded` and `commands::read(project, Authority::Files)`. Lost properties are not reported: neither form of `sourcemap` calls `warn_of_what_was_lost`.
 
-3. **Make the text.** `sourcemap::written(tree, project.folder, paths_of: id -> files.paths(id), listed).text` (`cli/src/sourcemap.rs`), described in [What the sourcemap holds](#what-the-sourcemap-holds).
+3. **Make the text.** `sourcemap::written(tree, project.folder, paths_of: id -> files.paths(id), listed).text` (`cli/src/sourcemap.rs`); see [What the sourcemap holds](#what-the-sourcemap-holds).
 
-4. **Write it.** With `--output`, `commands::written` creates the missing parent folders and writes the text with no trailing newline (errors `<folder>: <io error>` or `<file>: <io error>`). Without, `println!` prints it to stdout followed by a newline. Nothing else is printed on success.
+4. **Write it.** With `--output`, `commands::written` creates the missing parent folders and writes the text with no trailing newline. Without, it is printed to stdout followed by a newline.
 
 #### Walkthrough: `--watch`
 
-1. **Parse.** With `--watch`, `arguments::parse` returns `Command::KeepSourcemap(Watched { project, output, listed })`; a missing `--output` is "`tether sourcemap --watch` needs --output FILE". `main` calls `commands::serve::keep_a_sourcemap` (`cli/src/commands/serve.rs`), which borrows `serve`'s `Session` with no Studio side.
+1. **Parse.** With `--watch`, `arguments::parse` returns `Command::KeepSourcemap(Watched { project, output, listed })`, and `main` calls `commands::serve::keep_a_sourcemap` (`cli/src/commands/serve.rs`), which borrows `serve`'s `Session` with no Studio side.
 
 2. **Read the project**, as in the one-shot form, with `Authority::Files`.
 
-3. **Start watching.** `watch::start(files.watched(), report)` (`cli/src/files/watch.rs`) starts the file watcher; each [batch](#batch) it reports is sent down an `mpsc` channel that the loop reads.
+3. **Start watching.** `watch::start(files.watched(), report)` ([Watching](#watching)); each [batch](#batch) is sent down an `mpsc` channel the loop reads.
 
-   ```text
-   Files::watched():
-       roots = [project.file] + every .luaurc that was read
-               + the path of every source whose form is not Project
-       return watch::covering(roots)        # sorted, without duplicates,
-                                            # dropping any path inside another kept path
-   ```
+4. **Make the session.** `Session { clients: none, built: none, mode: Mode::Files, agrees_to_everything: false, sourcemap: Some(Kept::at(output, listed)), … }`, then `Session::keep_the_sourcemap` writes the first sourcemap and the `Keeping ... up to date` line is printed.
 
-   Every file and folder read lies under some `$path`, so the [covering](#covering) roots come down to the project file and each `$path` that is not inside another. A root that is a folder is watched recursively, a file non-recursively. A watcher error is `<root>: <error>`.
-
-4. **Make the session.** `Session { core, files, clients: none, built: none, mode: Mode::Files, agrees_to_everything: false, sourcemap: Some(Kept::at(output, listed)) }`. `Kept` holds the output path, which instances to list, the last map written (`sourcemap::Map`: its text, and the ids and file paths it lists; empty at first), and `is_stale` (true at first).
-
-5. **Write the first sourcemap.** `Session::keep_the_sourcemap`, then the `Keeping ... up to date` line.
-
-6. **Loop.**
+5. **Loop.**
 
    ```text
    for paths in channel:                    # blocks until the watcher reports a batch
-       session.files_changed(paths)
-       session.keep_the_sourcemap()
+       session.files_changed(paths)         # Files to Studio, step 2
+       session.keep_the_sourcemap()         # tether serve, Keeping the sourcemap
    ```
 
-   `Session::files_changed`:
-
-   ```text
-   files_changed(paths):
-       changes = files.changed(paths, core.tree, core.journal.revision())   # Files to Studio
-       for note in changes.notes: say("warn", note)                         # stderr "warn: <note>"
-       for change in changes.changes:
-           accepted = core.accept(Origin::Files, change.base, change.patch, &mut change.fragment)
-                                                                            # Accepting a patch
-           files.settled(core.tree, change.arriving, accepted.applied, core.journal.revision())
-           files.restore(core.tree, accepted.rejected, now)
-           forward(accepted.applied)
-   ```
-
-   - `Files::changed`, which rereads each changed path into a [change](#change), is described in [Files to Studio](#tether-serve-a-saved-file-reaches-studio). One of its notes matters here: an edit to the project file gives `warn: the project file changed; restart tether to use it`, and the sourcemap keeps the old project's shape.
-   - `Core::accept` is described in [Accepting a patch](#accepting-a-patch). With `Authority::Files` and [origin](#origin) `Files` the files always win, so the only rejections possible are `Missing` ones, which `Files::restore` skips, so `restore` changes nothing in this mode. The loop has no writing step: `write_what_is_due` is never called.
-   - `Files::settled` records the [sources](#source) and [links](#link) of what arrived, as on the first read ([Reading the project](#reading-the-project), step 13).
-   - `Session::forward` with no clients only decides staleness, as in [Forwarding](#forwarding).
-
-   `Session::keep_the_sourcemap`:
-
-   ```text
-   keep_the_sourcemap():
-       if not kept.is_stale: return
-       kept.is_stale = false
-       map = sourcemap::written(core.tree, project.folder, id -> files.paths(id), kept.listed)
-       if map.text == kept.map.text: kept.map = map; return   # unchanged; the file is not touched
-       written(kept.path, map.text)
-           ok    -> kept.map = map
-           error -> stderr "warning: <problem>"  # retried only when the map next goes stale
-   ```
+   With `Authority::Files` and origin `Files` the files always win, so the only rejections possible are `Missing` ones, which `Files::restore` skips. The loop has no writing step. An edit to the project file gives `warn: the project file changed; restart tether to use it`, and the sourcemap keeps the old project's shape. `Session::forward` with no clients only decides staleness ([Forwarding](#forwarding)).
 
 #### What the sourcemap holds
 
-`sourcemap::written` walks the tree from its root (`tree.root()`; an empty tree gives `{}`) and serializes each instance as compact JSON (`serde_json::to_string`). With `Listed::Scripts` an instance is listed only when it is the root, a script (`reflection::is_script`), or holds a listed child, so the inside of model files and folders of parts are left out. On AnimeExpeditions that is about 8,300 of 300,000 instances. The returned `Map` also holds the ids and file paths it listed, which the session uses to decide when the map goes stale.
+`sourcemap::written` walks the tree from its root (an empty tree gives `{}`) and serializes each instance as compact JSON. With `Listed::Scripts` an instance is listed only when it is the root, a script (`reflection::is_script`), or holds a listed child, so the inside of model files and folders of parts are left out. On AnimeExpeditions that is about 8,300 of 300,000 instances. The returned `Map` also holds the ids and file paths it listed, which the session uses to decide when the map goes stale.
 
 | Field | Value | Left out when |
 | --- | --- | --- |
@@ -1899,14 +1644,14 @@ Writes a [sourcemap](#sourcemap): the [project](#project)'s [tree](#tree) as JSO
 
 Children come in tree order: project nodes in the project file's order, a folder's entries in file-name order, a model's instances in the order the model file stores them.
 
-Each path is made relative to the project folder (`strip_prefix(project.folder)`) and its components joined with `/`, so the separator is `/` on every system. A path outside the project folder (from a `$path` with `..`) is not stripped and is written with all its components, see [Edge cases](#tether-sourcemap-edge-cases).
+Each path is made relative to the project folder and its components joined with `/`, so the separator is `/` on every system. A path outside the project folder (from a `$path` with `..`) is written with all its components, see [Edge cases](#tether-sourcemap-edge-cases).
 
 ##### Which files a node lists
 
 `Files::paths(id)` (`cli/src/files.rs`), in order:
 
 1. No [source](#source) for this id: `[]`. These are the instances inside a model file, other than its root.
-2. A `Project` [form](#form) source: the project file when the id is the tree's root, `[]` for every other project node. A service declared in the project file has no file of its own.
+2. A `Project` [form](#form) source: the project file when the id is the tree's root, `[]` for every other project node.
 3. Otherwise `Source::file()`, then the [meta file](#meta-file) when it is one of the files [seen](#seen):
 
 | Source | `Source::file()` | Meta file listed when seen |
@@ -1922,19 +1667,22 @@ A folder without an `init.meta.json` therefore lists no files.
 
 #### Watching
 
-`watch::start(roots, report)`:
+`Files::watched()` is the project file, every `.luaurc` that was read, and the path of every [source](#source) whose [form](#form) is not `Project`, reduced by `watch::covering` to the paths no other listed path contains. Every file read lies under some `$path`, so the [covering](#covering) roots come down to the project file and each outermost `$path`. The roots are fixed when watching starts.
+
+`watch::start(roots, report)` (`cli/src/files/watch.rs`):
 
 <details>
 <summary><code>watch::start(roots, report):</code></summary>
 
 ```text
 watch::start(roots, report):
-    watcher = notify's recommended watcher
-              on each event that is not an access: send each of its paths to `events`
-    for root in roots: watch root, recursive when it is a folder
+    watcher = notify's recommended watcher, on each event:
+        events were lost (need_rescan), or an error -> send every watched folder
+        an access                                   -> nothing
+        otherwise                                   -> send each of its paths
+    for root in roots: watch root, recursive when it is a folder   # error "<root>: <error>"
     spawn a thread:
-        loop:
-            first = events.recv()                      # wait for the first path
+        while first = events.recv():                   # wait for the first path
             batch = [first]; started = now
             while now - started < LONGEST_BATCH (250 ms):
                 next = events.recv_timeout(QUIET_FOR (30 ms))
@@ -1945,7 +1693,7 @@ watch::start(roots, report):
 
 </details>
 
-A batch closes after 30 ms without a new path, or once 250 ms have passed since its first path (checked between receives, so the last wait can end up to 30 ms later). Saving several files at once therefore arrives as one batch and one sourcemap rewrite. The returned `Watch` owns the watcher; `keep_a_sourcemap` holds it in `_watch` for as long as the loop runs.
+A batch closes after 30 ms without a new path, or once 250 ms have passed since its first path. Saving several files at once therefore arrives as one batch and one sourcemap rewrite. When the system says events were lost, every watched folder is reported, so it is reread whole. The returned `Watch` owns the watcher, and must be held for as long as the loop runs.
 
 #### `tether sourcemap`: edge cases
 
@@ -1955,12 +1703,12 @@ A batch closes after 30 ms without a new path, or once 250 ms have passed since 
 
 ### `tether plugin`
 
-Puts the Studio plugin where Studio loads plugins from, or takes it away. The plugin is not downloaded or found on disk: the `plugin/` folder is packed into a `.rbxm` when the CLI is compiled and embedded in the binary, so `install` always writes the plugin that matches the CLI. `install` leaves `TetherManagedPlugin.rbxm` in the [plugins folder](#plugins-folder), or writes it to `--output FILE` for a tool that places plugins itself; `uninstall` removes it.
+Puts the Studio plugin where Studio loads plugins from, or takes it away. The plugin is not downloaded or found on disk: the `plugin/` folder is packed into a `.rbxm` when the CLI is compiled and embedded in the binary, so `install` always writes the plugin that matches the CLI. `install` leaves `TetherManagedPlugin.rbxm` (`plugin::FILE_NAME`) in the [plugins folder](#plugins-folder), or writes it to `--output FILE` for a tool that places plugins itself; `uninstall` removes it.
 
 #### `tether plugin`: in and out
 
-- Arguments: exactly one of `install`, `install --output FILE` or `uninstall`.
-- Read: with `--output`, nothing. Otherwise the environment variable `HOME` (macOS) or `LOCALAPPDATA` (Windows). Nothing else; the plugin's bytes are inside the binary.
+- Arguments: exactly one of `install`, `install --output FILE` or `uninstall`; anything else is "`tether plugin` takes `install [--output FILE]` or `uninstall`".
+- Read: with `--output`, nothing. Otherwise the environment variable `HOME` (macOS) or `LOCALAPPDATA` (Windows).
 - Written: `install` creates the plugins folder if needed and writes `<plugins folder>/TetherManagedPlugin.rbxm`, replacing any file there. `install --output FILE` creates FILE's folders and writes FILE. `uninstall` deletes `<plugins folder>/TetherManagedPlugin.rbxm`.
 - Ends:
   - `install`: `Installed the Studio plugin at <file>. Restart Studio to load it.` on stdout, exit code 0.
@@ -1970,61 +1718,13 @@ Puts the Studio plugin where Studio loads plugins from, or takes it away. The pl
 
 #### Walkthrough: compile time
 
-This half runs when `cargo` builds the CLI, not when `tether` runs.
+1. **Run the build script.** `cli/build.rs` tells cargo to rerun it when `../plugin` or `build.rs` changes, then calls `write_packed_plugin`. On failure it prints `couldn't pack the Studio plugin: <problem>`, which fails the compile.
 
-1. **Run the build script.** `cli/build.rs` `main` tells cargo to rerun it when `../plugin` or `build.rs` changes (`cargo:rerun-if-changed`), then calls `write_packed_plugin`. On failure it prints `couldn't pack the Studio plugin: <problem>` and exits with failure, which fails the compile.
+2. **Pack the folder.** `pack::packed(Path::new("../plugin"))` (`cli/src/plugin/pack.rs`, which `build.rs` includes with `#[path]`). `pack.rs` uses only the build-dependencies (`rbx_binary`, `rbx_dom_weak`) and none of the CLI's modules, so its rules are its own, not the file reader's (table below). The root is `folder_instance(plugin/, name: "Tether", left_out: ["tests"])`. A folder's instance is its `init.server.luau` (a `Script`) or else its `init.luau` (a `ModuleScript`) or else a `Folder`. Sources are read as UTF-8 with a leading byte order mark removed and every CRLF replaced with LF. Entries are sorted by file name as a byte string, so children come out the same on every system and packing the same folder twice gives the same bytes; a name that is not UTF-8 is an error.
 
-2. **Pack the folder.** `pack::packed(Path::new("../plugin"))` (`cli/src/plugin/pack.rs`, which `build.rs` includes with `#[path]`). The path is relative to the `cli` crate, where cargo runs build scripts. `pack.rs` uses only the build-dependencies (`rbx_binary`, `rbx_dom_weak`) and none of the CLI's modules, so its rules are its own, not the file reader's.
+3. **Store it.** `write_packed_plugin` writes the bytes to `$OUT_DIR/Tether.rbxm`.
 
-   ```text
-   packed(folder):
-       root  = folder_instance(folder, name: "Tether", left_out: ["tests"])
-       dom   = WeakDom with root as its root
-       bytes = rbx_binary::to_writer(dom, [root])       # error "<folder>: <error>"
-   ```
-
-   <details>
-   <summary><code>folder_instance(folder, name, left_out):</code></summary>
-
-   ```text
-   folder_instance(folder, name, left_out):
-       init = first of INIT_RULES_BY_PRECEDENCE that is a file in folder:
-                  1. init.server.luau -> Script
-                  2. init.luau        -> ModuleScript
-       instance = init ? <its class> with Source = source(init file) : Folder
-       for entry in entries(folder):                  # sorted by file name
-           skip when: entry is the chosen init file
-                      or its name starts with "."
-                      or its name is in left_out
-           a folder -> child folder_instance(entry, its name, left_out: [])
-           a file   -> file_instance(entry), skipped when no rule matches
-       return instance named <name> with those children
-   ```
-
-   </details>
-
-   ```text
-   file_instance(entry):
-       first of FILE_RULES_LONGEST_ENDING_FIRST whose ending the name has:
-           ".server.luau" -> Script
-           ".client.luau" -> LocalScript
-           ".luau"        -> ModuleScript
-       name = file name without that ending
-       Source = source(file)
-   ```
-
-   ```text
-   source(file):
-       text = read file as UTF-8                    # error "<file>: <io error>", also for invalid UTF-8
-       remove a leading byte order mark (U+FEFF)
-       replace every CRLF with LF
-   ```
-
-   `entries` lists the folder (error `<folder>: <io error>`), requires every name to be UTF-8 (`<path>: the name isn't valid UTF-8`), and sorts by file name as a string, so the order is byte order (`Z` before `a`) and children come out the same on every system. Packing the same folder twice gives the same bytes (the unit test `packing_twice_gives_the_same_bytes`).
-
-3. **Store it.** `write_packed_plugin` writes the bytes to `$OUT_DIR/Tether.rbxm` (`OUT_DIR isn't set` when cargo did not set it).
-
-4. **Embed it.** `cli/src/plugin.rs` holds the file as `PACKED_PLUGIN`, through `include_bytes!(concat!(env!("OUT_DIR"), "/Tether.rbxm"))`. This is the [packed plugin](#packed-plugin). `plugin.rs` declares `mod pack` only under `#[cfg(test)]`: the binary never packs at run time, and the test `the_embedded_plugin_is_the_plugin_folder_packed` checks that the embedded bytes equal a fresh pack of `plugin/`.
+4. **Embed it.** `cli/src/plugin.rs` holds the file as `PACKED_PLUGIN`, through `include_bytes!(concat!(env!("OUT_DIR"), "/Tether.rbxm"))`: the [packed plugin](#packed-plugin). `plugin.rs` declares `mod pack` only under `#[cfg(test)]`: the binary never packs at run time, and the test `the_embedded_plugin_is_the_plugin_folder_packed` checks that the embedded bytes equal a fresh pack of `plugin/`.
 
 ##### What `plugin/` packs into
 
@@ -2042,13 +1742,13 @@ This half runs when `cargo` builds the CLI, not when `tether` runs.
 | any other file (`.md`, `.lua`, `.json`, …) | left out |
 | `init.luau` beside `init.server.luau` | `ModuleScript` named `init`, a child, since only the server script became the folder's instance |
 
-The rules differ from the CLI's file reader ([Reading the project](#what-each-file-becomes)): only `.luau` is read, there are no `.local`, `.legacy` or `.plugin` endings (`X.local.luau` would become a `ModuleScript` named `X.local`), no meta files and no model files.
+Only `.luau` is read; there are no `.local`, `.legacy` or `.plugin` endings (`X.local.luau` would become a `ModuleScript` named `X.local`), no meta files and no model files.
 
 #### Walkthrough: `tether plugin install` and `uninstall`
 
-1. **Parse.** `arguments::parse` (`cli/src/arguments.rs`) takes `plugin` followed by exactly one word: `install` gives `Command::Plugin(Plugin::Install)`, `uninstall` gives `Command::Plugin(Plugin::Uninstall)`. Anything else, including nothing or a second word, is "`tether plugin` takes `install` or `uninstall`", printed by `main` with the help text, exit code 1.
+1. **Parse.** `install` gives `Command::Plugin(Plugin::Install)`, `install --output FILE` gives `Plugin::WriteTo(FILE)`, `uninstall` gives `Plugin::Uninstall`.
 
-2. **Find the plugins folder.** `commands::plugin` (`cli/src/commands.rs`) first calls `studio::plugins_folder` (`cli/src/studio.rs`), for both actions:
+2. **Find the plugins folder** (install and uninstall). `studio::plugins_folder` (`cli/src/studio.rs`):
 
    ```text
    plugins_folder():
@@ -2058,30 +1758,9 @@ The rules differ from the CLI's file reader ([Reading the project](#what-each-fi
        other   -> error "Roblox Studio does not run on this system"
    ```
 
-   The folder is not checked for existence here. On a system other than macOS or Windows both actions fail with that message.
+3. **Write.** `plugin::install(folder)` creates the folder and its parents and writes `PACKED_PLUGIN` to `folder/TetherManagedPlugin.rbxm`; `plugin::written(file)` writes it to the file `--output` named, creating its folders.
 
-3. **Install.** `plugin::install(folder)` (`cli/src/plugin.rs`):
-
-   ```text
-   install(folder):
-       create folder and its parents                       # error "<folder>: <io error>"
-       write PACKED_PLUGIN to folder/TetherManagedPlugin.rbxm           # replaces an older file; error "<file>: <io error>"
-       return folder/TetherManagedPlugin.rbxm
-   ```
-
-   `commands::plugin` prints `Installed the Studio plugin at <file>. Restart Studio to load it.`
-
-4. **Uninstall.** `plugin::uninstall(folder)`:
-
-   ```text
-   uninstall(folder):
-       delete folder/TetherManagedPlugin.rbxm
-           ok        -> Some(file)      # prints "Removed <file>."
-           not found -> None            # prints "The Studio plugin was not installed."
-           other     -> error "<file>: <io error>"
-   ```
-
-   Only `TetherManagedPlugin.rbxm` is touched; the plugins folder stays, even if it is left empty.
+4. **Uninstall.** `plugin::uninstall(folder)` deletes `folder/TetherManagedPlugin.rbxm`: `Some(file)` when it was there, `None` when it was not found, an error otherwise. The plugins folder stays, even if it is left empty.
 
 `serve --open` uses the same folder and file name to warn when the plugin is missing ([`tether serve`](#tether-serve)).
 
@@ -2093,10 +1772,10 @@ The rules differ from the CLI's file reader ([Reading the project](#what-each-fi
 
 | | |
 | --- | --- |
-| Arguments | `--project FILE`, `--mode MODE`, `--auth SIDE`, `--open`, `--sourcemap FILE`, `--yes`, `--until-stdin-closes` (see step 2) |
-| Reads | The project file and every file it names, once at start-up. File-system events under the watched roots. HTTP requests and WebSocket messages on `127.0.0.1`, one port in 34900–34915. Standard input, only to ask the first-sync question. |
+| Arguments | `--project FILE`, `--mode MODE`, `--auth SIDE`, `--open`, `--sourcemap FILE`, `--include-non-scripts`, `--yes`, `--until-stdin-closes` (see step 2) |
+| Reads | The project file and every file it names, once at start-up. File-system events under the watched roots. HTTP requests and WebSocket messages on `127.0.0.1`, one port in 34900–34915. Standard input, to ask the first-sync question, or to watch it close under `--until-stdin-closes`. |
 | Writes | Project files (queued writes and deletions), the sourcemap file, the cached place, messages to each window, lines on stdout and stderr. |
-| Ends | Never on its own. Ctrl+C or a termination signal, or standard input closing under `--until-stdin-closes`, writes every queued file, prints `Stopped.` and exits with success. A failure during start-up prints `error: <problem>` on stderr and exits with `ExitCode::FAILURE`. |
+| Ends | Never on its own. Ctrl+C or a termination signal, or standard input closing under `--until-stdin-closes`, writes every queued file, prints `Stopped.` and exits with success. A failure during start-up prints `error: <problem>` on stderr and exits with failure. |
 
 Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confirmation-in-the-terminal); loading warnings are in [Reading the project](#reading-the-project)):
 
@@ -2108,40 +1787,16 @@ Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confi
 | stdout | `Opened {place} in Studio.` | `--open` started Studio. |
 | stdout | `Studio connected.` | A window became live. |
 | stdout | `Studio disconnected.` | A live window's socket closed. |
-| stderr | `warn: {note}` | A note from reading or writing files; also sent to every live window as a [notice](#notice). |
+| stdout | `Stopped.` | The command was stopped. |
+| stderr | `warn: {note}` | A note from reading or writing files; also sent to every live window as a [notice](#notice). A change from a window that was put back, also sent to that window. |
 | stderr | `error: Studio: {problem}` | A window's message could not be handled; that window is dropped. |
 | stderr | `warning: {problem}` | The sourcemap file could not be written. |
 
 #### `tether serve`: walkthrough
 
-1. **`main::main`** (`main.rs`) collects the words after the program name and calls `arguments::parse`. `Command::Serve(serve)` goes to `commands::serve::serve`. An `Err` from either prints `error: {problem}` on stderr and returns `ExitCode::FAILURE`; a parse error has the whole help text appended.
+1. **`main::main`** (`main.rs`) calls `arguments::parse`, and `Command::Serve(serve)` goes to `commands::serve::serve`.
 
-2. **`arguments::parse`** (`arguments.rs`) reads the options in any order. A repeated option keeps its last value.
-
-   <details>
-   <summary><code>parse(["serve", rest...]):</code></summary>
-
-   ```text
-   parse(["serve", rest...]):
-       allowed = --project --mode --auth --open --sourcemap --yes
-       for option in rest:
-           if option not in allowed: fail "`{option}` is not an option of `tether serve`"
-           --project, --mode, --auth, --sourcemap take the next word; none left: fail "`{option}` needs a value"
-           --open, --yes are flags
-       project   = given or "default.project.json"        # Project::load turns a folder into FOLDER/default.project.json
-       mode      = none | "two-way" -> Mode::TwoWay
-                   "files"          -> Mode::Files
-                   "studio"         -> Mode::Studio
-                   other            -> fail "`--mode {other}` is not a mode; use two-way, files or studio"
-       authority = none | "studio"  -> Authority::Studio
-                   "files"          -> Authority::Files
-                   other            -> fail "`--auth {other}` is not a side; use studio or files"
-       return Serve { project, mode, authority, open, sourcemap, yes }
-   ```
-
-   </details>
-
-   `authority` is the [authority](#authority) the core is built with. `mode` and `authority` both decide the first sync; see [First sync](#which-side-wins).
+2. **The options.** `--project` defaults to `default.project.json`. `--mode` is `two-way` (default), `files` or `studio`; another value is "`--mode {other}` is not a mode; use two-way, files or studio". `--auth` is `studio` (default) or `files`; another value is "`--auth {other}` is not a side; use studio or files". `--include-non-scripts` sets what the kept sourcemap lists. `--until-stdin-closes` needs `--yes` ("`--until-stdin-closes` needs `--yes`: standard input cannot answer a question while it is watched"). `--auth` is the [authority](#authority) the core is built with; `mode` and `authority` both decide the first sync ([Which side wins](#which-side-wins)).
 
 3. **`commands::serve::serve`** (`commands/serve.rs`) starts everything in this order. The watcher starts before `--open` builds the place, and its events wait in the channel until the loop runs, so a save made after the build is journaled after `Built.revision` and reaches the window that claims the place. The endpoint starts after Studio is launched; the plugin sweeps for servers every three seconds, so it finds the port once it listens.
 
@@ -2154,7 +1809,7 @@ Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confi
        if not project.is_a_place():                           # the tree's $className is not "DataModel"
            fail "`tether serve` needs a project whose tree is a place (`\"$className\": \"DataModel\"`)"
        { core, files } = read(project, arguments.authority)   # Reading the project
-       warn_of_what_was_lost(project, files)                  # Reading the project
+       warn_of_what_was_lost(project, files)                  # tether build, step 2
 
        (report, inbox) = channel of Happened
        on Ctrl+C or a termination signal: report.send(Happened::Stop)    # the ctrlc crate
@@ -2168,7 +1823,7 @@ Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confi
            event -> report.send(Happened::Studio(event)))      # step 5
        print "Serving {name} on port {endpoint.port} ({mode.name()} sync). Press Ctrl+C to stop."
 
-       session = Session { project, core, files, clients: {}, built, mode,
+       session = Session { project, core, files, clients: {}, resumable: Resumable::new(), built, mode,
                            agrees_to_everything: arguments.yes,
                            sourcemap: arguments.sourcemap.map(Kept::at) }
        session.keep_the_sourcemap()                           # writes it once before any event
@@ -2177,7 +1832,7 @@ Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confi
 
    </details>
 
-   `files.watched()` is the project file, every `.luaurc` that was read, and the path of every [source](#source) whose [form](#form) is not `Project`, reduced by `watch::covering` to the paths no other listed path contains. Directories are watched recursively. The roots are fixed here; `files_changed` never adds one. `watch::start` gathers raw events (ignoring access events) into batches: a batch closes after 30 ms without a new path or 250 ms after its first path, and is sorted and de-duplicated before it is posted. Any error from `watch::start` ends start-up.
+   Watching is [Watching](#watching). `--until-stdin-closes` lets a program that started `serve` stop it, after the queued writes, by exiting and so closing its input; standard input then cannot also answer a question.
 
 4. **`commands::serve::opened`** builds the place with a [launch key](#launch-key) and opens it in Studio, so that the window it opens connects by itself and can skip the upload ([binding by shape](#binding-by-shape)).
 
@@ -2201,10 +1856,10 @@ Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confi
 
    </details>
 
-   - **Where the place goes.** `studio::cached_place` is `{cache}/{project key as 16 lower-case hex digits}/{stem of the project name}.rbxl`, where `{cache}` is `$HOME/Library/Caches/tether` on macOS, `%LOCALAPPDATA%\tether\cache` on Windows, and `$XDG_CACHE_HOME/tether` (else `$HOME/.cache/tether`) elsewhere. The [project key](#project-key) keeps two projects with the same name apart. The [stem](#stem) is `files::names::stem`, which replaces characters an operating system refuses.
-   - **When opening is skipped.** `studio::holds_open` reads the [lock file](#lock-file) `{place}.lock` beside the place. It holds the place open when the file exists, its first run of decimal digits is a non-zero number, and a process with that number is running (`ps -p {pid}` succeeds; on Windows, `tasklist /NH /FO CSV /FI "PID eq {pid}"` lists `"{pid}"`). Rewriting a place Studio has open would fight Studio's own copy, so `opened` returns without a [built](#built) place.
-   - **The launch key.** `place::built_to_launch` (`place.rs`) clones the [tree](#tree) root's children into a new `DataModel`, finds the first `ServerStorage` among them or adds one, and sets the attribute `TetherLaunch` to the key in its `Attributes`, keeping any attributes already there. It writes the result compressed. The tree itself never holds the attribute. The plugin reads it back in `Session.start` ([First sync](#first-sync-walkthrough), step 1).
-   - **How Studio is found and started.** `studio::open` looks for Studio at `/Applications/RobloxStudio.app/Contents/MacOS/RobloxStudio` on macOS (`Roblox Studio is not at …` if it is not a file) and, on Windows, at `RobloxStudioBeta.exe` in the most recently modified folder under `%LOCALAPPDATA%\Roblox\Versions` that holds one (`Roblox Studio is in no folder under {versions}`). Elsewhere it fails with `Roblox Studio does not run on this system`; on such a system `studio::plugins_folder` has already failed with the same text. It spawns `{studio} --task EditFile --localPlaceFile {place}` with standard input, output and error closed, and does not wait for it.
+   - **Where the place goes.** `studio::cached_place` is `{cache}/{project key as 16 lower-case hex digits}/{stem of the project name}.rbxl`, where `{cache}` is `$HOME/Library/Caches/tether` on macOS, `%LOCALAPPDATA%\tether\cache` on Windows, and `$XDG_CACHE_HOME/tether` (else `$HOME/.cache/tether`) elsewhere. The [project key](#project-key) keeps two projects with the same name apart.
+   - **When opening is skipped.** `studio::holds_open` reads the [lock file](#lock-file) `{place}.lock` beside the place. It holds the place open when the file exists, its first run of decimal digits is a non-zero number, and a process with that number is running (`ps -p {pid}`; on Windows, `tasklist /NH /FO CSV /FI "PID eq {pid}"` lists `"{pid}"`). Rewriting a place Studio has open would fight Studio's own copy.
+   - **The launch key.** `place::built_to_launch` (`place.rs`) clones the [tree](#tree) root's children into a new `DataModel`, finds the first `ServerStorage` among them or adds one, and sets the attribute `TetherLaunch` to the key, keeping any attributes already there. The tree itself never holds the attribute. The plugin reads it back in `Session.start` ([First sync](#first-sync-walkthrough), step 1).
+   - **How Studio is found and started.** `studio::open` looks for Studio at `/Applications/RobloxStudio.app/Contents/MacOS/RobloxStudio` on macOS (`Roblox Studio is not at …`) and, on Windows, at `RobloxStudioBeta.exe` in the most recently modified folder under `%LOCALAPPDATA%\Roblox\Versions` that holds one (`Roblox Studio is in no folder under {versions}`). It spawns `{studio} --task EditFile --localPlaceFile {place}` with standard input, output and error closed, and does not wait for it.
    - `Built.revision` is the [revision](#revision) the place was built from; the window that claims the key is later sent every [journal entry](#journal-entry) after it. Any error in `opened` ends start-up, possibly after the place was written.
 
 5. **`server::endpoint::start`** (`server/endpoint.rs`) binds a port and starts the thread that accepts connections. See [The endpoint](#the-endpoint).
@@ -2225,7 +1880,7 @@ Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confi
        session.keep_the_sourcemap()
    ```
 
-   Every event is handled to the end before the next is taken, so nothing else in `serve` touches the tree concurrently. The one place the loop blocks on something other than the channel is the first-sync question in the terminal ([First sync](#the-confirmation-in-the-terminal)): while it waits for an answer, no file event, window message or write is handled.
+   Every event is handled to the end before the next is taken, so nothing else in `serve` touches the tree concurrently. The one place the loop blocks on something other than the channel is the first-sync question in the terminal ([First sync](#the-confirmation-in-the-terminal)).
 
 #### The endpoint
 
@@ -2248,7 +1903,7 @@ Starting from the project key's slot means a project usually gets the same port 
 
 | Thread | Started by | Does |
 | --- | --- | --- |
-| Accept | `endpoint::start` | Numbers every accepted TCP connection 1, 2, 3, … (a `u32`) and spawns a connection thread for it. Accept errors are skipped. `/hello` requests use numbers too, so the [client](#client) numbers of windows are not consecutive. |
+| Accept | `endpoint::start` | Numbers every accepted TCP connection 1, 2, 3, … (a `u32`) and spawns a connection thread for it. `/hello` requests use numbers too, so the [client](#client) numbers of windows are not consecutive. |
 | Connection (reader) | the accept thread | `endpoint::answer`: reads the request head, answers it, and for `/socket` becomes the reader of that socket. |
 | Writer | `endpoint::converse` | Writes each message from the socket's [outbox](#outbox) as one WebSocket message; ends when the outbox closes or a write fails, then shuts the TCP stream down both ways. |
 
@@ -2267,17 +1922,17 @@ answer(stream, port, hello, client, report):
         anything else      -> 404 "nothing here"
 ```
 
-- `head` takes the request line `METHOD PATH HTTP/…` (the query string is cut off the path) and, from the header lines, only `Host`, `Origin` and `Sec-WebSocket-Key` (names compared case-insensitively). A line without `:`, a missing request line, end of stream before the blank line, or a timeout gives no request.
+- `head` takes the request line (the query string is cut off the path) and, from the header lines, only `Host`, `Origin` and `Sec-WebSocket-Key` (names compared case-insensitively).
 - `is_from_this_machine` requires `Host` to equal `127.0.0.1:{port}` or `localhost:{port}` (case-insensitively) and no `Origin` header at all. A browser adds `Origin` to a page's requests, and a page that rebinds its own domain to `127.0.0.1` still sends its own name as `Host`; either way the request is refused.
 - Every non-upgrade answer carries `Content-Type`, `Content-Length` and `Connection: close`, and the stream is dropped after it.
-- The upgrade checks only the method, the path and the presence of `Sec-WebSocket-Key`. `Sec-WebSocket-Accept` is `socket::accept_key(key)`: base64 of SHA-1 of the key followed by `258EAFA5-E914-47DA-95CA-C5AB0DC85B11`.
+- `Sec-WebSocket-Accept` is `socket::accept_key(key)`: base64 of SHA-1 of the key followed by `258EAFA5-E914-47DA-95CA-C5AB0DC85B11`.
 
 ##### What `/hello` answers
 
-The [hello](#hello) text is built once in `endpoint::start` and is the same for every request:
+The [hello](#hello) text is built once in `endpoint::start`:
 
 ```text
-{ "tether": "<crate version>", "protocol": 2, "project": "<project name>",
+{ "tether": "<crate version>", "protocol": 7, "project": "<project name>",
   "key": "<project key, 16 lower-case hex digits>", "launch": "<launch key>" or null }
 ```
 
@@ -2296,7 +1951,7 @@ converse(stream, client, report):
     report(Event::Closed { client })
 ```
 
-`socket::read_message` (`server/socket.rs`) joins WebSocket frames into one message: text, binary and continuation frames all append their payload (text is taken as raw bytes), and the message ends at a frame with the final bit. A ping is answered with a pong carrying the same payload. A close frame is answered with an empty close frame and ends the messages. Other opcodes are ignored. Masked frames are unmasked; unmasked frames are accepted too. A frame or message longer than 256 MiB (`LARGEST_MESSAGE`), a stream that ends inside a frame, or any read error ends the reader with an error, which `converse` treats like a close. `socket::write_message` always sends one unmasked binary frame with the final bit set, with a 7-bit, 16-bit or 64-bit length as the size needs.
+`socket::read_message` (`server/socket.rs`) joins WebSocket frames into one message: text, binary and continuation frames all append their payload, and the message ends at a frame with the final bit. A ping is answered with a pong carrying the same payload. A close frame is answered with an empty close frame and ends the messages. Other opcodes are ignored. Masked and unmasked frames are both accepted. A frame or message longer than 256 MiB (`LARGEST_MESSAGE`), a stream that ends inside a frame, or any read error ends the reader, which `converse` treats like a close. `socket::write_message` always sends one unmasked binary frame with the final bit set.
 
 Each message in either direction is one [frame](#frame) of the wire format (`wire.rs`): a 4-byte little-endian length, that many bytes of JSON [header](#header), then the [payload](#payload) bytes.
 
@@ -2311,7 +1966,8 @@ The [session](#session), `Session` (`commands/serve.rs`), is everything the loop
 | `project` | The loaded project. |
 | `core` | The tree, the [journal](#journal) and the authority. |
 | `files` | The files view: what each file holds, the write [queue](#queue). |
-| `clients` | One `Client` per open socket, keyed by its connection number. See [First sync](#state-when-live) for what a client holds. |
+| `clients` | One `Client` per open socket, keyed by its connection number. See [State when live](#state-when-live). |
+| `resumable` | The windows that dropped after joining, which may resume ([A window resuming](#a-window-resuming)). |
 | `built` | The place `--open` built: its launch key, the revision it was built from, and whether a window has claimed it. `None` without `--open` or when opening was skipped. |
 | `mode` | `--mode`. |
 | `agrees_to_everything` | `--yes`. |
@@ -2325,23 +1981,11 @@ The [session](#session), `Session` (`commands/serve.rs`), is everything the loop
 | `Event::Opened { client, outbox }` | `Session::studio` | `clients.insert(client, Client::new(client, outbox))`; the client starts in [state](#state) `Greeting`. | [First sync](#tether-serve-the-first-sync) |
 | `Event::Message { client, bytes }` | `Session::heard` | See [A message from a window](#a-message-from-a-window). | by message type, below |
 | `Event::Closed { client }` | `Session::studio` | See [A window leaving](#a-window-leaving). | |
-| timeout | the loop | Nothing beyond the two upkeep steps. | |
-| channel disconnected | the loop | `serve` returns `Err("tether stopped listening")`. | |
+| `Happened::Stop` | the loop | Writes what is queued, keeps the sourcemap, prints `Stopped.`, returns. | |
 
 ##### Files changed
 
-```text
-files_changed(paths):
-    changes = files.changed(paths, core.tree, core.journal.revision())
-    for note in changes.notes: say("warn", note)
-    for change in changes.changes:
-        accepted = core.accept(Origin::Files, change.base, change.patch, change.fragment)
-        files.settled(core.tree, change.arriving, accepted.applied, core.journal.revision())
-        files.restore(core.tree, accepted.rejected, now)     # queues the losing files to be written back
-        forward(accepted.applied)
-```
-
-How a saved file becomes a [change](#change), and how the [patch](#patch) reaches each window, is [Files to Studio](#tether-serve-a-saved-file-reaches-studio). `Core::accept` and what it rejects is [Accepting a patch](#accepting-a-patch). A change to the project file itself is not read; it gives the note `the project file changed; restart tether to use it`.
+`Session::files_changed` rereads the batch, accepts each change, settles the files view, queues the losing files to be written back and forwards what was applied. It is walked through in [Files to Studio](#tether-serve-a-saved-file-reaches-studio), step 2. A change to the project file itself is not read; it gives the note `the project file changed; restart tether to use it`.
 
 ##### A message from a window
 
@@ -2354,7 +1998,8 @@ heard(number, bytes):
     client = clients[number], or return                    # a client already dropped
     was_live = client.is_live()
     setting = Setting { project: project.name, mode, authority: core.authority,
-                        built: built (mutable), another_is_live }
+                        built: built (mutable), another_is_live,
+                        unrecorded: id -> files.is_unrecorded(tree, id), resumable }
     proposal = client.received(bytes, core.tree, core.journal, setting)
     on Err(problem):
         eprint "error: Studio: {problem}"
@@ -2370,7 +2015,8 @@ heard(number, bytes):
             return
         accepted = core.accept(client.origin(), proposal.base, proposal.patch, proposal.fragment)
         client.settled(proposal.receipt, core.tree, accepted.rejected + fitted.rejected, core.journal.revision())
-        for note in fitted.notes: client.notice("warn", note)
+        for note in fitted.notes + unkept(each of accepted.rejected):
+            eprint "warn: {note}"; client.notice("warn", note)
         files.reflect(core.tree, accepted.applied, now)     # queues file writes
         forward(accepted.applied)
     if client is now live and was_live is false: print "Studio connected."
@@ -2378,18 +2024,20 @@ heard(number, bytes):
 
 </details>
 
+`unkept` words a step `Core::accept` rejected as `<what> was not kept, since it conflicted with a newer change or the files cannot hold it, so it was put back`, where `<what>` is `Studio's change to <path>.<property>`, `Studio's rename of <path>`, `Studio's removal of <path>`, `Studio's move of <path>` or `<name>, added in Studio,`; a step on an instance that is gone says nothing.
+
 `Client::received` (`server/client.rs`) decodes the frame and dispatches on the header's `type`. It returns a [proposal](#proposal) when Studio's place should change the tree, `None` when the message needed only a reply, or an error that drops the window.
 
 | Message from the plugin | Accepted in state | Handled by | Owned by |
 | --- | --- | --- | --- |
-| `hello` | any | `Client::received` | [First sync](#tether-serve-the-first-sync) |
+| `hello` | any | `Client::received` | [First sync](#tether-serve-the-first-sync), [A window resuming](#a-window-resuming) |
 | `tree` | `Walking`; any other state is the error `the plugin sent a tree nobody asked for` | `Client::walked` | [First sync](#tether-serve-the-first-sync) |
-| `fetched` | `Fetching`; any other state is the error `the plugin sent instances nobody asked for` | `Client::fetched` | [First sync](#tether-serve-the-first-sync) |
+| `fetched` | `Fetching`; any other state is the error `the plugin sent instances nobody asked for` | `Client::fetched`, `join::arrived` | [First sync](#tether-serve-the-first-sync) |
 | `change` | `Live` or `Resuming`, and the mode is not `files`; otherwise dropped without a reply | `change::proposal` | [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files) |
 | `ready` | `Resuming`; any other state is the error `the plugin said it was ready without resuming` | `Client::received` | [A window resuming](#a-window-resuming) |
 | `applied` | any | ignored | [Files to Studio](#tether-serve-a-saved-file-reaches-studio) |
 
-A header that does not decode, or names no known type, is an error and drops the window. The [receipt](#receipt) decides what `Client::settled` replies: `Receipt::First` is the first sync ([First sync](#which-side-wins)), `Receipt::Live` a live change ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)). `files.fitted` and `files.reflect` are owned by those two files as well. Every change put back is said to the window that sent the proposal and printed in the terminal as `warn: <note>`: the notes `fitted` returns, then one per step `Core::accept` rejected (`unkept`; a step on an instance that is gone says nothing).
+A header that does not decode, or names no known type, is an error and drops the window. The [receipt](#receipt) decides what `Client::settled` replies: `Receipt::First` is the first sync ([First sync](#which-side-wins)), `Receipt::Live` a live change ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)).
 
 ##### Forwarding
 
@@ -2403,22 +2051,28 @@ forward(applied):
 
 `applied` changes the map when it adds a subtree, removes, moves or renames an instance, and, with `Listed::Scripts`, only when the added subtree holds a script (`sourcemap::holds_a_script`) or the removed, moved or renamed instance is one the last map listed. An instance the map leaves out holds no script, so changing it cannot change the map.
 
-The [origin](#origin) check in `Client::entry` keeps a window from being sent its own edit back. What the patch holds is [Files to Studio](#tether-serve-a-saved-file-reaches-studio).
+The [origin](#origin) check in `Client::entry` keeps a window from being sent its own edit back. What the patch holds is [The patch message](#the-patch-message).
 
 ##### Scheduling the next file write
 
 File writes are delayed so that a burst of edits from Studio becomes one write of the final state. `Files::next_write` (`files/write.rs`) is the earlier of the last queued edit plus 1 s (`QUIET_FOR`) and the first queued edit plus 5 s (`LONGEST_WAIT`), or nothing when the queue is empty. The loop sleeps until that moment, so no timer thread is needed.
 
 ```text
+wait(now):     queue.first = queue.first or now; queue.last = now          # called by reflect and restore
+
 write_what_is_due():
     due = files.next_write()
     if due is none or due > now: return
+    write_what_is_waiting()
+
+write_what_is_waiting():                                    # also on Stop, due or not
+    if files.next_write() is none: return
     written = files.write(core.tree, core.journal.revision())
     for note in written.notes: say("warn", note)
     if a written, deleted or respelled path is in the map: sourcemap.is_stale = true
 ```
 
-What `Files::write` does is [Writing files](#writing-files).
+A write therefore happens once Studio has been quiet for one second, and at most five seconds after the first change since the last write, however long a drag goes on. It writes the tree as it is then, not the intermediate edits. `write` takes the whole queue, so `next_write()` is `None` again afterwards. What `Files::write` does is [Writing files](#writing-files).
 
 ##### Keeping the sourcemap
 
@@ -2428,13 +2082,13 @@ keep_the_sourcemap():
     if not kept.is_stale: return
     kept.is_stale = false
     map = sourcemap::written(core.tree, project.folder, id -> files.paths(id), kept.listed)
-    if map.text == kept.map.text: kept.map = map; return
+    if map.text == kept.map.text: kept.map = map; return    # unchanged; the file is not touched
     written(kept.path, map.text)                            # creates the parent folder
         ok    -> kept.map = map
         error -> eprint "warning: {problem}"                # kept.map stays old
 ```
 
-`Kept::at` starts stale with empty text, so the file is written before the first event. It goes stale only when what it lists can have changed: see `forward` above, and a written, deleted or respelled path that the map lists or that holds an instance the map lists (`Files::held_at`); with `--include-non-scripts`, any such path. A property change alone does not regenerate it. A failed write is not retried until the next time it goes stale. The format is [`tether sourcemap`](#tether-sourcemap). `tether sourcemap --watch` reuses `Session` with no clients, `Mode::Files` and a kept sourcemap (`commands::serve::keep_a_sourcemap`); it is [`tether sourcemap`](#tether-sourcemap) as well.
+`Kept::at` starts stale with empty text, so the file is written before the first event. It goes stale only when what it lists can have changed: see `forward` above, and a written, deleted or respelled path that the map lists or that holds an instance the map lists (`Files::held_at`); with `--include-non-scripts`, any such path. A property change alone does not regenerate it. A failed write is not retried until the next time it goes stale. The format is [`tether sourcemap`](#tether-sourcemap).
 
 ##### Saying something
 
@@ -2447,11 +2101,11 @@ The [mode](#mode) turns off one direction, on the side where that direction star
 | | `two-way` | `files` | `studio` |
 | --- | --- | --- | --- |
 | File watcher (CLI, `serve`) | on | on | not started |
-| `change` messages (CLI, `Client::received`) | accepted when live | dropped | accepted when live |
-| Capture of Studio edits (plugin, `handlers.welcome` and `handlers.bind`) | armed | not armed | armed |
+| `change` messages (CLI, `Client::received`) | accepted once joined | dropped | accepted once joined |
+| Capture of Studio edits (plugin, `handlers.welcome` and `handlers.joined`) | armed | not armed | armed |
 | First sync | decided by built place, other live windows and `--auth` | files win | Studio wins |
 
-The plugin learns the mode from `welcome.mode`. In `files` mode the CLI also drops any `change` that arrives. The first-sync rule is in [First sync](#which-side-wins).
+The plugin learns the mode from `welcome.mode`.
 
 #### Several windows
 
@@ -2462,32 +2116,30 @@ Any number of Studio windows can connect; each socket is one `Client`, keyed by 
 3. `say` sends file notes to every live window.
 4. The launch key is claimed by the first window whose `hello` carries it (`Built.claimed`); any later window with the same key gets a full upload.
 
-`Studio connected.` and `Studio disconnected.` are printed once per window.
-
 #### A window leaving
 
 ```text
 studio(Event::Closed { client }):
     removed = clients.remove(client)
     if removed was live: print "Studio disconnected."
-    resumable.keep(removed)          # only when it had joined: state Live or Resuming
+    resumable.keep(removed)          # Client::dropped: only when it had joined, state Live or Resuming
 ```
 
-Nothing else is undone: the tree keeps what the window's changes made, queued writes stay queued, a claimed launch key stays claimed, and nothing is sent to other windows. A window that closes during its first sync prints nothing and is not kept. A window the CLI dropped itself (an error, or a declined first sync) has already been removed, so its later `Closed` event finds nothing.
+Nothing else is undone: the tree keeps what the window's changes made, queued writes stay queued, a claimed launch key stays claimed, and nothing is sent to other windows. A window the CLI dropped itself (an error, or a declined first sync) has already been removed, so its later `Closed` event finds nothing.
 
-`Resumable` (server/resume.rs) keeps, for each window that had joined, its number and the frames that answered its latest change (`Answered`), keyed by its session: `<serving>.<number>`, where `serving` names this `serve` by process id and start time. Nothing is dropped from it but what a window resumes.
+`Resumable` (`server/resume.rs`) keeps, for each window that had joined, a `Dropped`: its number and the frames that answered its latest change (`Answered`), keyed by its session, `<serving>.<number>`, where `serving` names this `serve` by process id and start time. Nothing is dropped from it but what a window resumes.
 
 On the plugin's side, a socket that closes after the window joined is held (`Session.hold`): capture is paused (`Capture.pause`: changes keep collecting, nothing is sent, and a change sent without an answer stays in flight), and the [binding](#binding), anchors, `refs`, the session and the [revision](#revision) are kept. A socket that closes during a join, an error, Disconnect and an undone join clear everything (`Session.forget`). Either way the plugin reconnects by itself the next time it finds a server with the same project key, unless the window was told of an error or the user pressed Disconnect ([First sync](#first-sync-walkthrough), step 2).
 
 #### A window resuming
 
-A held window that reconnects to a server with the same key sends its session in `hello`, and when this `serve` kept that session and the [journal](#journal) still reaches back to the window's revision, nothing is walked or uploaded:
+A held window that reconnects to a server with the same key does not leave its binding (`Session.connect` skips `leave`) and sends its session in `hello`. When this `serve` kept that session and the [journal](#journal) still reaches back to the window's revision, nothing is walked or uploaded:
 
 ```text
 plugin hello { ..., resume: { session, revision, awaiting } }  # awaiting: the seq of the change in flight
 
 Client::received(hello with resume):
-    dropped = resumable.dropped.remove(session), else a first sync
+    dropped = resumable.take(session), else a first sync
     journal.since(revision) must be some, else a first sync
     number = dropped.number                     # the window keeps its origin
     state  = Resuming { since: revision }
@@ -2498,10 +2150,11 @@ plugin handlers.welcome(resumed):
     Capture.resume(resend, allSettled):
         if resend: send the change in flight again          # tether never received it
         live = true                                         # the flush loop sends what collected
-        allSettled, once a flush finds nothing to send and nothing is awaited: send ready
+        allSettled, once a flush leaves nothing awaited: send ready
 
 Client::received(ready) in Resuming { since }:
-    for entry in journal.since(since) not made by this window: forward it as a patch
+    entries = journal.since(since), or fail "the files changed too much while Studio was away; connect again to sync"
+    for entry in entries not made by this window: forward it as a patch
     joined()                                    # state Live; send joined
 ```
 
@@ -2509,17 +2162,17 @@ Studio's changes go first so that a conflict with the files is settled by the [a
 
 Measured on AnimeExpeditions, a held window resumed in 0.1 to 0.5 s where a first sync takes about 9.5 s; a Folder added and a script edited in Studio while it was away reached the files, and a file edited meanwhile reached Studio.
 
-A restarted `serve` has a new `serving`, so its windows find no session and join from the start. A window whose new socket says `hello` before the CLI has handled its old socket's `Closed` finds no session either and joins from the start.
+When the CLI does not resume the window, its `welcome` has no `resumed`, and the plugin then stops capture, clears its binding and joins from the start. A restarted `serve` has a new `serving`, so its windows find no session and join from the start. A window whose new socket says `hello` before the CLI has handled its old socket's `Closed` finds no session either and joins from the start.
 
 #### How the command ends
 
-- `serve` has no successful return. The loop ends only if the channel disconnects, which needs every sender dropped; the endpoint's accept thread holds one for as long as the process lives.
-- The code installs no Ctrl+C handler, so the operating system's default ends the process. Writes still in the queue (not yet due) are not written, the sockets are not closed with a close frame, and the cached place is left where it is.
-- Every error before the loop (loading or reading the project, the watcher, `--open`, no free port) returns `Err`, and `main` prints `error: {problem}` and exits with failure.
+- Ctrl+C or a termination signal (`ctrlc::set_handler`), or standard input closing under `--until-stdin-closes`, posts `Happened::Stop`. The loop writes every queued file, due or not, keeps the sourcemap, prints `Stopped.` and returns `Ok`, and the process exits with success. The sockets are not closed with a close frame, and the cached place is left where it is.
+- The loop could also end if the channel disconnected, with `tether stopped listening`; the endpoint's accept thread holds a sender for as long as the process lives.
+- Every error before the loop (loading or reading the project, the Ctrl+C handler, the watcher, `--open`, no free port) returns `Err`, and `main` prints `error: {problem}` and exits with failure.
 
 ### `tether serve`: the first sync
 
-The first sync takes one Studio [window](#window) from finding a `tether serve` to being live: both sides agree on which Studio [instance](#instance) is which [id](#id) of the [tree](#tree), and Studio's place and the files hold the same thing. One side wins where they differ. Afterwards every bound instance in Studio carries its id in the plugin's [binding](#binding), and the window receives and sends [patches](#patch) ([Files to Studio](#tether-serve-a-saved-file-reaches-studio), [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)).
+The first sync takes one Studio [window](#window) from finding a `tether serve` to being live: both sides agree on which Studio [instance](#instance) is which [id](#id) of the [tree](#tree), and Studio's place and the files hold the same thing. One side wins where they differ. Afterwards every bound instance in Studio carries its id in the plugin's [binding](#binding), and the window receives and sends [patches](#patch) ([Files to Studio](#tether-serve-a-saved-file-reaches-studio), [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)). A window that dropped after joining resumes instead ([A window resuming](#a-window-resuming)).
 
 #### First sync: in and out
 
@@ -2537,13 +2190,13 @@ The first sync takes one Studio [window](#window) from finding a `tether serve` 
 | 1 | plugin → CLI | `GET /hello` (HTTP, all 16 ports) | nothing; the answer carries `tether`, `protocol`, `project`, `key`, `launch` |
 | 2 | plugin → CLI | `GET /socket` upgrade | `Sec-WebSocket-Key` |
 | 3 | plugin → CLI | [`hello`](#hello) | `protocol`, `launch`, `place`, and `resume` from a held window |
-| 4 | CLI → plugin | [`welcome`](#welcome) | `protocol`, `project`, `session`, `mode`, `refs`, `ignored`, and `resumed` when the window resumes ([A window resuming](#a-window-resuming)) |
+| 4 | CLI → plugin | [`welcome`](#welcome) | `protocol`, `project`, `session`, `mode`, `refs`, `ignored`, and `resumed` when the window resumes |
 | 5 | CLI → plugin | [`pull`](#pull) | `anchors` |
 | 6 | plugin → CLI | `tree` | `anchors` (id, found, roots with name, class, [shape](#shape)) |
 | 7 | CLI → plugin | [`fetch`](#fetch) (only when the walk does not bind whole) | `wanted`: [spans](#span) of the plugin's walks |
 | 8 | plugin → CLI | `fetched` | `refs`: [outward references](#outward-reference); `across`: references between sent instances no segment carried; `segments`, `pieces`: how the payload was cut; [payload](#payload): the instances in the spans |
 | 9 | CLI → plugin | [`bind`](#bind) | `revision`, `anchors` (id, roots as [runs](#runs)) |
-| 10 | CLI → plugin | `patch` (zero or more) | see [Files to Studio](#tether-serve-a-saved-file-reaches-studio) |
+| 10 | CLI → plugin | `patch` (zero or more) | see [The patch message](#the-patch-message) |
 | 11 | CLI → plugin | `notice` (zero or more) | `level`, `text` |
 | 12 | CLI → plugin | [`joined`](#joined) | nothing: the join is over |
 | 13 | plugin → CLI | `applied`, one per `patch` | `revision`; the CLI ignores it |
@@ -2552,54 +2205,29 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
 #### First sync: walkthrough
 
-1. **`init.server.luau`, `Session.start`** (`plugin/Session.luau`). The plugin runs only when `RunService:IsEdit()` is true, so a play test does not connect. `Session.start` reads the attribute `TetherLaunch` on `ServerStorage` into `launchKey` (empty when absent or not a string), then removes the attribute, so that no join sees it as an attribute of the place that differs from the files; a place `serve --open` built carries one ([`tether serve`](#tether-serve-walkthrough), step 4). It mounts the widget, which is shown a `View` (`status`, `project`, `mode`, `bound`, `servers`, `notices`) and may call two `Actions`: `connect(port)` and `disconnect()`. Then it starts two loops: every 3 s (`SECONDS_BETWEEN_SWEEPS`), `look()` when there is no connection; every 0.5 s, the bound count is refreshed in the view while live.
+1. **`init.server.luau`, `Session.start`** (`plugin/Session.luau`). The plugin runs only when `RunService:IsEdit()` is true, so a play test does not connect. `Session.start` reads the attribute `TetherLaunch` on `ServerStorage` into `launchKey` (empty when absent or not a string), then removes the attribute, so that no join sees it as an attribute of the place that differs from the files. It mounts the widget, which is shown a `View` (`status`, `project`, `mode`, `bound`, `joining`, `servers`, `notices`) and may call two `Actions`: `connect(port)` and `disconnect()`. Then it starts two loops: every 3 s (`SECONDS_BETWEEN_SWEEPS`), `look()` when there is no connection; every 0.5 s, the bound count is refreshed in the view while live.
 
 2. **`Session.look`, `Bridge.sweep`** (`plugin/Bridge.luau`). The sweep asks every port at once for the `/hello` answer, so the plugin needs no setting for which port a project uses.
 
-   <details>
-   <summary><code>sweep():</code></summary>
-
-   ```text
-   sweep():
-       for port in 34900..34915, each in its own task:
-           GET http://127.0.0.1:{port}/hello
-           keep it when the status is 200 and the body decodes to a table with a "tether" field; add .port
-       wait for all 16; sort by port
-
-   look():
-       found = sweep()
-       if a connection was made meanwhile: return
-       view.servers = [{ port, project }] for found
-       view.status  = "searching" if none, else "offline"
-       for server in found (by port):
-           wasLaunchedForThis = launchKey != "" and not launchKeyIsSpent and server.launch == launchKey
-           if wasLaunchedForThis or (reconnectTo != nil and server.key == reconnectTo):
-               launchKeyIsSpent = true
-               connect(server)
-               return
-   ```
-
-   </details>
+   `sweep` asks every port from 34900 to 34915 at once, keeps the answers with status 200 whose body decodes to a table with a `tether` field, and sorts them by port. `look` lists them in the view (status `searching` when none, else `offline`), unless a connection was made meanwhile.
 
    The plugin connects by itself to the first server, by port, that meets either rule:
    1. The place was built by `serve --open` and this server announced the same [launch key](#launch-key). After any automatic connection the launch key is spent, and a plugin loaded again finds none.
-   2. This server has the [project key](#project-key) of the server the plugin last connected to, and that connection did not end by an error notice, a handler failure or Disconnect (each sets `reconnectTo = nil`). This is how a window reconnects after `serve` is restarted.
+   2. This server has the [project key](#project-key) of the server the plugin last connected to, and that connection did not end by an error notice, a handler failure, an undone join or Disconnect (each sets `reconnectTo = nil`). This is how a window reconnects after `serve` is restarted.
 
    Otherwise the servers are only listed. `Actions.connect(port)` sweeps again and connects to the server on that port, or notes `No Tether server answers on port {port} any more`.
 
-3. **`Session.connect`, `Bridge.connect`.** `connect` first calls `leave()`, which closes any current connection and bumps `generation`; every callback of the new connection checks it still has the current [generation](#generation), so a late message from an old [socket](#socket) is ignored. It sets `reconnectTo = server.key`, status `connecting`, and opens a WebSocket to `ws://127.0.0.1:{port}/socket` with `HttpService:CreateWebStreamClient`. On the CLI, the upgrade posts `Event::Opened`, and `Session::studio` adds a `Client` in state `Greeting` ([`tether serve`](#the-endpoint)).
+3. **`Session.connect`, `Bridge.connect`.** Unless it is resuming ([A window resuming](#a-window-resuming)), `connect` first calls `leave()`, which closes any current connection and clears the binding; either way it bumps `generation`, and every callback of the new connection checks it still has the current [generation](#generation), so a late message from an old [socket](#socket) is ignored. It sets `reconnectTo = server.key`, status `connecting`, starts the join timer, and opens a WebSocket to `ws://127.0.0.1:{port}/socket` with `HttpService:CreateWebStreamClient`. On the CLI, the upgrade posts `Event::Opened`, and `Session::studio` adds a `Client` in state `Greeting`.
 
-4. **`hello`.** When the socket opens, the plugin sends `{ type: "hello", protocol: 2, launch: launchKey, place: game.Name }`. `launch` is sent even when empty or spent. The CLI reads `place` but does nothing with it.
-
-   Incoming messages are queued in `inbox` and handled one at a time, in order. A handler that throws, or a message that cannot be decoded, notes `Tether stopped at "{type}": {problem}` (or `Tether stopped at a message it could not read: {problem}`) as an error, clears `reconnectTo` and leaves. A message whose `type` has no handler is ignored.
+4. **`hello`.** When the socket opens, the plugin sends `{ type: "hello", protocol: 7, launch: launchKey, place: game.Name, resume }`. `launch` is sent even when empty or spent. The CLI reads `place` but does nothing with it. Incoming messages are handled one at a time, in order ([Files to Studio](#files-to-studio-walkthrough), step 12).
 
 5. **`Client::received`, `hello`** (`cli/src/server/client.rs`).
 
    ```text
-   on hello { protocol, launch }:
+   on hello { protocol, launch, resume }:
        if protocol != wire::PROTOCOL (7):
            fail "the plugin speaks protocol {protocol} and this tether speaks 7; run `tether plugin install`, then restart Studio"
-       if resume names a session resumable kept: resume it ([A window resuming](#a-window-resuming)); return
+       if resume names a session resumable kept and the journal reaches it: resume it; return
        send welcome { protocol: 7, project: setting.project, session: resumable.session(self.number),
                       mode: setting.mode.name(), refs: reflection::classes_with_references(),
                       ignored: reflection::changes_to_ignore() }
@@ -2610,13 +2238,13 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
        pull(tree)
    ```
 
-   - `welcome` carries the project name for the window's header, the session, which names this `serve` and the client's connection number, the mode's name, and `refs`: every class in the reflection database that has a reference property scripts can read, mapped to those property names (`Parent` excluded); and `ignored` (`reflection::changes_to_ignore`): each class mapped to the properties it declares whose changes capture skips, those Studio never saves (`DoesNotSerialize`) and only the engine can set ([quirk](quirks.md#studio-changes-some-properties-on-its-own-after-a-load)). The plugin does not check `welcome.protocol`; the check is the CLI's alone.
-   - The launch key is claimed at most once per `serve`, by the first window whose `hello` carries it. That window is the place `--open` just built from the tree, so what matches the tree's [shape](#shape) is bound without being read ([Binding by shape](#binding-by-shape)).
+   - `welcome` carries the project name for the window's header, the session, the mode's name, and `refs`: every class in the reflection database that has a reference property scripts can read, mapped to those property names (`Parent` excluded); and `ignored` (`reflection::changes_to_ignore`): each class mapped to the properties it declares whose changes capture skips, those Studio never saves (`DoesNotSerialize`) and only the engine can set ([quirk](quirks.md#studio-changes-some-properties-on-its-own-after-a-load)). The plugin does not check `welcome.protocol`; the check is the CLI's alone.
+   - The launch key is claimed at most once per `serve`. That window is the place `--open` just built from the tree, so what matches the tree's [shape](#shape) is bound without being read ([Binding by shape](#binding-by-shape)).
    - `hello` is not tied to a state: a second `hello` on the same socket starts the first sync again.
 
-6. **Plugin, `handlers.welcome`.** Keeps `refs` for [`fetch`](#fetch), hands `ignored` to `Ignored.learn`, shows the project and mode, sets status `syncing`, and, unless the mode is `files`, arms [capture](#capture) with `refs`, `send` and the plugin's current [revision](#revision). Armed capture records edits from now on but sends nothing until `bind` ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)).
+6. **Plugin, `handlers.welcome`.** Keeps `refs` for [`fetch`](#fetch), hands `ignored` to `Ignored.learn`, shows the project and mode, sets status `syncing`, and, unless the mode is `files`, arms [capture](#capture) with `refs`, `send` and the plugin's current [revision](#revision). Armed capture collects edits from now on but sends nothing until `joined` (step 15).
 
-7. **`Client::pull`, `join::anchors`.** The pull tells the plugin which parts of the place to walk. Only instances [fixed in place](#fixed-in-place) can be found by a path that means the same in every place, so each of them becomes a wire anchor and the plugin walks the anchor's other children.
+7. **`Client::pull`, `join::anchors`** (`server/join.rs`). The pull tells the plugin which parts of the place to walk. Only instances [fixed in place](#fixed-in-place) can be found by a path that means the same in every place, so each of them becomes a wire anchor and the plugin walks the anchor's other children.
 
    <details>
    <summary><code>anchors(tree):</code></summary>
@@ -2639,7 +2267,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
    </details>
 
-   A class is fixed in place when the reflection database tags it a service, or it is `DataModel`, `StarterPlayerScripts` or `StarterCharacterScripts`. The root `DataModel` is the anchor with the empty path; each service in the tree is an anchor whose path is one step. `names` lists the anchor's [loose children](#loose-child). `open` is whether the anchor is an [open node](#open-node). `terrain` is whether one of them is a `Terrain`, which is the only way a terrain is walked ([Syncing the terrain](#syncing-the-terrain)); a `Workspace` read from a folder always has one.
+   The root `DataModel` is the anchor with the empty path; each service in the tree is an anchor whose path is one step. `names` lists the anchor's [loose children](#loose-child). `open` is whether the anchor is an [open node](#open-node). `terrain` is whether one of them is a `Terrain`, the only way a terrain is walked ([Syncing the terrain](#syncing-the-terrain)).
 
 8. **Plugin, `handlers.pull`, `Upload.pull`** (`plugin/Upload.luau`, `Walk.luau`, `NeverSynced.luau`).
 
@@ -2668,10 +2296,9 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
    </details>
 
    - `resolved(path)` starts at `game`. Directly under `game` a step is `game:GetService(class)`, falling back to `game:FindFirstChild(name)` if that call fails; below that it is `FindFirstChildOfClass(class)`, else `FindFirstChild(name)`. Any step that finds nothing gives `found: false`.
-   - [Never synced](#never-synced): an instance whose `Archivable` is false, whose class is `Terrain`, `StarterPlayerScripts`, `StarterCharacterScripts` or `TouchTransmitter`, or that is `workspace.CurrentCamera`. A never-synced instance is left out with everything below it, except the terrain of an anchor whose `terrain` is true. A service is never walked as a child; the services the tree holds are anchors of their own.
-   - Under an open anchor, a child the tree does not name is not walked, sent or touched at all.
+   - A [never synced](#never-synced) instance is left out with everything below it, except the terrain of an anchor whose `terrain` is true. A service is never walked as a child; the services the tree holds are anchors of their own. Under an open anchor, a child the tree does not name is not walked, sent or touched at all.
    - `Walk.of` lists the root and its kept descendants depth first, parent before children, in `GetChildren` order. The shape is, in that same order, the number of kept children of each instance. The plugin keeps each walk's instance list in `walks`, keyed by anchor id; `bind` will address instances by their position in it.
-   - The walk calls the [scheduler](#scheduler)'s `breathe` after each instance, so on a large place it spreads across frames instead of running past Studio's script timeout. An edit that changes the place's structure while the walk yields makes the walk disagree with the payload; the CLI then refuses the upload with `Studio serialized …` (step 10) and the plugin disconnects, so it is never bound to the wrong instances.
+   - The walk, like every long loop of the plugin, calls the [scheduler](#scheduler)'s `breathe`, so on a large place it spreads across frames instead of running past Studio's script timeout. An edit that changes the place's structure while the walk yields makes the walk disagree with the payload; the CLI then refuses the upload with `Studio serialized …` (step 11) and the plugin disconnects, so it is never bound to the wrong instances.
 
 9. **CLI, a `tree` while `Walking`: `Client::walked`.** Matches the walk with the tree, and binds it when nothing differs; otherwise asks for the parts that do.
 
@@ -2682,7 +2309,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
        caught_up = journal.since(built_at) if built_at, else none
        matching = shape::matched(tree, asked, anchors) if caught_up, else shape::unmatched(asked, anchors)
        if matching.differing is empty:
-           send bind { revision: journal.revision(), anchors: bound(placed(matching), tree, LEAVE_ALONE) }
+           send bind { revision: journal.revision(), anchors: join::bound(join::placed(matching), tree, LEAVE_ALONE) }
            for entry in caught_up: forward(entry)   # one patch per entry, at its own revision
            joined()                                # state = Live; send joined
            return
@@ -2693,37 +2320,35 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
    A place tether did not build, or one whose build is older than the journal holds, is left [unmatched](#binding-by-shape): every root of every found anchor is wanted, which is the whole place. So is a built place the files changed since, when its shape differs anywhere: the entries since the build would then also touch what Studio sends.
 
-10. **Plugin, `handlers.fetch`, `Upload.fetch`.** Serializes the instances at the wanted places of its walks. `Segments.pack` (plugin/Segments.luau) cuts and groups them into segments, `Upload` lists the references the segments do not carry, and `Segments.serialize` makes one call per segment.
+10. **Plugin, `handlers.fetch`, `Upload.fetch`.** Serializes the instances at the wanted places of its walks. `wantedOf` gathers them; `Segments.pack` (`plugin/Segments.luau`) cuts and groups them into segments; `referencesApart` lists the references the segments do not carry; `Segments.serialize` makes one call per segment.
 
     ```text
     fetch(asked, walks, refs):
-        sent = [walks[wanted.anchor][wanted.root][from .. to) for wanted in asked.wanted]   # in order
-        roots = [instance in sent whose parent is not in sent]
-        whole = every sent instance a sent JointInstance or Constraint refers to
-        pieces = cut(roots, whole)     # a root over MOST_INSTANCES (8,000) and not in whole: a
-                                       # Shallow.copy alone, then its children cut the same way
-        groups = pieces joined into one wherever a joint in one refers to an instance in another
-        segments = groups packed in order of their first piece, at most 8,000 instances each
-                   unless one group holds more
-        outward, across = [], []
-        for at, instance in sent:
-            for property in refs[instance.ClassName]:
-                target = instance[property]
-                if target is sent:
-                    unless instance and target are in whole pieces of one segment:
-                        across += { at, property, to: target's position in sent }
-                elif target is an instance at a place in walks:
-                    outward += { at, property, anchor, root, place of target }
-        for segment in segments:                    # one call each, breathing between
-            payload += SerializationService:SerializeInstancesAsync(its pieces' instances or copies)
-        send fetched { refs: outward, across, segments: byte lengths,
-                       pieces: { at: position in sent, under: its parent's position or -1 } per piece }, payload
+        sent = wantedOf(asked, walks)       # walks[anchor][root][from .. to) for each wanted, in order
+        packed = segments.pack(sent, refs):
+            roots = [instance in sent whose parent is not in sent]
+            whole = every sent instance a sent JointInstance or Constraint refers to
+            pieces = cut(roots, whole)     # a root over MOST_INSTANCES (8,000) and not in whole: a
+                                           # Shallow.copy alone, then its children cut the same way
+            groups = pieces joined into one wherever a joint in one refers to an instance in another
+            segments = groups packed in order of their first piece, at most 8,000 instances each
+                       unless one group holds more
+        apart = referencesApart(packed, walks, refs):
+            for at, instance in sent, for each reference property in refs[instance.ClassName]:
+                target is sent:            unless both are in whole pieces of one segment:
+                                               across += { at, property, to: target's position }
+                target is at a walked place: outward += { at, property, anchor, root, place }
+        serialized = segments.serialize(packed)     # one SerializeInstancesAsync per segment, breathing between
+        send fetched { refs: apart.outward, across: apart.across, segments: byte lengths,
+                       pieces: { at: position in sent, under: its parent's position or -1 } per piece },
+             serialized.payload
     ```
 
-    - A reference survives serialization only when its target is serialized in the same call, so one that a segment does not carry is sent apart. A reference to an instance that was walked but not sent is an [outward reference](#outward-reference), sent by its place; the place map is built only when the first one is found. A reference to another sent instance goes in `across`, by position. Serializing AnimeExpeditions's place in one call held a frame for 621 ms; segments bound each call as they do for [the files' patches](#segments). A root whose copy fails (`Instance.fromExisting` refuses its class) goes whole. A joint goes in the segment of what it joins, because Studio leaves out a joint whose parts are not in the call ([quirk](quirks.md#a-joint-is-left-out-when-what-it-joins-is-not-serialized-with-it)); that can take a piece out of walk order, which is why each piece carries its position.
-    - A wanted span covers whole subtrees, so a root is exactly an instance whose parent is not sent, and the payload's roots come in walk order.
+    - A reference survives serialization only when its target is serialized in the same call ([quirk](quirks.md#a-joint-is-left-out-when-what-it-joins-is-not-serialized-with-it)), so one that a segment does not carry is sent apart: by its target's place when the target was walked but not sent (an [outward reference](#outward-reference); the place map is built only when the first one is found), by position when it was sent (`across`). Serializing AnimeExpeditions's place in one call held a frame for 621 ms; segments bound each call as they do for [the files' patches](#segments).
+    - A root whose copy fails (`Instance.fromExisting` refuses its class) goes whole. A joint goes in the segment of what it joins, because Studio leaves out a joint whose parts are not in the call; that can take a piece out of walk order, which is why each piece carries its position.
+    - A wanted span covers whole subtrees, so a root is exactly an instance whose parent is not sent.
 
-11. **CLI, `fetched` while `Fetching`: `Client::fetched`.** Reads what Studio sent into a [fragment](#fragment), pairs it with the tree's children of each differing instance, and either answers itself (files win) or returns a [proposal](#proposal) (Studio wins).
+11. **CLI, `fetched` while `Fetching`: `Client::fetched`.** `join::arrived` reads what Studio sent into a [fragment](#fragment); `Client::fetched` pairs it with the tree's children of each differing instance, and either answers itself (files win) or returns a [proposal](#proposal) (Studio wins).
 
     <details>
     <summary><code>fetched(fetching, upload, payload, tree, journal, setting):</code></summary>
@@ -2731,9 +2356,19 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
     ```text
     fetched(fetching, upload, payload, tree, journal, setting):
         if journal.revision() != fetching.revision: pull(tree); return none   # the files changed meanwhile
-        fragment = empty, or binary::fragment(segments::stitched(payload, segments, pieces))
+        { fragment, anchored, read } = join::arrived(matching, uploaded, upload, payload, tree)
+        walked = Walked { anchors: join::placed(matching, read) }   # each place Matched(id) or Read(node)
+        { difference, left_alone } = compare::compare_anchors(tree, fragment, anchored)
+        walked.left_alone = fragment.subtree(root) for root in left_alone
+        walked.paired = { pair.node -> pair.id for pair in difference.pairs }
+        if files_win: step 12
+        return Proposal { base: journal.revision(), patch: difference.toward_tree(tree, fragment),
+                          fragment, receipt: Receipt::First(walked) }               # step 13
+
+    join::arrived(matching, uploaded, upload, payload, tree):
+        fragment = empty, or binary::fragment(segments::stitched(payload, upload.segments, upload.pieces))
                    # reads each segment, then, in order of position, moves each piece
-                   # under the piece alone at its parent's position, or to the top
+                   # under the piece at its parent's position, or to the top
         nodes = fragment.roots()                                  # in the order sent
         for differing in matching.differing:
             roots = []
@@ -2748,73 +2383,49 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
         fail "the plugin sent more instances than it was asked for" if nodes remain
         for across in upload.across: the sent node at across.at gets property = the sent node at across.to
         for outward in upload.refs: the sent node at outward.at gets property = the tree referent matched at its place
-        walked = Walked { anchors: placed(matching, read), ... }     # each place Matched(id) or Read(node)
-        { difference, left_alone } = compare::compare_anchors(tree, fragment, anchored)
-        walked.left_alone = fragment.subtree(root) for root in left_alone
-        walked.paired = { pair.node -> pair.id for pair in difference.pairs }
-        if files_win(setting, self.built_at): send bind and patch, state = Live, return none   # step 12
-        return Proposal { base: journal.revision(), patch: difference.toward_tree(tree, fragment),
-                          fragment, receipt: Receipt::First(walked) }               # step 13
+        return Arrived { fragment, anchored, read }
     ```
 
     </details>
 
     - Restarting when the files changed keeps the two halves of the walk consistent: places matched by shape were matched against the tree as it stood at `fetch`, and what Studio sent is compared with the tree as it stands now.
-    - `binary::fragment` takes the `(class, property)` pairs `binary::read` could not decode ([lost](#lost)) and lists those property names as [unknown properties](#unknown-properties) of every fragment instance of that class, so the comparison skips them.
+    - `binary::fragment` lists each property `binary::read` could not decode ([lost](#lost)) as an [unknown property](#unknown-properties) of every fragment instance of that class, so the comparison skips it.
     - The shape check guards the plugin's positional `walks`: `bind` addresses Studio's instances by position in the plugin's walk, and the CLI computes positions in the deserialized fragment, so the two must have the same structure.
     - An anchor Studio lacks was warned about in step 9 and is skipped: it is not compared, not bound, and nothing under it in the tree is removed.
-    - [`walked`](#walked) is the [receipt](#receipt) of the walk: per anchor, each place in walk order, matched or read; which read node is paired with which id; which nodes to leave alone. The rules of `compare_anchors` are in [Pairing Studio with the tree](#pairing-studio-with-the-tree).
+    - [`walked`](#walked) is the [receipt](#receipt) of the walk. The rules of `compare_anchors` are in [Pairing Studio with the tree](#pairing-studio-with-the-tree).
 
 12. **Files win** (still in `Client::fetched`). The tree is not changed; Studio is made to match it.
 
     ```text
-    send bind { revision: journal.revision(), anchors: bound(walked, tree, unplaced = DESTROY) }
-    patch(Sent { added: difference.missing,
-                 updated: of_anchors(tree, asked) + [{ id, renamed: name, properties } for differing] },
-          journal.revision(), tree)
+    unrecorded = join::unrecorded_part(&mut difference, tree, setting.unrecorded)
+    send bind { revision: journal.revision(), anchors: join::bound(walked, tree, unplaced = DESTROY) }
+    outgoing::patch(Sent { added: difference.missing,
+                           updated: join::of_anchors(tree, asked) + [{ id, renamed: name, properties } for differing] },
+                    journal.revision(), tree)
     joined()                                                   # state = Live; send joined
     ```
 
-    First `unrecorded_part` takes out of the difference what lies at or below an [unrecorded](#unrecorded) instance (`Setting::unrecorded`, from `Files::is_unrecorded`): the missing instances inside one, the extras whose parent is inside one, and the differing pairs inside one. Studio holds the only copy of those, so the files never win them. With `--mode files`, which never writes files, the extras are [left alone](#leave-alone) and the rest is dropped. Otherwise, when the part is not empty, the files' side is kept in `walked.then_the_files` and the part goes to step 12 as a Studio-wins proposal; `settled` then binds with `unplaced = DESTROY` and sends `then_the_files` after the anchors' properties.
+    `join::unrecorded_part` first takes out of the difference what lies at or below an [unrecorded](#unrecorded) instance (`Files::is_unrecorded`): the missing instances inside one, the extras whose parent is inside one, and the differing pairs inside one. Studio holds the only copy of those, so the files never win them. With `--mode files`, which never writes files, the extras are [left alone](#leave-alone) and the rest is dropped. Otherwise, when the part is not empty, the files' side is kept in `walked.then_the_files` and the part goes on as a Studio-wins proposal (step 13); `Client::settled` then binds with `unplaced = DESTROY` and sends `then_the_files` after the anchors' properties.
 
-    Every Studio node that is neither paired nor left alone is told to be destroyed; every tree instance Studio lacks is sent as an addition with its whole subtree and its own ids; every pair that differs is sent the tree's values. The walk never uploads an anchor's own properties; `of_anchors` sends Studio all of the tree's, for every asked anchor that has any. How `patch` turns this into a message is [Files to Studio](#tether-serve-a-saved-file-reaches-studio). `Session::heard` gets `None` back and only prints `Studio connected.`.
+    Every Studio node that is neither paired nor left alone is told to be destroyed; every tree instance Studio lacks is sent as an addition with its whole subtree and its own ids; every pair that differs is sent the tree's values. The walk never uploads an anchor's own properties; `join::of_anchors` sends Studio all of the tree's, for every asked anchor that has any. `Session::heard` gets `None` back and only prints `Studio connected.`.
 
-13. **Studio wins** (`Session::heard`, `commands/serve.rs`). The proposal goes through the same steps as a live change, plus the terminal question.
+13. **Studio wins** (`Session::heard`, `commands/serve.rs`). The proposal goes through the same steps as a live change, plus the terminal question ([A message from a window](#a-message-from-a-window)).
 
-    ```text
-    fitted = files.fitted(tree, proposal.patch)
-    if not agrees_to_everything and not commands::agrees_to(at_stake(proposal.patch), ...): decline   # see The confirmation in the terminal
-    accepted = core.accept(Origin::Client(number), proposal.base, proposal.patch, proposal.fragment)
-    client.settled(Receipt::First(walked), tree, accepted.rejected + fitted.rejected, journal.revision())
-    for note in fitted.notes: client.notice("warn", note)
-    files.reflect(tree, accepted.applied, now)                 # Writing files
-    forward(accepted.applied)                                  # other live windows; tether serve
-    ```
-
-    - `Files::fitted` (`files/write.rs`) takes out of the patch what the files cannot hold, before anything is asked or applied ([fitted](#fitted)). In a first sync the patch has no moves, so three rules apply:
-      1. An addition under a parent that takes no children is dropped with the note `{path} takes no new instances from Studio, so what was added to it is not saved`. A parent takes no children when it is an open node, when its [source](#source)'s [form](#form) is `Project`, or when its path is named by the project file and it is neither laid out as a directory nor a model.
-      2. A removal of a [pinned](#pinned) instance (form `Project`, or a path the project file names) becomes `Rejected::Removal` with the note `{path} is named by the project file, so it was put back`.
-      3. An update of a pinned instance loses its rename (`Rejected::Rename`, note `{path} is named by the project file, so its name was put back`), and an update of a `Project`-form instance loses every property (`Rejected::Set` each, no note).
-    - `Core::accept` applies the rest with the window's [origin](#origin) at [base](#base) = the revision at upload; see [Accepting a patch](#accepting-a-patch).
+    - `Files::fitted` takes out of the patch what the files cannot hold, before anything is asked or applied, by the rules in [What Studio may not change](#what-studio-may-not-change); a first sync's patch has no moves.
+    - `Core::accept` applies the rest with the window's [origin](#origin) at [base](#base) = the revision at upload.
     - `Client::settled` with `Receipt::First`:
 
       ```text
-      restored = Sent from rejected:
-          Set { id, property } -> updated (id, that property)
-          Rename { id }        -> updated (id, renamed)
-          Removal { id }       -> added id
-          Move { id }          -> moved (id, its parent in the tree)
-          Missing              -> nothing
-      send bind { revision: now, anchors: bound(walked, tree, unplaced = LEAVE_ALONE) }
-      restored.updated += of_anchors(tree, asked)
-      patch(restored, now, tree)                               # sent only when not empty
+      restored = Sent from rejected                            # as for a live change, Studio to files step 11
+      send bind { revision: now, anchors: join::bound(walked, tree, unplaced = LEAVE_ALONE) }
+      restored.updated += join::of_anchors(tree, asked)
+      outgoing::patch(restored, now, tree)                     # sent only when not empty
       joined()                                                 # state = Live; send joined
       ```
 
-      After `accept`, the instances added from the fragment live in the tree under their old [referents](#referent), so `bound` finds their new ids with `tree.id_of(node)`. A node that is in neither the pairing nor the tree (for example, its addition was dropped by `fitted`) is left alone, so Studio keeps it, unbound, and no Studio instance is destroyed by `bind`. What `fitted` or the core rejected is put back in Studio by the patch; an addition `fitted` dropped is not.
-    - The fitted notes go to this window only; the terminal does not print them.
+      After `accept`, the instances added from the fragment live in the tree under their old [referents](#referent), so `join::bound` finds their new ids with `tree.id_of(node)`. A node that is in neither the pairing nor the tree (its addition was dropped by `fitted`) is left alone, so Studio keeps it, unbound, and no Studio instance is destroyed by `bind`. What `fitted` or the core rejected is put back in Studio by the patch; an addition `fitted` dropped is not.
 
-14. **Plugin, `handlers.bind`, `Upload.bind`.** `History.beginJoin` opens the join's recording first; see step 15.
+14. **Plugin, `handlers.bind`, `Upload.bind`.** `History.beginJoin` opens the join's recording first ([Undoing a join](#undoing-a-join)).
 
     <details>
     <summary><code>bind(message, walks):</code></summary>
@@ -2838,19 +2449,19 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
     </details>
 
-    `bind` breathes after each instance in both loops, like the walk.
+    `binding.bind` keeps one instance per id and one id per instance, unbinding whichever was bound before. `binding.settle` records the id of the instance's current parent, which capture later compares against to detect moves.
 
-    `binding.bind` keeps one instance per id and one id per instance, unbinding whichever was bound before. `binding.settle` records the id of the instance's current parent, which capture later compares against to detect moves. The anchors were bound during `pull`.
-
-15. **The patches after `bind`, then `joined`.** The plugin applies each patch, sets its revision to the patch's, and answers `applied`, which `Client::received` ignores. See [Files to Studio](#tether-serve-a-saved-file-reaches-studio). `joined` ends the join: `History.endJoin` commits one recording named `tether join {n}`, shown as "Sync with Tether", holding everything `bind` and the patches changed; unless the mode is `"files"`, `Capture.go` starts capture; the status turns `live`; and the plugin prints its timing summary. The status stays `syncing` until then, since the patches after `bind` can take seconds to apply across frames. Capture waits for `joined` because the join's patches carry the revision `bind` gave: a change flushed before they land would be accepted as newer than them, and the patch would then write the files' value over it in Studio alone. See [Undoing a join](#undoing-a-join).
+15. **The patches after `bind`, then `joined`.** The plugin applies each patch ([Files to Studio](#tether-serve-a-saved-file-reaches-studio)), sets its revision to the patch's, and answers `applied`. `joined` ends the join: `History.endJoin` commits one recording named `tether join {n}`, shown as "Sync with Tether", holding everything `bind` and the patches changed; unless the mode is `"files"`, `Capture.go` starts capture; the status turns `live`; and `JoinTimer.finish` gives the timing summary the plugin prints (`[Tether] Synced {n} instances in {s} s: {step} {s} s, …`) and shows for 5 s. The status stays `syncing` until then, since the patches after `bind` can take seconds to apply across frames. Capture waits for `joined` because the join's patches carry the revision `bind` gave: a change flushed before they land would be accepted as newer than them, and the patch would then write the files' value over it in Studio alone.
 
 16. **`Studio connected.`** `Session::heard` prints it once the client is live and was not before this message.
+
+`JoinTimer` (`plugin/JoinTimer.luau`) holds the join's step timing: `Session` names each step as it starts (`connecting`, `reading`, `comparing`, `sending`, `binding`, `applying`, or `resuming` and `catching up`) through its `joinStep`, which also shows the step in the view's `joining` line. `JoinTimer.isRunning` is what tells `handlers.patch` it is inside a join.
 
 #### Undoing a join
 
 Cmd+Z on the join's step undoes everything the join changed in Studio and disconnects the window, so the undone changes never reach the files. The pieces, all in the plugin (`plugin/History.luau`, `Session.luau`):
 
-1. **One recording.** `bind` opens a recording and `joined` commits it. `History.recorded` applies a patch inside the open join instead of recording it as its own `tether` step, because Studio refuses a recording begun while another is open. Studio folds a change made outside any recording into the next recording, so before opening the join's, `History.beginJoin` commits an empty one, "Before syncing with Tether", which takes what Studio and other plugins changed while the place loaded. An empty recording with nothing pending makes no step.
+1. **One recording.** `bind` opens a recording and `joined` commits it. `History.recorded` applies a patch inside the open join instead of recording it as its own `Tether` step, because Studio refuses a recording begun while another is open. Studio folds a change made outside any recording into the next recording, so before opening the join's, `History.beginJoin` commits an empty one, "Before syncing with Tether", which takes what Studio and other plugins changed while the place loaded. An empty recording with nothing pending makes no step.
 2. **Undoable removals.** `bind`'s destroy and a patch's removals set `Parent = nil` rather than calling `Destroy`, which Studio cannot undo. So does `replace` for the instance it replaces.
 3. **Sources.** Studio's undo history does not hold script sources: neither a `Source` write nor `UpdateSourceAsync` makes an undo step. `Apply.patch` reports each source it overwrote with what it held before; while joining, `History.overwrote` keeps them, and undoing the join writes back each one the user has not edited since.
 4. **Leaving.** `ChangeHistoryService.OnUndo` passes the undone step's name. When it is the latest join's, the session clears `reconnectTo`, so the sweep does not join again, leaves, and notes `You undid the sync with Tether, so Tether disconnected. Connect again to sync.` `OnUndo` fires after the undone changes and before capture's next flush, so leaving clears them before they are sent.
@@ -2877,73 +2488,17 @@ files_win = match setting.mode:
 
 #### Pairing Studio with the tree
 
-`core::compare::compare_anchors` (`core/compare.rs`) produces a [difference](#difference): `pairs`, `missing` (tree ids Studio lacks), `extra` (Studio roots the tree lacks, each with the tree parent it is under) and `differing` (pairs whose name or properties differ).
-
-<details>
-<summary><code>compare_anchors(tree, fragment, anchored):</code></summary>
-
-```text
-compare_anchors(tree, fragment, anchored):
-    for each anchor and the root nodes Studio sent for it:
-        pair_siblings(anchor, loose children of anchor, root nodes)   # queues pairs
-        pair_below(queued pairs)
-    compare_properties(all pairs of every anchor)               # after all pairing, so a reference
-                                                                # into another anchor finds its pair
-
-pair_siblings(parent, children, nodes):
-    unclaimed = children grouped by (name, class), each group in child order
-    for node in nodes, in order:
-        id = first unclaimed child with node's (name, class)
-        found -> queue Pair { id, node }
-        none  -> extra += Extra { parent, root: node }
-    missing += every child still unclaimed
-
-pair_below(queue):                                           # breadth first
-    while pair = queue.pop_front():
-        pairs += pair
-        pair_siblings(pair.id, all tree children of pair.id, the node's children)
-```
-
-</details>
+`core::compare::compare_anchors` pairs as `compare` does ([How instances are paired](#how-instances-are-paired)), starting from each anchor's (or differing instance's) loose children against the root nodes Studio sent for it, and compares properties ([Which properties are compared](#which-properties-are-compared)) only after every anchor is paired, so a reference into another anchor finds its pair.
 
 - A [pair](#pair) is a tree id and a fragment node taken to be the same instance. Order among siblings is ignored except between siblings with the same name and class, which pair in the order they appear.
-- A Studio instance with the same name as a tree instance but another class is one missing and one extra.
-- An extra's whole subtree is unpaired; nothing below it is compared.
+- A Studio instance with the same name as a tree instance but another class is one missing and one extra. An extra's whole subtree is unpaired; nothing below it is compared.
+- An extra under an [open node](#open-node) is taken out of the difference and returned as `left_alone`, so Studio keeps it.
 
-`compare_properties` checks each pair:
-
-<details>
-<summary><code>name differs = tree name != Studio name                      # never true for a pair made by...</code></summary>
-
-```text
-name differs = tree name != Studio name                      # never true for a pair made by name
-for property in tree's property names, then Studio's names the tree lacks:
-    skip if unknown on either side (tree.unknown(id) or fragment.unknown[node])
-    same when:
-        both references: both point at nothing, or at the same tree id, where Studio's target is
-            mapped through the pairs (a target that is an unpaired fragment instance is never the same)
-        one reference, other missing: the reference points at nothing on either side
-        otherwise: values::agree(class, property, ours, theirs)
-    differing += property when not same                      # sorted by name
-```
-
-</details>
-
-`Difference::toward_tree` turns a difference into the patch that makes the tree match Studio (Studio wins only):
-
-| Difference | Patch |
-| --- | --- |
-| `missing` | `removed` |
-| `extra` | `added { parent, root }`; references inside the extra's subtree that point at a paired node are repointed to the tree's referent |
-| `differing` | `updated`: Studio's name when it differs, and `Set` for each differing property with Studio's value (missing → removed), references repointed the same way |
-| each pair whose unknown list differs | `updated.unknown = Studio's list` |
-| open flags | never changed: Studio's upload carries no open marks (`fragment.open` is `None`) |
-
-The `updated` entries come out in pair order.
+`Difference::toward_tree` turns the difference into the patch that makes the tree match Studio (Studio wins only). Studio's upload carries no open marks (`fragment.open` is `None`), so open flags never change.
 
 #### The confirmation in the terminal
 
-`commands::agrees_to` (`commands.rs`) runs only for a Studio-wins first sync, on the patch as `fitted` left it, and only without `--yes`. Its purpose is that tether never deletes a file or rewrites a model file to match a place without the user seeing which ones. `tether unpack` asks with it too ([`tether unpack`](#tether-unpack)), with its own `why` and `otherwise`.
+`commands::agrees_to` (`commands.rs`) runs only for a Studio-wins first sync, on the patch as `fitted` left it, and only without `--yes`. Its purpose is that tether never deletes a file or rewrites a model file to match a place without the user seeing which ones. `tether unpack` asks with it too, with its own `why` and `otherwise`.
 
 <details>
 <summary><code>agrees_to(project, at_stake = files.at_stake(tree, patch), why, otherwise):</code></summary>
@@ -2971,11 +2526,9 @@ agrees_to(project, at_stake = files.at_stake(tree, patch), why, otherwise):
 - `overwritten`: the model file that holds a changed instance. For a removed id that has no source of its own, an updated id, and the parent of each added root, the owner is found: the instance itself or its nearest ancestor that has a source. If that source is a model, its file is listed.
 - Both lists are sorted; `overwritten` is de-duplicated.
 
-`list` prints a heading only when its list is not empty, then up to 12 paths (`MOST_PATHS_LISTED`), each indented two spaces and relative to the project folder, then `  and {n} more` when there are more. An empty answer, end of input, or anything but `y`/`yes` declines.
+`list` prints a heading only when its list is not empty, then up to 12 paths (`MOST_PATHS_LISTED`), each indented two spaces and relative to the project folder, then `  and {n} more`. An empty answer, end of input, or anything but `y`/`yes` declines. The loop is blocked while it waits for the answer.
 
-The loop is blocked while it waits for the answer: no file event, other window or write is handled.
-
-**Declining.** `Session::heard` removes the client and sends it the error notice `The first sync was declined in the terminal, so nothing was changed.` Nothing was applied: the tree, the files and Studio's instances are as before. The plugin notes the error and clears `reconnectTo`, so it does not reconnect by itself; the CLI closing the socket then makes the plugin clear its binding and capture and show `offline`. Capture had been armed and the anchors bound, but no `bind` arrived, so nothing was sent.
+**Declining.** `Session::heard` removes the client and sends it the error notice `The first sync was declined in the terminal, so nothing was changed.` Nothing was applied: the tree, the files and Studio's instances are as before. The plugin notes the error and clears `reconnectTo`, so it does not reconnect by itself; the CLI closing the socket then makes the plugin clear its binding and capture and show `offline`. Capture had been armed and the anchors bound, but capture had not started, so nothing was sent.
 
 #### First sync: bind
 
@@ -3030,10 +2583,10 @@ align(t, s):                                              # tree place t, Studio
 </details>
 
 - Roots are matched by name and class; below a root, only the shape is compared, and the n-th instance of Studio's walk is bound to the n-th id of the tree's subtree.
-- An instance whose children number differently is still matched, by its position; what lies below it is not. Its span is the places of all its descendants in Studio's walk, which Studio sends ([`fetch`](#fetch)) and the CLI pairs with the tree's children of that instance by name and class, as for a whole anchor ([Pairing Studio with the tree](#pairing-studio-with-the-tree)). Only the smallest differing subtree is read: on AnimeExpeditions, where the shape differs only at `Rukia_Bankai.Torso`, that is 21 instances of 300,000, and the join takes 1.2 s rather than 3.8 s.
+- An instance whose children number differently is still matched, by its position; what lies below it is not. Its span is the places of all its descendants in Studio's walk, which Studio sends ([`fetch`](#fetch)) and the CLI pairs with the tree's children of that instance by name and class, as for a whole anchor. Only the smallest differing subtree is read: on AnimeExpeditions, where the shape differs only at `Rukia_Bankai.Torso`, that is 21 instances of 300,000, and the join takes 1.2 s rather than 3.8 s.
 - `shape::unmatched` leaves every place unmatched and wants every root of every found anchor, including an anchor with no roots, so the tree's children of it are compared with nothing.
-- Binding by position trusts that the place keeps the order it was built in. Sibling order is not compared ([Pairing Studio with the tree](#pairing-studio-with-the-tree)); a built place that reordered siblings with different child counts would be matched wrongly below them.
-- The journal keeps the last 16,384 [entries](#journal-entry) (`MOST_ENTRIES_KEPT`); `since` gives none when `built_at` is older than that. When the walk binds whole, the entries since the build are sent as patches marked `joining`, so a file saved while Studio was starting arrives after `bind`.
+- Binding by position trusts that the place keeps the order it was built in. Sibling order is not compared; a built place that reordered siblings with different child counts would be matched wrongly below them.
+- `Journal::since` gives none when `built_at` is older than the 16,384 entries kept. When the walk binds whole, the entries since the build are sent as patches after `bind`, so a file saved while Studio was starting arrives.
 
 #### State when live
 
@@ -3041,11 +2594,12 @@ align(t, s):                                              # tree place t, Studio
 
 | Field | Value |
 | --- | --- |
-| `number` | The connection number; the window's origin is `Origin::Client(number)`. |
+| `number` | The connection number; the window's origin is `Origin::Client(number)`. A resumed window takes the number of the one it resumes. |
 | `outbox` | The sender to this socket's writer thread. |
 | `state` | `Live`. The states run `Greeting` → `Walking` → `Live` when the walk binds whole, or `Walking` → `Fetching` → `Live` (files win) or `Settling` → `Live` (Studio wins, until `Client::settled`); a window that resumes runs `Greeting` → `Resuming` → `Live`. |
 | `asked` | The anchor ids of the last `pull`. |
 | `built_at` | The built revision when this window claimed the launch key, else `None`. |
+| `answered` | The frames that answered its latest change, kept in case the socket drops before they arrive ([A window resuming](#a-window-resuming)). |
 
 From now on `Client::entry` forwards every journal entry from another origin, and `change` messages are accepted unless the mode is `files`.
 
@@ -3053,7 +2607,7 @@ From now on `Client::entry` forwards every journal entry from another origin, an
 
 - `binding` maps each anchor and each bound walked instance to its id and back, with each bound instance's parent id; left-alone instances are marked.
 - `revision` is the last `bind` or `patch` revision; capture sends it as the `base` of each change.
-- `walks` is empty; `anchors` holds the anchor instances, which capture watches (unless the mode is `files`).
+- `walks` is empty; `anchors` holds the anchor instances, which capture never removes, moves or copies.
 - The view shows status `live`, the project, the mode and the bound count.
 
 #### Failure paths
@@ -3062,64 +2616,41 @@ Every failure below drops the window: the CLI prints `error: Studio: {problem}` 
 
 | Problem | Raised in |
 | --- | --- |
-| `the plugin speaks protocol {n} and this tether speaks 4; run `tether plugin install`, then restart Studio` | `hello` |
+| `the plugin speaks protocol {n} and this tether speaks 7; run `tether plugin install`, then restart Studio` | `hello` |
 | `the plugin sent a tree nobody asked for` | `tree` in any state but `Walking` |
 | `the plugin sent a part of the place nobody asked for` | `walked`: an anchor id not in the last pull |
-| `the plugin sent a walk that is not whole` | `walked`: a root's shape ends before its last subtree does |
+| `the plugin sent a walk that is not whole` | `shape::unmatched` (which `matched` starts from): a root's shape does not end exactly where its subtree does |
 | `the plugin sent instances nobody asked for` | `fetched` in any state but `Fetching` |
-| `the plugin sent fewer instances than it was asked for` | `fetched`: the payload ran out before the spans were filled |
-| `the plugin sent more instances than it was asked for` | `fetched`: roots left after the spans were filled |
-| `Studio serialized {path}.{where} with {n} children where the plugin walked {m}. It serialized: {children}` | `fetched`: a sent subtree's shape differs from the walk, usually because the place changed while the walk yielded |
-| a `binary::read` error | `fetched`: the payload does not decode |
+| `the plugin sent fewer instances than it was asked for` | `join::arrived`, `join::placed`: the payload ran out before the spans were filled |
+| `the plugin sent more instances than it was asked for` | `join::arrived`: roots left after the spans were filled |
+| `Studio serialized {path}.{where} with {n} children where the plugin walked {m}. It serialized: {children}` | `join::arrived`: a sent subtree's shape differs from the walk, usually because the place changed while the walk yielded |
+| `the plugin listed different segments than it sent`, and the other refusals of `segments::stitched` | `join::arrived`: the segments and pieces do not match the payload |
+| a `binary::read` error | `join::arrived`: the payload does not decode |
+| `the plugin said it was ready without resuming` | `ready` in any state but `Resuming` |
+| `the files changed too much while Studio was away; connect again to sync` | `ready`: the journal no longer reaches the window's revision |
 | a frame or JSON error | `wire::decoded`: the message is cut short or its header does not parse |
 
 An error notice also makes the plugin clear `reconnectTo`. On the plugin's side, a handler that throws leaves with `Tether stopped at "{type}": {problem}`; a socket error leaves with the warning `Lost the Tether server: {why}`.
 
 ### `tether serve`: a saved file reaches Studio
 
-While `tether serve` runs, a file saved under the project is reread, turned into a [patch](#patch) against the [tree](#tree), accepted, and forwarded as a `patch` message to every live [window](#window), whose plugin applies it to the place. It leaves behind a changed tree and [journal](#journal), updated maps in the [files view](#files-view), each live window made to match, and, when part of the file's change lost a conflict, the losing files queued to be rewritten from the tree.
+While `tether serve` runs, a file saved under the project is reread, turned into a [patch](#patch) against the [tree](#tree), accepted, and forwarded as a `patch` message to every live [window](#window), whose plugin applies it to the place. When part of the file's change lost a conflict, the losing files are queued to be rewritten from the tree.
 
 #### Files to Studio: in and out
 
 | | |
 | --- | --- |
-| Trigger | A filesystem event under a watched root while `serve` runs in `two-way` or `files` [mode](#mode). In `studio` mode no watcher is started and this flow never runs. |
+| Trigger | A filesystem event under a watched root while `serve` runs in `two-way` or `files` [mode](#mode). In `studio` mode no watcher is started. |
 | Read | The changed files and the files around them, the tree, the journal. |
 | Written | The tree and journal (through `Core::accept`); the files view's maps; when part of the change is [rejected](#rejected), files queued for the next write; one `patch` message per live window; in Studio, the [instances](#instance) the patch names. |
 | Messages | On stderr and as a `warn` [notice](#notice) to every live window: `the project file changed; restart tether to use it`, and any read error as `<path>: <problem>`. In the plugin's widget, one `Studio would not take <what>` warning per write Studio refused. |
-| Reply | The plugin answers each `patch` with `applied`; the CLI ignores it. |
+| Reply | The plugin answers each `patch` with `applied` (`{ "type": "applied", "revision": n }`, no payload); the CLI ignores it. |
 
 #### Files to Studio: walkthrough
 
-1. **`watch::start`** (files/watch.rs). Started once by `serve` (see [`tether serve`](#tether-serve)) with the roots `Files::watched` returns, and a callback that posts `Happened::Files(paths)` to the event loop.
+1. **The watcher** posts each [batch](#batch) as `Happened::Files(paths)` to the loop ([Watching](#watching)).
 
-   `Files::watched` (files.rs) lists the project file and the path of every recorded [source](#source) whose [form](#form) is not `Project`, then keeps only the outermost of them (`watch::covering`). The roots are fixed at start-up. A root that is a directory is watched recursively, a file non-recursively.
-
-   <details>
-   <summary><code>notify callback(event):</code></summary>
-
-   ```text
-   notify callback(event):
-       if event is ok and not an access event:
-           send every path in event.paths down the channel
-
-   batching thread:
-       while first = channel.recv():                  # blocks until a path arrives
-           started = now; batch = [first]
-           while now - started < LONGEST_BATCH (250 ms):
-               match channel.recv_timeout(QUIET_FOR (30 ms)):
-                   path         -> batch += path
-                   timeout      -> break               # 30 ms without an event ends the batch
-                   disconnected -> end the thread
-           sort and deduplicate batch
-           report(batch)                               # posts Happened::Files(batch)
-   ```
-
-   </details>
-
-   A batch closes 30 ms after its last event, or once 250 ms have passed since its first.
-
-2. **`Session::files_changed`** (commands/serve.rs). Called by the loop for each batch ([`tether serve`](#tether-serve) owns the loop). All rereads of the batch are computed first, against the tree as it stands; then each [change](#change) is accepted in turn.
+2. **`Session::files_changed`** (commands/serve.rs). All rereads of the batch are computed first, against the tree as it stands; then each [change](#change) is accepted in turn.
 
    ```text
    files_changed(paths):
@@ -3164,11 +2695,11 @@ While `tether serve` runs, a file saved under the project is reread, turned into
 
    </details>
 
-   `as_spelled_on_disk(path)` exists for filesystems that ignore case. After a file is renamed from `Maths.luau` to `maths.luau`, the watcher reports both spellings, and both still open the file. A reported path that is neither in `seen` nor in `by_path` is passed through `fs::canonicalize`, which gives the name as the folder stores it; when that name is one tether knows, it is used in place of the reported one. Without this the old spelling would read as a new file beside the renamed one.
+   `as_spelled_on_disk(path)` exists for filesystems that ignore case. After tether renames a file from `Maths.luau` to `maths.luau`, the watcher reports both spellings, and both still open the file. A reported path that is neither in `seen` nor in `by_path` is passed through `fs::canonicalize`, which gives the name as the folder stores it; when that name is one tether knows, it is used in place of the reported one. Without this the old spelling would read as a new file beside the renamed one.
 
    A rename made by hand in Finder or an editor goes the other way: the old spelling is the one tether knows, and it still opens. `is_respelled` compares the path's last part with its folder's listing (`Listings`, read once per folder per batch); a known path spelled differently there is treated as gone, here and in `reread`, so the old instance is removed and the new spelling is read as a new file. A path the project file names is exempt, since the project may spell it differently from the disk.
 
-   [Seen](#seen) holds the hash of each file as tether last read or wrote it. Because the writer stores the hash of every file it writes ([Writing files](#writing-files)), tether's own writes arrive here with `now == was` and are dropped, so they do not [echo](#echo) back as file changes.
+   [Seen](#seen) holds the hash of each file as tether last read or wrote it. Because the writer stores the hash of every file it writes, tether's own writes arrive here with `now == was` and are dropped, so they do not [echo](#echo) back as file changes; so does a path `write` deleted, which no longer exists, is not in `seen` and belongs to no source.
 
 4. **`Files::entry_of`** (files.rs). Maps a changed path to the file or folder whose reading produces the instance it belongs to, and climbs to the outermost path the files view does not yet know.
 
@@ -3199,9 +2730,9 @@ While `tether serve` runs, a file saved under the project is reread, turned into
 
    </details>
 
-   `by_path` maps each recorded source path to its [id](#id). A new file deep inside new folders maps to the topmost new folder, so the whole new branch is read as one subtree. `watch::covering` then drops any entry inside another entry of the same batch.
+   A new file deep inside new folders maps to the topmost new folder, so the whole new branch is read as one subtree. `watch::covering` then drops any entry inside another entry of the same batch.
 
-5. **`Files::reread`** (files.rs). Reads the entry again with `Reader::at` (files/read.rs) and turns what it finds into one change. `Reader::at` reads a path the project file names as that project node, and any other path as a file or directory entry, in the same way the project was read at start-up; [Reading the project](#reading-the-project) owns every file form. It returns `None` when nothing tether reads is there (missing, hidden, ignored, an unrecognised ending, an `init` file or a meta file on its own), and an error for a file it cannot parse.
+5. **`Files::reread`** (files.rs). Reads the entry again with `Reader::at` (files/read.rs) and turns what it finds into one change. `Reader::at` reads a path the project file names as that project node, and any other path as a file or directory entry, as at start-up ([Reading the project](#reading-the-project)). It returns `None` when nothing tether reads is there, and an error for a file it cannot parse.
 
    The [base](#base) is the [revision](#revision) at which the entry's files were last known to agree with the tree (`in_step_at`), or the current revision for an entry the files view does not know.
 
@@ -3237,9 +2768,9 @@ While `tether serve` runs, a file saved under the project is reread, turned into
 
    </details>
 
-   `Files::taken` puts the [described](#described) root into a fresh [fragment](#fragment), resolves cross-file [links](#link) against the fragment first and the tree second (`links::resolved`, with `linked` mapping a link id to a tree id), copies the [unknown properties](#unknown-properties) and [open nodes](#open-node) into the fragment, returns the read files' hashes for the caller to add to `seen`, and replaces the [lost](#lost) entries of every file it reread. Its sources and links are the [arriving](#arriving) ones: they name fragment [referents](#referent), because the new instances have no ids until the patch is applied.
+   `Files::taken` ([Reading the project](#reading-the-project-walkthrough), step 10) resolves cross-file [links](#link) against the fragment first and the tree second, and replaces the [lost](#lost) entries of every file it reread.
 
-   `keep_what_the_disk_changed` drops what the disk only lags behind on. The tree runs ahead of the disk for every Studio change still waiting to be written ([Writing files](#writing-files)), so comparing a reread folder with the tree finds those changes too; under `files` authority they would win and be undone. Each part of the difference is judged by the files that hold it: an instance's own file and meta file, or the model file it sits inside. A file changed when its hash in the reread differs from `seen`, which still holds what tether last read or wrote.
+   `keep_what_the_disk_changed` drops what the disk only lags behind on. The tree runs ahead of the disk for every Studio change still waiting to be written, so comparing a reread folder with the tree finds those changes too; under `files` authority they would win and be undone. Each part of the difference is judged by the files that hold it: an instance's own file and meta file, or the model file it sits inside. A file changed when its hash in the reread differs from `seen`, which still holds what tether last read or wrote.
 
    ```text
    keep_what_the_disk_changed(difference):
@@ -3251,45 +2782,24 @@ While `tether serve` runs, a file saved under the project is reread, turned into
        extra:        keep if the files holding the fragment node changed   # a new file always has
    ```
 
-   The unit test `rereading_a_folder_leaves_alone_what_studio_changed_and_tether_has_yet_to_write` holds an addition, a rename and an edit from Studio unwritten while a sibling file changes, under `files` authority. When a file and a waiting Studio change touch the same instance, the file changed and its whole content is compared, so that conflict still goes to the authority.
+   When a file and a waiting Studio change touch the same instance, the file changed and its whole content is compared, so that conflict still goes to the authority.
 
    A paired instance keeps `base` as its `in_step_at`, not the new revision. The file still reflects nothing another [origin](#origin) did after `base`, so the next reread must still see those later changes as conflicts.
 
-   The comparison and `toward_tree` are described in [Accepting a patch](#comparing-the-tree-with-a-fragment). Two consequences for files:
+   Two consequences of the comparison ([Comparing the tree with a fragment](#comparing-the-tree-with-a-fragment)) for files:
 
    1. An entry whose class changes (adding `init.luau` to a plain folder turns a `Folder` into a `ModuleScript`) is one removal and one addition: the whole subtree gets new ids.
    2. Renaming a file on disk arrives as two paths: the old one rereads to `(Some, None)`, a removal, and the new one to `(None, Some)`, an addition.
 
-6. **`Core::accept`** with `Origin::Files`. See [Accepting a patch](#accepting-a-patch). A file change wins every conflict when the [authority](#authority) is `files`; under `studio` authority, a step that another origin changed after `base` is rejected.
+6. **`Core::accept`** with `Origin::Files` ([Accepting a patch](#accepting-a-patch)). A file change wins every conflict when the [authority](#authority) is `files`; under `studio` authority, a step that another origin changed after `base` is rejected.
 
-7. **`Files::settled`** (files.rs). Brings the files view's maps up to date with what was [applied](#applied).
-
-   ```text
-   settled(tree, arriving, applied, revision):
-       for removed in applied.removed, for id in removed.ids:
-           forget in_step_at[id], its source and by_path entry, and its link
-       for (referent, source) in arriving.sources:
-           if tree.id_of(referent) is some id: record(id, source, revision)    # by_path, sources, in_step_at
-       for link in arriving.links:
-           if tree.id_of(link.node) is some id: link(id, link.id)
-       root = tree.root()
-   ```
-
-   An arriving source whose instance was not added (its parent was gone) has no id and is dropped.
+7. **`Files::settled`** records the sources and links of what arrived ([Reading the project](#reading-the-project-walkthrough), step 12).
 
 8. **`Files::restore`** (files/write.rs). Queues the files of every rejected step to be rewritten from the tree. See [Putting a rejected file change back](#putting-a-rejected-file-change-back).
 
-9. **`Session::forward`** (commands/serve.rs). Hands the journal entry just recorded to every window.
+9. **`Session::forward`** hands the journal entry just recorded to every window ([Forwarding](#forwarding)).
 
-   ```text
-   forward(applied):
-       if applied.is_empty(): return
-       entry = core.journal.latest()                  # the journal entry this accept recorded
-       for client in clients: client.entry(entry, core.tree)
-       if applied adds, removes, moves or renames anything: mark the kept sourcemap stale   # tether serve
-   ```
-
-10. **`Client::entry`** and **`Client::forward`** (server/client.rs). A [client](#client) takes the journal entry only when its [state](#state) is `Live` and the journal entry's origin is not its own. A file change has origin `Files`, so every live window takes it; a window that is still greeting, walking or uploading takes nothing here ([First sync](#tether-serve-the-first-sync) covers how it catches up). `forward` reduces `Applied` to what must be sent, `Sent`:
+10. **`Client::entry`** (server/client.rs). A [client](#client) takes the journal entry only when its [state](#state) is `Live` and the entry's origin is not its own. A window that is still joining takes nothing here; [First sync](#tether-serve-the-first-sync) covers how it catches up. `Sent::of` (`server/outgoing.rs`) reduces `Applied` to what must be sent:
 
     | `Sent` field | From `Applied` |
     | --- | --- |
@@ -3298,17 +2808,17 @@ While `tether serve` runs, a file saved under the project is reread, turned into
     | `moved` | each `(Relocated.id, Relocated.to)` |
     | `updated` | each `Changed` as `SentUpdate { id, renamed: renamed_from is Some, properties }` |
 
-    `Client::patch` passes it to `outgoing::patch` with the journal entry's revision, and puts the bytes, if any, in the client's outbox; the socket sends them ([`tether serve`](#tether-serve)). The client remembers nothing about what it sent.
+    `Sent` also has `destroyed`, provisional ids, used only by a restoration ([Studio to files](#studio-to-files-walkthrough), step 11). `Client::patch` passes it to `outgoing::patch` with the entry's revision and puts the frame, if any, in the client's outbox. The client remembers nothing about what it sent.
 
-11. **`outgoing::patch`** (server/client.rs). Builds one `patch` [frame](#frame) from `Sent`, reading every value from the tree as it is now. The message is described in [The patch message](#the-patch-message); how each property is sent is in [How a property travels](#how-a-property-travels).
+11. **`outgoing::patch`** (server/outgoing.rs). Builds one `patch` [frame](#frame) from `Sent`, reading every value from the tree as it is now. The message is [The patch message](#the-patch-message); how each property is sent is [How a property travels](#how-a-property-travels).
 
     <details>
-    <summary><code>outgoing(sent, revision, tree):</code></summary>
+    <summary><code>outgoing::patch(sent, revision, tree):</code></summary>
 
     ```text
-    outgoing(sent, revision, tree):
+    outgoing::patch(sent, revision, tree):
         patch.revision = revision
-        patch.removed  = sent.removed
+        patch.removed  = sent.removed + sent.destroyed
         patch.moved    = sent.moved where the tree still holds both ids
         added = sent.added where the tree still holds the instance
         cut = segments::cut(tree, added, MOST_INSTANCES)          # see Segments
@@ -3320,162 +2830,112 @@ While `tether serve` runs, a file saved under the project is reread, turned into
             unless the instance and its target are both in whole pieces of one segment:
                 patch.refs += (id, property, target)
         sort patch.refs
-        parts = one part per segment: its whole pieces cloned in one call, a piece alone copied
+        parts = part_of(each segment): its whole pieces cloned in one call, a piece alone copied
                 without children or references, in piece order
         for update in sent.updated:
             skip if the instance is gone, or its id is in within      # an added piece already carries it
             out = UpdatedOut { id, name: the current name if update.renamed }
             for property in update.properties: route it (see How a property travels)
             if out.replace or out.carried is not empty:
-                out.carrier = len(patch.added) + carriers so far; the last part += a carrier copy
+                out.carrier = len(patch.added) + carriers so far; the carriers part += a carrier copy
             if out.replace: patch.refs += every Ref property of the instance that points at a tree id
             patch.updated += out
+        for each replaced id: patch.refs += every reference to it (Tree::referrers); sort, dedup
         if removed, added, moved, updated and refs are all empty: send nothing
-        for part in parts that hold any root:
+        for part in parts + [carriers] that hold any root:
             written = binary::write(part, Packing::Plain); patch.segments += len(written); payload += written
         return wire::encoded(ToPlugin::Patch(patch), payload)
     ```
 
     </details>
 
-12. **The plugin's message queue** (plugin/Session.luau). The WebSocket client in `Bridge.luau` calls `handlers.message` with each message. Messages are handled one at a time, in arrival order, even when a handler yields:
-
-    <details>
-    <summary><code>message(text):</code></summary>
-
-    ```text
-    message(text):
-        if this connection is no longer the current one (generation changed): drop it
-        inbox += text
-        if working: return                        # the running loop below will reach it
-        working = true
-        while inbox is not empty and the connection is still current:
-            handle(first of inbox)
-        working = false
-
-    handle(text):
-        stoppedAt = "a message it could not read"
-        ok, problem = pcall:
-            frame  = Frame.decode(text)           # header and payload, see The patch message
-            header = HttpService:JSONDecode(frame.header)
-            stoppedAt = `"<type>"`
-            handler = handlers[header.type]; if none: ignore the message
-            handler(header, frame.payload)
-        if not ok and the connection is still current:
-            reconnectTo = nil
-            note("error", `Tether stopped at <stoppedAt>: <problem>`)
-            leave()                                # closes the connection; no automatic reconnect
-    ```
-
-    </details>
+12. **The plugin's message queue** (plugin/Session.luau). Each message goes into the connection's inbox, and the connection handles them one at a time, in arrival order, even when a handler yields, so a patch is never applied in the middle of another. A message from a connection that is no longer current (its [generation](#generation) changed) is dropped. A handler that throws clears `reconnectTo`, notes `Tether stopped at "<type>": <problem>` and leaves, so the plugin does not reconnect by itself.
 
 13. **`handlers.patch`** (plugin/Session.luau).
 
     ```text
     patch(header, payload):
-        if live: status = "syncing"; render the widget   # a large patch applies across frames
-        outcome  = Apply.patch(header, payload)
+        if JoinTimer.isRunning(): joinStep("applying", ...)       # inside a join
+        elif status is "live": status = "syncing"; render       # a large patch applies across frames
+        outcome  = History.recorded(() -> Apply.patch(header, payload))
+        History.overwrote(outcome.sources)
         revision = header.revision                # the base of the next change Capture sends
         send({ type = "applied", revision = header.revision })
         for failed in outcome.failed: note("warn", `Studio would not take <failed>`)
         view.bound = Binding.count()
-        if not joining and status is still "syncing": status = "live"
-        render the widget
+        if not JoinTimer.isRunning() and status is "syncing": status = "live"
+        render
     ```
 
-14. **`Apply.patch`** (plugin/Apply.luau). Makes the place match the patch, adding each added instance to the window's [binding](#binding) under its id. The steps run in this order:
+    `History.recorded` records the patch as one `Tether` step, or as part of the join while one is open ([Undoing a join](#undoing-a-join)).
+
+14. **`Apply.patch`** (plugin/Apply.luau). Makes the place match the patch, adding each added instance to the window's [binding](#binding) under its id. Its steps, in order:
 
     <details>
     <summary><code>Apply.patch(header, payload):</code></summary>
 
     ```text
     Apply.patch(header, payload):
-        Scheduler.begin()
-        for length in header.segments:              # one call per segment, breathing between
-            roots += SerializationService:DeserializeInstancesAsync(the next `length` bytes of payload)
+        scheduler.begin()
+        roots = deserialized(header, payload)   # one DeserializeInstancesAsync per segment, breathing between
 
-        # 1. bind every added instance to its id, still without a parent
-        for index, added in header.added:
-            root = roots[index]                    # the payload's roots come in `added` order
-            if root is nil: failed += `an added instance under <added.parent> did not arrive`; continue
-            below = Walk.of(root, keep everything)  # depth first, parent before children
-            for at, id in Runs.expand(added.ids): Binding.bind(id, below.instances[at]) when present
-            waitingForAParent += { root, parent = added.parent, instances = below.instances }
+        waiting = bindAdded(header, roots)      # bind every added instance to its id, still without a parent
+            for index, added in header.added:
+                root = roots[index]             # the payload's roots come in `added` order
+                if root is nil: failed += `an added instance under <added.parent> did not arrive`; continue
+                below = Walk.of(root, keep everything)
+                for at, id in Runs.expand(added.ids): Binding.bind(id, below.instances[at]) when present
+                waiting += { root, parent = added.parent, instances = below.instances }
 
-        # 2. updates
-        for updated in header.updated:
-            instance = Binding.instance(updated.id); skip if not bound
-            carrier  = roots[updated.carrier + 1] if updated.carrier is set
-            if updated.replace and carrier:
-                if instance and carrier are both Terrain: Terrain.load(instance, carrier)   # then go on below
-                else: replace(instance, carrier, updated.id); continue
-            if updated.name:        set(instance, "Name", updated.name)
-            for property, tagged in updated.values:
-                decoded = Values.decode(tagged)
-                if decoded.known: set(instance, property, decoded.value)
-                else: failed += `<full name>.<property>`
-            if carrier:
-                for property in updated.carried:
-                    if property == "Attributes": replaceAttributes(instance, carrier:GetAttributes())
-                    else: read carrier[property]; set(instance, property, it), or failed += `<full name>.<property>`
-            if updated.source:      setSource(instance, updated.source)
-            if updated.tags:        setTags(instance, updated.tags)
-            if updated.attributes:  setAttributes(instance, updated.attributes)
-            Scheduler.breathe()
+        updateAll(header, roots)                # breathing after each
+            for updated in header.updated:
+                instance = Binding.instance(updated.id); skip if not bound
+                carrier  = roots[updated.carrier + 1] if updated.carrier is set
+                if updated.replace and carrier:
+                    if instance and carrier are both Terrain: Terrain.load(instance, carrier)   # then go on below
+                    else: replace(instance, carrier, updated.id); continue
+                update(instance, updated, carrier):
+                    name, then values (Values.decode; an unknown tag fails), then carried
+                    (read from the carrier; "Attributes" replaces them whole), then source,
+                    tags and attributes
 
-        # 3. moves
-        for (id, to) in header.moved:
-            if both are bound: set(instance, "Parent", parent); Binding.settle(instance)
+        moveAll(header)
+            for (id, to) in header.moved: if both are bound: set(instance, "Parent", parent); Binding.settle(instance)
 
-        # 4. parent the added subtrees
-        for waiting in waitingForAParent:
-            parent = Binding.instance(waiting.parent)
-            if parent is nil:
-                unbind the root and everything below it
-                failed += `the parent of <root name> is not in this place`; continue
-            waiting.root.Parent = parent
-            Binding.settle(each instance of the walk)
-            Scheduler.breathe()
+        parentAdded(waiting)                    # breathing after each
+            for each: parent = Binding.instance(waiting.parent)
+                none -> unbind the root and everything below it;
+                        failed += `the parent of <root name> is not in this place`
+                else -> root.Parent = parent; Binding.settle each instance of the walk
 
-        # 5. references
-        for (id, property, target) in header.refs:
-            if id is bound: set(instance, property, nil if target == 0 else Binding.instance(target))
+        pointAll(header)
+            for (id, property, target) in header.refs:
+                if id is bound: set(instance, property, nil if target == 0 else Binding.instance(target))
 
-        # 6. removals
-        for id in header.removed:
-            if bound: unbind it and everything below it; instance.Parent = nil under pcall
-            Scheduler.breathe()
+        removeAll(header)                       # breathing after each
+            for id in header.removed: if bound: unbind it and everything below it; instance.Parent = nil under pcall
 
-        for root in roots: if root has no parent and no binding: root:Destroy()   # unused carriers, orphaned additions
-        return { failed, sources }                             # sources: each script's source before and after
+        return { failed, sources }              # sources: each script's source before and after
     ```
 
     </details>
 
-    `Session` runs `Apply.patch` inside `History.recorded`, which records it as one `tether` step, or as part of the join while one is open ([Undoing a join](#undoing-a-join)). Removals set `Parent = nil` so that Cmd+Z can put them back.
-
-    Binding first means a move into an instance added by the same patch finds its new parent, and every reference target exists before references are set. Each added subtree is bound before it is parented, so [capture](#capture) sees known instances arrive rather than new ones (see [Keeping tether's own writes out of capture](#keeping-tethers-own-writes-out-of-capture)). Moves run before removals, as in the tree, so an instance moved out of a removed subtree survives. Updates can run before the additions are parented because `outgoing` never sends an update for an instance inside an added subtree.
-
-    The writing helpers:
+    Binding first means a move into an instance added by the same patch finds its new parent, and every reference target exists before references are set. Each added subtree is bound before it is parented, so [capture](#capture) sees known instances arrive rather than new ones. Moves run before removals, as in the tree, so an instance moved out of a removed subtree survives. Updates can run before the additions are parented because `outgoing` never sends an update for an instance inside an added subtree. A root that is never parented (an unused carrier, an orphaned addition) is dropped with the patch.
 
     | Helper | What it does |
     | --- | --- |
-    | `set(instance, property, value, failed)` | Writes inside `pcall`; on failure adds `<full name>.<property>` to `failed`. On success reads the property back and records an [expectation](#expectation) of the value read (or the value written when it cannot be read). |
-    | `setSource(instance, source, failed)` | Records the expectation first, then calls `ScriptEditorService:UpdateSourceAsync` with a function returning `source`; when that fails, falls back to `set(instance, "Source", source)`. |
+    | `set(instance, property, value, failed)` | Does nothing when the property already holds the value. Writes inside `pcall`; on failure adds `<full name>.<property>` to `failed`. On success reads the property back and records an [expectation](#expectation) of the value read (or the value written when it cannot be read). |
+    | `setSource(instance, source, failed)` | Records the expectation first, then calls `ScriptEditorService:UpdateSourceAsync`; when that fails, falls back to `set(instance, "Source", source)`. |
     | `setTags(instance, tags)` | Adds each listed tag the instance lacks, then removes every tag the list does not hold. |
     | `setAttributes(instance, attributes, failed)` | Decodes each listed attribute (an unknown tag adds `<full name> attribute <name>` and keeps the instance's current value), then calls `replaceAttributes`. |
     | `replaceAttributes(instance, wanted, failed)` | Sets each wanted attribute (`SetAttribute` in `pcall`; a refusal adds `<full name> attribute <name>`), then sets to `nil` every attribute the instance has that `wanted` does not list. |
-    | `replace(old, new, id)` | For each child of `old`: records an expectation that its `Parent` becomes `new`, then reparents it. Binds `id` to `new` (which unbinds `old`), parents `new` where `old` was, settles it, and destroys `old`. |
+    | `replace(old, new, id)` | For each child of `old`: records an expectation that its `Parent` becomes `new`, then reparents it. Binds `id` to `new` (which unbinds `old`), parents `new` where `old` was, settles it, and sets `old.Parent = nil`. |
 
-    `Binding.settle(instance)` records the id of the instance's current parent; Capture compares it with the live parent to detect moves. `Binding.bind(id, instance)` unbinds whatever held that id or that instance before.
-
-    The [scheduler](#scheduler) (plugin/Scheduler.luau) spreads a long patch across frames: `begin` notes the clock, and `breathe` yields with `task.wait()` once more than `SECONDS_OF_WORK_A_FRAME` (0.004 s) have passed since the last resume. It is called after each update, each parented addition and each removal, not after moves or references. While a patch yields, later messages wait in the inbox (step 12).
-
-15. **The `applied` reply.** `{ "type": "applied", "revision": <the patch's revision> }`, with no payload. The CLI decodes it as `FromPlugin::Applied { revision }`, and `Client::received` returns `Ok(None)` for it without looking at the revision. Nothing else happens.
+    While a patch yields, later messages wait in the inbox (step 12), and capture keeps flushing.
 
 #### The patch message
 
-Every `patch` the CLI sends is built by `outgoing::patch` (server/outgoing.rs): a forwarded journal entry (this flow, and the catch-up after a `bind`, see [First sync](#tether-serve-the-first-sync)), the files-win first sync ([First sync](#tether-serve-the-first-sync)), and the restoration sent to a window after its change was rejected ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)).
+Every `patch` the CLI sends is built by `outgoing::patch` (server/outgoing.rs): a forwarded journal entry (this flow, the catch-up after a `bind`, and a resuming window's catch-up), the files-win first sync, and the restoration sent to a window after its change was rejected ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)).
 
 The frame is a 4-byte little-endian header length, the JSON [header](#header), then the [payload](#payload) bytes (`wire::encoded`, mirrored by `Frame.luau`). The header (`ToPlugin::Patch(wire::Patch)`):
 
@@ -3483,8 +2943,8 @@ The frame is a 4-byte little-endian header length, the JSON [header](#header), t
 | --- | --- | --- |
 | `type` | `"patch"` | |
 | `revision` | number | The revision the window is at after applying it. |
-| `removed` | `[id]` | Instances to destroy with everything below them. A negative id is a provisional one, in a restoration only: an instance the window added that the tree could not take. |
-| `added` | `[{ parent, ids }]` | One per added piece (see [Segments](#segments)), in payload order. `parent` is the id to parent it under, which may be a piece earlier in the list. `ids` is the piece's ids in depth-first order, folded into [runs](#runs) (`wire::runs`: `[start, count, ...]`, where positive starts count up). |
+| `removed` | `[id]` | Instances to remove with everything below them. A negative id is a provisional one, in a restoration only: an instance the window added that the tree could not take. |
+| `added` | `[{ parent, ids }]` | One per added piece (see [Segments](#segments)), in payload order. `parent` is the id to parent it under, which may be a piece earlier in the list. `ids` is the piece's ids in depth-first order, folded into [runs](#runs). |
 | `moved` | `[[id, parent]]` | Reparent `id` under `parent`. |
 | `updated` | `[UpdatedOut]` | See below. |
 | `refs` | `[[id, property, target]]` | Set reference `property` of `id` to `target`; `0` means nil. Sorted. |
@@ -3524,7 +2984,7 @@ Any other tag decodes as unknown.
 
 #### How a property travels
 
-For each property of an update, `outgoing` takes the tree's value, or the class default when the tree no longer stores it (`reflection::default_of`); with neither, the property is not sent. The value then takes the first route that matches:
+For each property of an update, `outgoing::patch` takes the tree's value, or the class default when the tree no longer stores it (`reflection::default_of`); with neither, the property is not sent. The value then takes the first route that matches:
 
 | Order | When | Sent as |
 | --- | --- | --- |
@@ -3532,16 +2992,16 @@ For each property of an update, `outgoing` takes the tree's value, or the class 
 | 2 | `Tags`, a `Tags` value | `tags` |
 | 3 | `Attributes`, an `Attributes` value | `carried`, when one of them is a value `is_tagged_plainly` refuses (a `NumberSequence`, `ColorSequence`, `Font` or enum item) and the class is not fixed in place, so the window takes them all from the carrier; otherwise `attributes`, keeping only values `is_tagged_plainly` accepts |
 | 4 | any `Ref` | a `refs` entry; a target outside the tree becomes `0` |
-| 5 | a property the reflection database knows, that a plugin cannot write (`plugin_can_write` false: the database says scripts cannot, and `WRITABLE_FROM_A_PLUGIN`, which `harness run writable` in `experiments/` fills from Studio, does not list it), on a class that is not [fixed in place](#fixed-in-place) (`reflection::is_fixed_in_place`: services, `DataModel`, `StarterPlayerScripts`, `StarterCharacterScripts`) | `replace = true` |
+| 5 | a property the reflection database knows, that a plugin cannot write (`plugin_can_write` false: the database says scripts cannot, and `WRITABLE_FROM_A_PLUGIN`, which `harness run writable` in `experiments/` fills from Studio, does not list it), on a class that is not [fixed in place](#fixed-in-place) | `replace = true` |
 | 6 | a value `is_tagged_plainly` accepts | `values[property]` |
 | 7 | anything else, on a class not fixed in place | `carried` |
 | 8 | anything else, on a class fixed in place | nothing |
 
-A carrier is added when `replace` is set or `carried` is not empty: a new instance of the same class and name holding every property of the tree instance except references. With `replace`, every reference of the instance is also sent in `refs`, because the carrier holds none. Every reference in the tree to an instance with `replace` is sent too (`Tree::referrers`), because the window swaps in the carrier and those would still point at the instance it took out. A reference from outside the synced tree is not known to the CLI and keeps pointing at the old instance. Instances of a fixed-in-place class never get a carrier.
+A carrier is added when `replace` is set or `carried` is not empty: a new instance of the same class and name holding every property of the tree instance except references. With `replace`, every reference of the instance is also sent in `refs`, because the carrier holds none. Every reference in the tree to an instance with `replace` is sent too (`Tree::referrers`), because the window swaps in the carrier and those would still point at the instance it took out. A reference from outside the synced tree is not known to the CLI and keeps pointing at the old instance. Instances of a fixed-in-place class never get a carrier, since one exists once and cannot be replaced.
 
 #### Segments
 
-Studio deserializes a payload and parents an added root each in one call that holds the frame: on AnimeExpeditions's place, 157 MB took 752 ms to deserialize, and parenting a root of 157,175 instances took 718 ms. `segments::cut` (server/segments.rs) bounds both. It splits each added root whose subtree holds more than `MOST_INSTANCES` (8,000) into a piece alone (the instance without its children) followed by its children split the same way, then packs the pieces in order into segments of at most 8,000 instances. `Apply.patch` deserializes one segment per call and parents one piece at a time, breathing between, so a piece alone is in the place before its children are parented into it, and each parenting adds at most 8,000 instances.
+Studio deserializes a payload and parents an added root each in one call that holds the frame: on AnimeExpeditions's place, 157 MB took 752 ms to deserialize, and parenting a root of 157,175 instances took 718 ms. `segments::cut` (server/segments.rs) bounds both. It splits each added root whose subtree holds more than `MOST_INSTANCES` (8,000) into a piece alone (the instance without its children) followed by its children split the same way, then packs the pieces in order into segments of at most 8,000 instances. `Apply.patch` deserializes one segment per call and parents one piece at a time, breathing between, so a piece alone is in the place before its children are parented into it, and each parenting adds at most 8,000 instances. The plugin's uploads are cut the same way, with the same limit, by `Segments.pack` ([First sync](#first-sync-walkthrough), step 10), and `segments::stitched` puts them back together.
 
 Each call takes at least a frame, however little it holds: an upload of AnimeExpeditions's place in segments of 1,000 made 354 calls that took 16.7 ms each, one frame apiece, 5.9 s in all, where one call took 0.6 s. Segments of 8,000 hold a frame for tens of milliseconds and take an eighth as many frames. Neither call can leave the main thread ([quirk](quirks.md#studio-serializes-and-deserializes-on-the-main-thread-only)).
 
@@ -3551,7 +3011,7 @@ A reference survives only between instances deserialized in the same call, and a
 
 #### Keeping tether's own writes out of capture
 
-Capture ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)) watches the place for edits. Without help it would see every write `Apply` makes and send it back as a change. `Expect.luau` holds the help.
+Capture ([Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files)) watches the place for edits. Without help it would see every write `Apply` makes and send it back as an [echo](#echo). `Expect.luau` holds the help.
 
 ```text
 Expect.wrote(instance, property, value):
@@ -3563,16 +3023,15 @@ Expect.explains(instance, property, value) -> boolean:
     expected == NOTHING ? value == nil : expected == value
 ```
 
-Capture asks `explains` when `ItemChanged` fires for any property but `Parent`, and when `DescendantAdded` fires for an instance that is already bound (`Parent`). An explained event is not captured.
+Capture asks `explains` when `ItemChanged` fires (for `Parent` too), and when `DescendantAdded` fires for an instance that is already bound (`Parent`). An explained event is not captured. Only the latest write per pair is held. The other guard is the settled parent: `Binding.settle(instance)` records the id of the instance's current parent, and an instance whose recorded parent equals its current one is not a move.
 
 | Write in `Apply` | Kept out of capture by |
 | --- | --- |
-| `set` (name, values, carried values, references) | the expectation `set` records, of the value read back |
+| `set` (name, values, carried values, references, moves) | the expectation `set` records, of the value read back; for a move also `Binding.settle` |
 | `setSource` | the expectation recorded before the write |
-| a move | the `Parent` expectation, and `Binding.settle`, so the bound parent id matches the live parent |
 | parenting an added subtree | every instance is bound before it is parented, and settled after |
-| `replace` | `Parent` expectations for the children; the new instance is bound before it is parented |
-| a removal | the subtree is unbound before its `Parent` is set to nil, and Capture ignores unbound instances leaving |
+| `replace` | `Parent` expectations for the children; the new instance is bound before it is parented and settled after |
+| a removal | the subtree is unbound before its `Parent` is set to nil, and capture ignores unbound instances leaving |
 | `setTags`, `setAttributes` | nothing |
 
 #### Putting a rejected file change back
@@ -3599,43 +3058,42 @@ restore(tree, rejected, now):
 
 </details>
 
-`rewrite` finds the owner (the nearest instance at or above `id` that has a source), marks it [touched](#touched) and an [alone owner](#alone-owner), and records the edited property against it. `arrived` queues the instance to be laid out again whole: under a project node or a directory it becomes a [whole anchor](#whole-anchor) itself (and the directory is rewritten alone); elsewhere its parent's owner is reshaped and the topmost instance that must be re-laid-out is queued. When the write happens, how files are laid out, and the delay `wait` starts are owned by [Studio to files](#tether-serve-an-edit-in-studio-reaches-the-files).
+`rewrite` and `arrived` are those of [Marking what to write](#marking-what-to-write). Dropping the seen hashes lets the removed files be written again even though they are now different on disk.
 
 #### Files to Studio: edge cases
 
 1. A file that cannot be parsed leaves the tree as it was and produces one `warn` note; the next save retries it.
 2. `Files.lost` is updated by a reread, but `files_changed` never prints it: a property that becomes unreadable while serving is not reported until the next start-up.
-3. A change to a file under the project that tether does not read (`README.md`, `x.txt`) maps to no entry and is dropped.
+3. A change to a file under the project that tether does not read (`README.md`) maps to no entry and is dropped.
 4. A file rename, and a change of class, are a removal plus an addition, so the instance gets new ids. They are accepted as one patch for a class change and as two for a rename, but in both cases each step is settled on its own: under `studio` authority, when a window touched the old instance after `base`, the removal is rejected and restored while the addition is applied, and the tree then holds both instances.
 5. An `UpdatedOut` whose properties were all skipped (no value and no default) is still sent as `{ "id": n }`, and the plugin does nothing with it.
-6. A reference whose target id is not bound in the window is set to nil by step 5 of `Apply.patch`.
-7. If a handler raises partway through `Apply.patch`, the recording `History.recorded` began is not finished, and the connection is dropped (step 12).
+6. A reference whose target id is not bound in the window is set to nil by `pointAll`.
+7. If a handler raises partway through `Apply.patch`, `History.recorded` commits what was applied as the step and passes the error on, and the connection is dropped (step 12).
 8. Capture keeps flushing while `Apply.patch` yields; a change flushed then carries the previous patch's revision as its base.
-9. An expectation that no event consumes (a write that left the value as it was) stays until the instance is collected or an event on that property consumes it; a later user edit that sets exactly the expected value is then not captured.
-10. If `binary::write` fails on the payload, `outgoing` returns `None` and the window is sent nothing for that journal entry, without a note.
+9. An expectation that no event consumes (a write that left the value as it read back) stays until the instance is collected or an event on that property consumes it; a later user edit that sets exactly the expected value is then not captured.
+10. If `binary::write` fails on the payload, `outgoing::patch` returns `None` and the window is sent nothing for that journal entry, without a note.
 11. The CLI keeps no record of what it sent a window and reads nothing from `applied`, so a patch a window failed to apply in part (`outcome.failed`) is only reported in that window's widget.
 
 ### `tether serve`: an edit in Studio reaches the files
 
-One edit made in a live Studio [window](#window): the plugin notices it, sends it as a [change message](#change-message), the CLI turns it into a [proposal](#proposal), fits it to what the project allows, accepts it into the [tree](#tree), answers the window with [settled](#settled) and puts back whatever was refused, and some time later writes the affected files. It leaves behind the edit in the tree, every other live window updated, the files on disk rewritten to match the tree, and, for each refused step, the window's instance put back.
+One edit made in a live Studio [window](#window): the plugin notices it, sends it as a [change message](#change-message), the CLI turns it into a [proposal](#proposal), fits it to what the project allows, accepts it into the [tree](#tree), answers the window with [settled](#settled) and puts back whatever was refused, and some time later writes the affected files.
 
 #### Studio to files: in and out
 
 | | |
 | --- | --- |
-| Trigger | A property, name, attribute or tag edit, an insertion, a deletion or a re-parenting of an [instance](#instance) in a window whose [mode](#mode) is not `files` and that is live. |
+| Trigger | A property, name, attribute or tag edit, an insertion, a deletion or a re-parenting of an [instance](#instance) in a live window whose [mode](#mode) is not `files`. |
 | Plugin reads | Engine signals; the [binding](#binding); the reference properties per class sent in `welcome`. |
 | Wire, plugin → CLI | One `change` [frame](#frame) per flush, with a [payload](#payload) of shallow [copies](#copy). |
 | Wire, CLI → plugin | A `patch` when a step was refused; then one `settled`; then one [notice](#notice) per refusal note; later, `notice`s for write problems. |
-| CLI writes | The tree and one [journal](#journal) [entry](#entry); files under the project folder (`.luau`, `.rbxm`, `.meta.json`, `.gitkeep`) and empty folders removed. |
-| Terminal | `warn: <note>` on stderr for each write note. `error: Studio: <problem>` when the change cannot be read, after which the [client](#client) is dropped. |
-| Ends | The flow has no exit; the loop goes on. |
+| CLI writes | The tree and one [journal entry](#journal-entry); files under the project folder (`.luau`, `.rbxm`, `.meta.json`, `.gitkeep`) and empty folders removed. |
+| Terminal | `warn: <note>` on stderr for each refusal and write note. `error: Studio: <problem>` when the change cannot be read, after which the [client](#client) is dropped. |
 
 #### Studio to files: walkthrough
 
 ##### In the plugin
 
-1. **`Capture.arm(setting)`** (plugin/Capture.luau), called by `handlers.welcome` in plugin/Session.luau unless the welcome's mode is `"files"`. It starts [capture](#capture): connects four signals that fill sets between flushes, and a loop that flushes every `SECONDS_BETWEEN_FLUSHES` = 0.2 s. `setting` holds `refs` (class → reference property names, from `welcome.refs`, built by `reflection::classes_with_references`: every canonical, script-readable `Ref` property of the class or its superclasses except `Parent`), `send` (Session's framer) and `revision` (a function returning the last revision Session got from `bind` or `patch`).
+1. **`Capture.arm(setting)`** (plugin/Capture.luau), called by `handlers.welcome` unless the welcome's mode is `"files"`. It connects four signals that fill sets between flushes, and a loop that flushes every 0.2 s (`SECONDS_BETWEEN_FLUSHES`). `setting` holds `refs` (class → reference property names, from `welcome.refs`), `send` (Session's framer) and `revision` (the last revision Session got from `bind` or `patch`).
 
    <details>
    <summary><code>arm(setting):</code></summary>
@@ -3646,7 +3104,10 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
        generation += 1; armed = generation
        game.ItemChanged(instance, property):
            if ignored.change(instance, property): ignore        # plugin/Ignored.luau, from welcome.ignored
-           if property == "Parent" or expect.explains(instance, property, current value): ignore
+           if property == "Parent":
+               if not expect.explains(instance, "Parent", instance.Parent): reparented(instance)
+               return
+           if expect.explains(instance, property, current value): ignore
            dirty[instance] = true               # bound or not; filtered at flush
        game.DescendantAdded(instance):
            if binding.id(instance) == nil: fresh[instance] = true
@@ -3654,28 +3115,29 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
        game.DescendantRemoving(instance):
            if binding.id(instance) != nil: leaving[instance] = true; arriving[instance] = true
        Selection.SelectionChanged: watchSelection()
-       spawn: while armed == generation: wait 0.2 s; if armed == generation: flush()
+       spawn: while armed == generation:
+           wait 0.2 s; flush()
+           if live and nothing is awaited and a resume waits for it: call allSettled   # A window resuming
+
+   reparented(instance):
+       bound   -> leaving[instance] = true; arriving[instance] = true
+       unbound -> fresh[instance] = true, and every unbound descendant of it
    ```
 
    </details>
 
-   What each signal is for:
-
    | Signal | Catches | Why it is needed |
    | --- | --- | --- |
-   | `game.ItemChanged` | Any property or `Name` set on any instance in the place. | The one place-wide report of property edits. `Parent` is skipped because the two descendant signals handle re-parenting. |
-   | `game.DescendantAdded` | An unbound instance entering the place (insert, paste, duplicate), and a bound instance entering a new parent. | New instances become `fresh`; a bound instance arriving somewhere is a move candidate. |
-   | `game.DescendantRemoving` | A bound instance leaving its parent. | Puts it in both `leaving` and `arriving`, so that the flush can tell a deletion (no synced parent any more) from a re-parenting (it arrived under a bound parent). |
-   | `Selection.SelectionChanged` → `watchSelection` | The selection. | Attributes and tags are captured only for selected instances: each selected bound instance gets an `AttributeChanged` connection that marks it dirty, and its tags (joined with `"\0"`) are remembered and compared at every flush. `ItemChanged` is not relied on for them; the repo README says Studio does not announce them as it does properties. Instances leaving the selection are disconnected. |
+   | `game.ItemChanged` | Any property or `Name` set on any instance in the place, and every `Parent` change. | The one place-wide report of property edits. It is also the only report of a move inside the place: an instance that never leaves `game` raises no `DescendantAdded` or `DescendantRemoving` on it. |
+   | `game.DescendantAdded` | An unbound instance entering the place (insert, paste, duplicate), and a bound instance entering it again. | New instances become `fresh`; a bound instance arriving somewhere is a move candidate. |
+   | `game.DescendantRemoving` | A bound instance leaving the place. | Puts it in both `leaving` and `arriving`, so that the flush can tell a deletion (no synced parent any more) from a re-parenting (it arrived under a bound parent). |
+   | `Selection.SelectionChanged` → `watchSelection` | The selection. | Attributes and tags are captured only for selected instances: each selected bound instance gets an `AttributeChanged` connection that marks it dirty, and its tags (joined with `"\0"`) are remembered and compared at every flush. Studio does not announce them through `ItemChanged` as it does properties. |
 
-   Writes the plugin made itself (applying a `patch`) are recognised in two ways, so they are not sent back as an [echo](#echo):
+   Writes the plugin made itself are kept out by expectations and settled parents ([Keeping tether's own writes out of capture](#keeping-tethers-own-writes-out-of-capture)).
 
-   1. An [expectation](#expectation): `Apply` calls `expect.wrote(instance, property, value)` for each property, `Source` and `Parent` it sets (plugin/Expect.luau). `expect.explains(instance, property, value)` consumes the one expectation held for that pair and answers whether the current value equals it (`nil` is stored as a frozen sentinel `NOTHING`). Only the latest write per pair is held; the table is weak-keyed.
-   2. A settled parent: `binding.settle(instance)` records the id of the instance's current parent (`binding.parentId`). `Apply` settles every instance it places, so when such an instance shows up in `arriving` its recorded parent equals its current one and it is not a move.
+2. **`Capture.go(fixed)`**, called by `handlers.joined` unless the mode is `"files"`. Stores the [wire anchors](#wire-anchor) resolved during the pull in `anchors`, takes the bound terrain's bytes as the baseline of `Terrain.changed` (`Terrain.remember`), sets `live = true`, and calls `watchSelection()`. From arming until `go`, the sets fill but `flush` returns at once.
 
-2. **`Capture.go(fixed)`** (Capture.luau), called by `handlers.joined` unless the mode is `"files"`. Stores the [wire anchors](#wire-anchor) resolved during the pull in `anchors`, takes the bound terrain's bytes as the baseline of `Terrain.changed` (`Terrain.remember`), sets `live = true`, and calls `watchSelection()`. From arming until `go`, the sets fill but `flush` returns at once.
-
-3. **`flush()`** (Capture.luau), every 0.2 s. Turns the sets into one `change`. It does nothing while not live or while `awaiting` holds the sequence number of a change not yet answered by `settled`, so a window has at most one change in flight and everything that happens meanwhile accumulates.
+3. **`flush()`**, every 0.2 s. Turns the sets into one `change`. It does nothing while not live or while `awaiting` holds the sequence number of a change not yet answered by `settled`, so a window has at most one change in flight and everything that happens meanwhile accumulates.
 
    <details>
    <summary><code>flush():</code></summary>
@@ -3683,65 +3145,65 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
    ```text
    flush():
        if setting == nil or not live or awaiting != nil: return
-       if workspace.Terrain is bound and Terrain.changed(it):  # serializes, at most once per interval
-           return if capture was stopped meanwhile
-           dirty[workspace.Terrain] = true
-       for instance, watching in watched:                      # selected, bound
-           if tagsOf(instance) != watching.tags: watching.tags = it; dirty[instance] = true
+       noteWhatRaisesNoSignal():                                # false when capture stopped meanwhile
+           if workspace.Terrain is bound and Terrain.changed(it): dirty[workspace.Terrain] = true
+           for instance, watching in watched:                    # selected, bound
+               if tagsOf(instance) != watching.tags: watching.tags = it; dirty[instance] = true
        if dirty, fresh, leaving and arriving are all empty: return
        scheduler.begin()
 
-       # removals
-       gone = [i in leaving  where binding.id(i) and not anchors[i] and not isSynced(i)]
-       removed = [binding.id(i) for i in gone
-                  where binding.parentId(i) is nil or not the id of another gone instance]
-       for i in gone: binding.unbind(i); dirty[i] = nil; arriving[i] = nil
-       clear leaving
+       removed = takeRemovals():
+           gone = [i in leaving where binding.id(i) and not anchors[i] and not isSynced(i)]
+           removed = [binding.id(i) for i in gone
+                      where binding.parentId(i) is nil or not the id of another gone instance]
+           for i in gone, and every bound descendant of it: binding.unbind; dirty[.] = nil; arriving[.] = nil
+           clear leaving
 
-       # additions
-       taken = {}; added = []
-       repeat until a pass takes nothing:
-           for i in fresh:
-               if not taken[i] and binding.id(i) == nil and takesRoot(i, taken):
-                   taken[i] = true; added += i
-       clear fresh
-       for i in added: binding.bind(nextProvisional, i); provisional[nextProvisional] = i; nextProvisional -= 1
+       { added, taken } = takeAdditions():
+           repeat until a pass takes nothing:
+               for i in fresh:
+                   if not taken[i] and binding.id(i) == nil and takesRoot(i, taken):
+                       taken[i] = true; added += i
+           clear fresh
+           for i in added: binding.bind(nextProvisional, i); provisional[nextProvisional] = i; nextProvisional -= 1
 
-       # moves
-       for i in arriving:
-           id = binding.id(i); parentId = binding.id(i.Parent)
-           if id and parentId and not taken[i] and not anchors[i] and binding.parentId(i) != parentId:
-               moved += {id, parentId}; binding.settle(i)
-       clear arriving
+       moved = takeMoves(taken):
+           for i in arriving:
+               id = binding.id(i); parentId = binding.id(i.Parent)
+               if id and parentId and not taken[i] and not anchors[i] and binding.parentId(i) != parentId:
+                   moved += {id, parentId}; binding.settle(i)
+           clear arriving
 
-       # copies
-       for i in added, in order:
-           if i.Parent: binding.settle(i); copy(i, binding.id(i.Parent))
-           dirty[i] = nil
-       for i in dirty:
-           if binding.id(i) and not anchors[i] and isSynced(i): copy(i, nil)
-       clear dirty
+       copied = copyChanged(added, refs):
+           for i in added, in order:
+               if i.Parent: binding.settle(i); copy(i, binding.id(i.Parent))
+               dirty[i] = nil
+           for i in dirty:
+               if binding.id(i) and not anchors[i] and isSynced(i): copy(i, nil)
+           clear dirty
 
-       if removed, moved and listed are all empty: return
-       sequence += 1; awaiting = sequence; sending = generation
-       payload = SerializationService:SerializeInstancesAsync(copies) if copies else nil
-       destroy every copy
-       if sending != generation: return                        # stopped or re-armed while serializing
-       setting.send({ type = "change", base = setting.revision(), seq = sequence,
-                      removed, moved, copies = listed }, payload)
+       if removed, moved and copied.listed are all empty: return
+       send(removed, moved, copied):
+           sequence += 1; awaiting = sequence; sending = generation
+           payload = SerializationService:SerializeInstancesAsync(copies) if copies else nil
+           destroy every shallow copy made
+           if sending != generation: return                     # stopped or re-armed while serializing
+           header = { type = "change", base = setting.revision(), seq = sequence, removed, moved, copies = listed }
+           inFlight = { header, payload }                       # sent again on a resume tether never received it
+           setting.send(header, payload)
    ```
 
    </details>
 
    - `isSynced(i)`: `i` has a parent, the parent is bound, and `i` is a descendant of `game`.
-   - `takesRoot(i, taken)`: false when `i` is [never synced](#never-synced) (`neverSynced.is`: `Archivable` off, class `Terrain`, `StarterPlayerScripts`, `StarterCharacterScripts` or `TouchTransmitter`, or `Workspace.CurrentCamera`) or [left alone](#leave-alone); false when it has no parent or is outside `game`; when its parent is bound, true unless the parent is left alone; otherwise true only if the parent was taken earlier in this flush. The repeat loop exists because `fresh` is a set with no order: a child can be visited before its parent is taken.
+   - `takesRoot(i, taken)`: false when `i` is [never synced](#never-synced) or [left alone](#leave-alone); false when it has no parent or is outside `game`; when its parent is bound, true unless the parent is left alone; otherwise true only if the parent was taken earlier in this flush. The repeat loop exists because `fresh` is a set with no order: a child can be visited before its parent is taken.
    - A fresh instance not taken in the flush it arrived in is dropped from `fresh` and never sent.
    - Removals list only the topmost removed instance of each removed subtree; the CLI removes the subtree.
    - A wire anchor is never removed, moved or copied, so property edits to services and other wire anchors never leave Studio.
-   - Each new instance gets a [provisional id](#provisional-id): negative, counting down from -1 for the life of the plugin, bound at once so that its children, its references and later moves can name it. Its children's `parent` is therefore the parent's provisional id.
-   - `scheduler.breathe()` (plugin/Scheduler.luau, the [scheduler](#scheduler)) yields a frame (`task.wait()`) whenever more than `SECONDS_OF_WORK_A_FRAME` = 0.004 s have passed since `scheduler.begin()` or the last yield. It is called after each copy.
+   - Each new instance gets a [provisional id](#provisional-id): negative, counting down from -1 for the life of the plugin, bound at once so that its children, its references and later moves can name it.
+   - `scheduler.breathe()` (plugin/Scheduler.luau, the [scheduler](#scheduler)) yields a frame whenever more than 0.004 s (`SECONDS_OF_WORK_A_FRAME`) have passed since `scheduler.begin()` or the last yield. Capture calls it after each copy.
 
-4. **`copy(instance, parentId)`** inside `copyChanged`, a step of `flush`. Makes one shallow copy and lists it.
+4. **`copy(instance, parentId)`** inside `copyChanged`. Makes one shallow copy and lists it.
 
    <details>
    <summary><code>copy(instance, parentId):</code></summary>
@@ -3749,12 +3211,12 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
    ```text
    copy(instance, parentId):
        copied = instance if it is a Terrain             # serialized as it is, children and all
-                else shallowCopy(instance) or return   # a failed copy is skipped without a word
-       copies += copied                                # only shallow copies are destroyed after sending
+                else shallow.copy(instance) or return   # a failed copy is skipped without a word
+       copies += copied
        listed += { id = binding.id(instance), parent = parentId, refs = refsOf(instance) }
        scheduler.breathe()
 
-   shallowCopy(instance):
+   shallow.copy(instance):                              # plugin/Shallow.luau
        made = pcall(Instance.fromExisting, instance) or return nil
        if instance:IsA("LuaSourceContainer"): made.Source = instance.Source
        for name, value in instance:GetAttributes(): pcall(made.SetAttribute, made, name, value)
@@ -3769,23 +3231,23 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
 
    </details>
 
-   A copy carries the instance's own properties, name, `Source`, attributes and tags, never its children (the terrain, serialized as it is, carries them too, and the CLI ignores them): `Source`, attributes and tags are set on it by hand after `Instance.fromExisting`. References are sent beside it as ids, because each copy is serialized without the instances it points at; `0` means "points at nothing, or at something unbound".
+   A copy carries the instance's own properties, never its children (the terrain carries them too, and the CLI ignores them): `Instance.fromExisting` does not copy `Source`, attributes or tags, so they are set by hand. References are sent beside it as ids, because each copy is serialized without the instances it points at; `0` means "points at nothing, or at something unbound".
 
-5. **`send(header, payload)`** (Session.luau) encodes the frame with `frame.encode` (plugin/Frame.luau): a 4-byte little-endian length of the JSON header, the header from `HttpService:JSONEncode`, then the payload bytes. The fields are listed in [The `change` message](#the-change-message).
+5. **`send(header, payload)`** (Session.luau) encodes the frame with `Frame.encode` (plugin/Frame.luau). The fields are in [The `change` message](#the-change-message).
 
 ##### In the CLI
 
-6. **`Session::studio` → `Session::heard`** (cli/src/commands/serve.rs). The endpoint posts the frame as `Event::Message { client, bytes }`; how it gets there is [`tether serve`](#tether-serve). `heard` builds a `Setting` (project name, mode, [authority](#authority), built place, whether another window is live) and calls `Client::received`. An `Err` prints `error: Studio: <problem>` to stderr, sends `notice { level: "error", text: <problem> }` and removes the client.
+6. **`Session::heard`** (cli/src/commands/serve.rs) receives the frame and calls `Client::received` ([A message from a window](#a-message-from-a-window)).
 
-7. **`Client::received`, `FromPlugin::Change`** (cli/src/server/client.rs). Ignores the change (`Ok(None)`, and no `settled` is sent) when the client is not `Live` or the serve mode is `Mode::Files`; the plugin never arms capture in files mode. Otherwise calls `change::proposal`.
+7. **`Client::received`, `FromPlugin::Change`** (cli/src/server/client.rs). Ignores the change (`Ok(None)`, and no `settled` is sent) when the client has not joined (`Live` or `Resuming`) or the mode is `files`. Otherwise calls `change::proposal`.
 
 8. **`change::proposal(change, payload, tree)`** (server/change.rs). Builds the [proposal](#proposal): a [patch](#patch) against the plugin's [base](#base), the [fragment](#fragment) holding the copies, and a [receipt](#receipt) of the provisional ids.
 
    <details>
-   <summary><code>changed(change, payload, tree):</code></summary>
+   <summary><code>proposal(change, payload, tree):</code></summary>
 
    ```text
-   changed(change, payload, tree):
+   proposal(change, payload, tree):
        fragment = Fragment::empty() if payload is empty
                   else binary::fragment(binary::read(payload)?)
        nodes = fragment.roots()                                # the copies, in payload order
@@ -3813,38 +3275,39 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
 
    </details>
 
-   - `binary::read` errors (a payload that is not a binary model) end `received` with that error; its losses are owned by [Reading the project](#model-files-the-reader-cannot-fully-decode). `mark_unknown` gives every fragment instance of a class with a [lost](#lost) property that property as one of its [unknown properties](#unknown-properties).
+   - A `binary::read` error ends `received` with that error. `binary::fragment` marks each [lost](#lost) property [unknown](#unknown-properties) on every fragment instance of its class.
    - A new instance under another new instance is moved under its parent's node inside the fragment, so each new subtree is one `Added` whose root's parent is a real id.
-   - A copy of an existing instance is compared alone, without children: `compare_alone` and `toward_tree` are owned by [Accepting a patch](#comparing-the-tree-with-a-fragment). Only the `updated` steps of their patch are kept: a name that differs becomes `Updated.name`, each differing property a `Set`.
+   - A copy of an existing instance is compared alone, without children ([Comparing the tree with a fragment](#comparing-the-tree-with-a-fragment)). Only the `updated` steps of the result are kept.
 
-9. **`Files::fitted(tree, &mut patch)`** (cli/src/files/write.rs), called by `heard` before acceptance. Removes from the patch what the files cannot hold, and returns `Fitted { rejected, notes }`: the [rejected](#rejected) steps to put back and the notes for the window. The rules are in [What Studio may not change](#what-studio-may-not-change).
+9. **`Files::fitted(tree, &mut patch)`** (cli/src/files/write.rs), called by `heard` before acceptance. Removes from the patch what the files cannot hold, and returns `Fitted { rejected, notes }`. The rules are in [What Studio may not change](#what-studio-may-not-change).
 
-10. **`Core::accept(client.origin(), proposal.base, proposal.patch, &mut proposal.fragment)`**. Owned by [Accepting a patch](#accepting-a-patch). The [origin](#origin) is `Origin::Client(n)`. `heard` appends `fitted.rejected` to the [accepted](#accepted) result's `rejected`.
+10. **`Core::accept(client.origin(), proposal.base, proposal.patch, &mut proposal.fragment)`** ([Accepting a patch](#accepting-a-patch)). `heard` appends `fitted.rejected` to the [accepted](#accepted) result's `rejected`.
 
-11. **`Client::settled(receipt, tree, rejected, now)`** (client.rs), `Receipt::Live` half. Answers the change and puts back every refused step.
+11. **`Client::settled(receipt, tree, rejected, now)`**, `Receipt::Live` half. Answers the change and puts back every refused step.
 
     ```text
     settled(Receipt::Live(proposed), tree, rejected, now):
         restored = Sent::default()
         for r in rejected:
-            Set { id, property } -> restored.updated += SentUpdate { id, renamed: false, properties: [property] }
-            Rename { id }        -> restored.updated += SentUpdate { id, renamed: true, properties: [] }
-            Removal { id }       -> restored.added += id
-            Move { id }          -> restored.moved += (id, tree.parent(id))   if it has one
+            Set { id, property }    -> restored.updated += SentUpdate { id, renamed: false, properties: [property] }
+            Rename { id }           -> restored.updated += SentUpdate { id, renamed: true, properties: [] }
+            Removal { id }          -> restored.added += id
+            Move { id }             -> restored.moved += (id, tree.parent(id))   if it has one
             Addition { root, name } -> restored.destroyed += the provisional id whose node is root
                                        gone += name
-            Missing { .. }       -> nothing
-        patch(restored, now, tree)                     # one `patch` message, or none when it is empty
-        send settled { seq: proposed.seq,
-                       ids: [(provisional, tree.id_of(node) or 0) for (provisional, node) in proposed.ids] }
+            Missing { .. }          -> nothing
+        frames = outgoing::patch(restored, now, tree)     # one `patch` message, or none when it is empty
+        frames += settled { seq: proposed.seq,
+                            ids: [(provisional, tree.id_of(node) or 0) for (provisional, node) in proposed.ids] }
+        send frames; answered = Answered { seq, frames }  # sent again if the window resumes without them
         for name in gone: notice warn "<name> was added under an instance that is gone, so it was removed"
     ```
 
-    The restoration goes before `settled` because the window finds what it added by provisional id only until `settled` unbinds it: `outgoing` lists `destroyed` after the real ids in the patch's `removed`, and `Apply` destroys it as it destroys any removed instance. Since `Apply` moves before it removes, an existing instance moved into a destroyed addition is moved back out first (its `Move` was rejected too, its new parent having never entered the tree).
+    The restoration goes before `settled` because the window finds what it added by provisional id only until `settled` unbinds it: `outgoing` lists `destroyed` after the real ids in the patch's `removed`. Since `Apply` moves before it removes, an existing instance moved into a destroyed addition is moved back out first (its `Move` was rejected too, its new parent having never entered the tree).
 
-    A new instance gets its real id when acceptance added its node to the tree (nodes keep their referents when moved into the tree). It gets `0` when its step was dropped by `fitted` or by `accept`. The restoration is sent as an ordinary `patch` at revision `now`: a restored property carries the tree's value (or the class default when the tree has none, and is skipped when there is neither), a restored rename carries the tree's name, a restored removal re-sends the whole subtree with its existing ids, a restored move names the tree's parent. How `outgoing` encodes them, including [carriers](#carrier), and how the plugin applies them is [Files to Studio](#the-patch-message).
+    A new instance gets its real id when acceptance added its node to the tree (nodes keep their referents when moved into the tree), and `0` when its step was dropped by `fitted` or by `accept`. The restoration is an ordinary `patch` at revision `now`, carrying the tree's values: a restored removal re-sends the whole subtree with its existing ids, a restored move names the tree's parent ([The patch message](#the-patch-message)).
 
-12. **`Capture.settled(message)`** (Capture.luau), via `handlers.settled` in Session.luau.
+12. **`Capture.settled(message)`**, via `handlers.settled` in Session.luau.
 
     ```text
     settled(message):
@@ -3855,38 +3318,24 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
         for (provisional, real) in message.ids:
             instance = binding.instance(real)
             if instance: binding.settle(instance); binding.settle each bound child of it
-        if awaiting == message.seq: awaiting = nil          # the next flush may run
+        if awaiting == message.seq: awaiting = nil; inFlight = nil      # the next flush may run
     ```
 
     An instance answered with `0` that the restoration did not destroy (one `fitted` dropped) stays in Studio, unbound: later edits to it are not captured, and instances added under it are not taken.
 
-13. **Notes to the window.** `heard` sends each `fitted` note to the same client as `notice { level: "warn", text }`, after the restoration `patch` and `settled`. They reach neither the terminal nor other windows.
+13. **Notes.** `heard` prints each `fitted` note, and a note for each step the core rejected, as `warn: <note>` on stderr and sends it to the same window as `notice { level: "warn", text }`, after the restoration `patch` and `settled`. Other windows do not get them.
 
-14. **`Files::reflect(tree, &accepted.applied, Instant::now())`** (write.rs). Marks what must be rewritten; writes nothing. See [Marking what to write](#marking-what-to-write).
+14. **`Files::reflect(tree, &accepted.applied, now)`** (write.rs). Marks what must be rewritten; writes nothing ([Marking what to write](#marking-what-to-write)).
 
-15. **`Session::forward(&accepted.applied)`** (serve.rs). Sends the new journal entry to every other live window and marks the [sourcemap](#sourcemap) stale when an instance was added, removed, moved or renamed. Forwarding is [Files to Studio](#tether-serve-a-saved-file-reaches-studio); the window that made the change is skipped because `Client::entry` ignores entries of its own origin.
+15. **`Session::forward(&accepted.applied)`** ([Forwarding](#forwarding)). The window that made the change is skipped because `Client::entry` ignores entries of its own origin.
 
 ##### The write
 
-16. **The loop** (serve.rs `serve`). Before each wait it asks `Files::next_write()`; `recv_timeout` waits until then, or for `IDLE` = 3600 s when nothing is queued. After every event or timeout it calls `write_what_is_due`.
+16. **The loop** writes once the queue falls due ([Scheduling the next file write](#scheduling-the-next-file-write)).
 
-    ```text
-    next_write():  Some(min(queue.last + QUIET_FOR, queue.first + LONGEST_WAIT))   # None when either is unset
-    QUIET_FOR = 1000 ms; LONGEST_WAIT = 5 s
-    wait(now):     queue.first = queue.first or now; queue.last = now          # called by reflect
+17. **`Files::write(tree, revision)`** (write.rs). Lays out what the [queue](#queue) names, writes each file through `put`, then deletes what is no longer wanted ([Files::write](#fileswrite)).
 
-    write_what_is_due():
-        if next_write() is None or later than now: return
-        written = files.write(tree, journal.revision())
-        for note in written.notes: say("warn", note)
-        if written.written or written.deleted or written.respelled: sourcemap is stale
-    ```
-
-    A write therefore happens once Studio has been quiet for one second, and at most five seconds after the first change since the last write, however long a drag goes on. It writes the tree as it is then, not the intermediate edits. `write` takes the whole queue, so `next_write()` is `None` again afterwards.
-
-17. **`Files::write(tree, revision)`** (write.rs). Lays out what the [queue](#queue) names, writes each file through `put`, then deletes what is no longer wanted. Step by step in [Files::write](#fileswrite).
-
-18. **Echo from the watcher.** The file watcher reports tether's own writes like any other change. `Files::changed` (cli/src/files.rs) drops a report of an existing file whose content hash equals the hash `put` recorded in [seen](#seen), and a report of a path that no longer exists, is not in `seen` and belongs to no source (which is what a file or folder `write` deleted looks like). Anything else reported, such as a folder `write` created, is reread as described in [Files to Studio](#tether-serve-a-saved-file-reaches-studio). In `Mode::Studio` there is no watcher at all.
+18. **Echo from the watcher.** The watcher reports tether's own writes like any other change, and `Files::changed` drops them by their [seen](#seen) hash ([Files to Studio](#files-to-studio-walkthrough), step 3). Anything else reported, such as a folder `write` created, is reread. In `studio` mode there is no watcher at all.
 
 #### The `change` message
 
@@ -3903,7 +3352,7 @@ Header (JSON), as `FromPlugin::Change(wire::Change)` (cli/src/wire.rs):
 
 Every list defaults to empty and `parent` to absent when missing, so Luau's empty tables decode as nothing (the unit test `what_luau_sends_for_an_empty_table_reads_as_nothing`).
 
-Payload: the bytes `SerializeInstancesAsync` returns for the copies, a binary model whose top-level instances are the copies in the order of `copies`; empty when there are no copies. Each copy is shallow, so every top-level instance is childless.
+Payload: the bytes `SerializeInstancesAsync` returns for the copies, a binary model whose top-level instances are the copies in the order of `copies`; empty when there are no copies.
 
 The answer, `ToPlugin::Settled`:
 
@@ -3917,26 +3366,26 @@ Invariant: every `change` that `received` processes is answered by exactly one `
 
 #### What Studio may not change
 
-`Files::fitted(tree, patch)` (write.rs) applies these rules in this order. A [pinned](#pinned) instance (`Files::is_pinned`) is one whose recorded [source](#source) has `Form::Project` (a [node](#node) declared in the [project](#project) file without `$path`) or whose path is a `$path` of the project file.
-
-`takes_children(tree, id)`, whether the files can hold a new child of `id`:
+`Files::fitted(tree, patch)` (write.rs) applies these rules in this order. A [pinned](#pinned) instance (`Files::is_pinned`) is one whose recorded [source](#source) has `Form::Project` (a [node](#node) declared in the [project](#project) file without `$path`) or whose path is a `$path` of the project file. A `Json` instance is one read from a JSON model file.
 
 ```text
-takes_children(id):
-    if tree.is_open(id): false                         # an open node
+takes_children(id):                                  # whether the files can hold a new child of id
+    if tree.is_open(id): false                       # an open node
     match sources[id]:
-        form Project                         -> false
+        form Project or Json                 -> false
         path named by the project (a $path)  -> source has a folder (Directory or nested) or form Model
         no source, or any other source       -> true
 ```
 
-| Step | Kept when | Otherwise | `Rejected` | Note (to the window only) |
+| Step | Kept when | Otherwise | `Rejected` | Note |
 | --- | --- | --- | --- | --- |
 | `added` | `takes_children(parent)` | dropped | none | `<parent path> takes no new instances from Studio, so what was added to it is not saved` |
-| `moved` | not pinned, and the new parent is `Added` or `takes_children(parent)` | dropped | `Move { id }` | `<path> cannot be moved there from Studio, so it was put back` |
+| `moved` | not pinned, not `Json`, and the new parent is `Added` or `takes_children(parent)` | dropped | `Move { id }` | `<path> cannot be moved there from Studio, so it was put back` |
 | `removed` | not pinned | dropped | `Removal { id }` | `<path> is named by the project file, so it was put back` |
 | `updated.name` | not pinned, or the instance has no source | cleared | `Rename { id }` | `<path> is named by the project file, so its name was put back` |
 | `updated.properties` | the source is not `Form::Project` | every `Set` drained | `Set { id, property }` per property | `<path> is declared in the project file, so its properties were put back` |
+| `updated.name`, `Json` | never | cleared | `Rename { id }` | `<path> is read from a JSON file, so its name was put back` |
+| `updated` `Source`, `Json` | never | that `Set` removed | `Set { id, "Source" }` | `<path> is read from a JSON file, so its source was put back` |
 
 An `updated` with no source of its own (an instance inside a model file) is kept as it is. An `updated` left empty is dropped. Consecutive equal notes are collapsed (`Vec::dedup`).
 
@@ -3946,7 +3395,8 @@ Consequences: an instance added directly under a service or any other node decla
 
 | Note | Made by | Goes to |
 | --- | --- | --- |
-| The four refusals in [What Studio may not change](#what-studio-may-not-change) | `Files::fitted` | The window that made the change, as `notice` level `warn`. |
+| The refusals in [What Studio may not change](#what-studio-may-not-change), and `... was not kept, since it conflicted ...` for a step the core rejected | `Files::fitted`, `unkept` | stderr as `warn: <note>`, and the window that made the change as `notice` level `warn`. |
+| `<name> was added under an instance that is gone, so it was removed` | `Client::settled` | That window only. |
 | `<path> has no folder to be saved in` | `Files::write` | `Session::say("warn", …)`: stderr as `warn: <note>`, and `notice` level `warn` to every live window. |
 | `<path> is not a file tether reads, so it was left as it is` | `Files::put` | Same. |
 | `<path>: <io error>` | `Files::put` | Same. |
@@ -3954,7 +3404,7 @@ Consequences: an instance added directly under a service or any other node decla
 | `<file> was rewritten without …` | `Files::wanted` | Same. |
 | `<problem>` from `received` | `Session::heard` | stderr as `error: Studio: <problem>`, and `notice` level `error` to that window, which is then dropped. |
 
-In the window, `handlers.notice` adds the text to the widget's notice list (the latest `MOST_NOTICES` = 20 are kept); a notice of level `error` also stops the plugin from reconnecting to that server on its own.
+In the window, `handlers.notice` adds the text to the widget's notice list (the latest 20, `MOST_NOTICES`, are kept); a notice of level `error` also stops the plugin from reconnecting to that server on its own.
 
 ### `tether unpack`
 
@@ -3973,11 +3423,11 @@ Its uses are moving a project to tether from files tether cannot read, such as a
 
 #### `tether unpack`: walkthrough
 
-1. **Parse the arguments.** As for `build` ([`tether build`](#tether-build), step 1), with `allowed = ["--project", "--input", "--yes", "--services-only"]`. A missing `--input` is `` `tether unpack` needs --input FILE ``.
+1. **Parse the arguments.** `arguments::parse` ([Part 2](#part-2-the-commands)). A missing `--input` is `` `tether unpack` needs --input FILE ``.
 
-2. **Read the project.** `commands::unpack::unpack` (`cli/src/commands/unpack.rs`) loads the project and refuses one whose root is not a `DataModel`, with the same wording as `serve`. Then `commands::read(project, Authority::Studio)` and `warn_of_what_was_lost`, as in `build`. A project with files tether cannot read stops here; that is why a migration deletes them first.
+2. **Read the project.** `commands::unpack::unpack` (`cli/src/commands/unpack.rs`) loads the project and refuses one whose root is not a `DataModel`, with the same wording as `serve`. Then `commands::read(project, Authority::Studio)` and `warn_of_what_was_lost` ([`tether build`](#tether-build-walkthrough), step 2). A project with files tether cannot read stops here; that is why a migration deletes them first.
 
-3. **Read the place.** `binary::read`, then each [lost](#lost) property is printed as `warning: <FILE>: <Lost::says()>`, then `binary::fragment` makes the [fragment](#fragment) and marks those properties [unknown](#unknown-properties) on every instance of their class, as an upload from Studio is.
+3. **Read the place.** `binary::read`, then each [lost](#lost) property is printed as `warning: <FILE>: <Lost::says()>`, then `binary::fragment` makes the [fragment](#fragment), marking those properties [unknown](#unknown-properties) as for an upload from Studio.
 
    A place built by Rojo can carry Rojo's [link](#link) attributes, which tether keeps out of Studio. `without_links` turns them into references with `links::resolved(place, elsewhere: none)` ([Reading the project, Links](#links)), which also removes every `Rojo_Id`, and then removes the `Rojo_Target_<Property>` attribute of each reference left unresolved (`links::unpoint`). Unless that property already holds a reference, it prints one of:
 
@@ -4280,7 +3730,7 @@ An id in `Queue.alone`: an instance whose own files are rewritten without laying
 
 #### fitted
 
-`Fitted { rejected, notes }`, from `Files::fitted`: what was taken out of a window's patch because the files cannot hold it. That is additions under a parent that takes no children, removals, moves and renames of [pinned](#pinned) instances, and property sets on instances declared in the project file.
+`Fitted { rejected, notes }`, from `Files::fitted`: what was taken out of a window's patch because the files cannot hold it. That is additions under a parent that takes no children, removals, moves and renames of [pinned](#pinned) instances, property sets on instances declared in the project file, and moves, renames and `Source` sets of instances read from JSON model files.
 
 #### at stake
 
@@ -4326,7 +3776,7 @@ The bytes after the [header](#header): instances in Roblox's binary model format
 
 #### client
 
-`server::client::Client`: the CLI's half of one [window](#window). It holds the connection number, the [outbox](#outbox), the [state](#state), and what it asked the window to walk. Its [origin](#origin) is `Origin::Client(number)`.
+`server::client::Client`: the CLI's half of one [window](#window). It holds the connection number, the [outbox](#outbox), the [state](#state), what it asked the window to walk, the built revision when it claimed the launch key, and the frames that answered its latest change. Its [origin](#origin) is `Origin::Client(number)`.
 
 #### window
 
@@ -4334,7 +3784,7 @@ One Studio place whose plugin holds a [socket](#socket) to `serve`.
 
 #### session
 
-In the CLI, `commands::serve::Session`: everything the serve loop owns, which is the project, the [core](#core), the [files view](#files-view), the [clients](#client), the [built](#built) place, the [mode](#mode) and the kept sourcemap. The plugin's `Session.luau` is the other end's lifecycle, and `welcome.session` is only the connection number.
+In the CLI, `commands::serve::Session`: everything the serve loop owns, which is the project, the [core](#core), the [files view](#files-view), the [clients](#client), the [built](#built) place, the [mode](#mode), the kept sourcemap and `resumable`, the windows that may resume. The plugin's `Session.luau` is the other end's lifecycle. `welcome.session`, `<serving>.<number>`, names this `serve` and the window, and is what a held window resumes by ([A window resuming](#a-window-resuming)).
 
 #### state
 
@@ -4342,7 +3792,7 @@ In the CLI, `commands::serve::Session`: everything the serve loop owns, which is
 
 #### setting
 
-`Setting { project, mode, authority, built, another_is_live }`: what the serve loop tells a [client](#client) about the session with each message it hands over.
+`Setting { project, mode, authority, built, another_is_live, unrecorded, resumable }`: what the serve loop tells a [client](#client) about the session with each message it hands over.
 
 #### mode
 
@@ -4380,7 +3830,7 @@ A reference from an instance a window sent in `fetched` to one it walked but did
 
 #### wire anchor
 
-`wire::Anchor { id, path, open, names }`: an instance that is [fixed in place](#fixed-in-place), named to the plugin by its path of names and classes from the place's root. The plugin binds it during `pull` and walks its [loose children](#loose-child). The plugin never removes, moves or copies one. Not a [whole anchor](#whole-anchor).
+`wire::Anchor { id, path, open, names, terrain }`: an instance that is [fixed in place](#fixed-in-place), named to the plugin by its path of names and classes from the place's root. The plugin binds it during `pull` and walks its [loose children](#loose-child). The plugin never removes, moves or copies one. Not a [whole anchor](#whole-anchor).
 
 #### fixed in place
 
@@ -4416,7 +3866,7 @@ What `Client::settled` needs to answer its window once the proposal has been acc
 
 #### bind
 
-`{ type: "bind", revision, anchors: [{ id, roots }] }`: for every instance the window walked, by position, its [id](#id) or a sentinel ([destroy](#destroy), [leave alone](#leave-alone)), packed as [runs](#runs). After it the window is live.
+`{ type: "bind", revision, anchors: [{ id, roots }] }`: for every instance the window walked, by position, its [id](#id) or a sentinel ([destroy](#destroy), [leave alone](#leave-alone)), packed as [runs](#runs). The window is live after the [joined](#joined) that follows.
 
 #### runs
 
@@ -4440,7 +3890,7 @@ A string unique to one `serve --open` run. It is written as the `TetherLaunch` a
 
 #### cached place
 
-Where `--open` writes the place: `<cache>/<project key as 16 hex digits>/<project name>.rbxl`. `<cache>` is `~/Library/Caches/tether` on macOS and `%LOCALAPPDATA%\tether\cache` on Windows (`studio::cached_place`).
+Where `--open` writes the place: `<cache>/<project key as 16 hex digits>/<stem of the project name>.rbxl` (`studio::cached_place`, [`tether serve`](#tether-serve-walkthrough), step 4).
 
 #### lock file
 
@@ -4470,11 +3920,11 @@ A negative id the plugin gives a new instance until the CLI answers. The [settle
 
 #### change message
 
-`{ type: "change", base, seq, removed, moved, copies }`: one flush of [capture](#capture). `copies` lists, for each instance in the payload, its id (or [provisional id](#provisional-id)), its parent if it is new or moved, and its references. Not a files [change](#change).
+`{ type: "change", base, seq, removed, moved, copies }`: one flush of [capture](#capture). `copies` lists, for each instance in the payload, its id (or [provisional id](#provisional-id)), its parent if it is new, and its references. Not a files [change](#change).
 
 #### settled
 
-The step after an accept in which each party learns the outcome. `Files::settled` records sources and links by id. `Client::settled` answers its window: after a first sync with [bind](#bind), after a change with the `settled` message `{ seq, ids }`, which pairs each [provisional id](#provisional-id) with its real id or 0, followed by a patch that puts back whatever was [rejected](#rejected).
+The step after an accept in which each party learns the outcome. `Files::settled` records sources and links by id. `Client::settled` answers its window: after a first sync with [bind](#bind), after a change with the `settled` message `{ seq, ids }`, which pairs each [provisional id](#provisional-id) with its real id or 0, preceded by a patch that puts back whatever was [rejected](#rejected).
 
 #### expectation
 
@@ -4490,7 +3940,7 @@ An extra top-level instance in a patch's [payload](#payload): a copy of the tree
 
 #### generation
 
-A counter in the plugin that goes up each time a connection is left or closed. A callback acts only while the generation it captured is still current, so a dead connection's late callbacks do nothing. `Capture.luau` has its own counter of the same name for its flush loop.
+A counter in the plugin that goes up each time a connection is opened, left or closed. A callback acts only while the generation it captured is still current, so a dead connection's late callbacks do nothing. `Capture.luau` has its own counter of the same name for its flush loop.
 
 ### Terms: outputs
 
@@ -4500,7 +3950,7 @@ The JSON `luau-lsp` reads to map files to instances: nested `{ name, className, 
 
 #### packed plugin
 
-`plugin/` turned into one binary model by `cli/build.rs` with `pack::packed`, written to the build's output folder as `Tether.rbxm` and embedded in the binary. `tether plugin install` writes those bytes out.
+`plugin/` turned into one binary model by `cli/build.rs` with `pack::packed`, written to the build's output folder as `Tether.rbxm` and embedded in the binary. `tether plugin install` writes those bytes out, to the [plugins folder](#plugins-folder) or to `--output`.
 
 #### plugins folder
 
