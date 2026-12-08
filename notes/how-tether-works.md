@@ -1444,7 +1444,7 @@ A compressed chunk is zstd when its data starts with `28 b5 2f fd`, otherwise an
 
 **Referent lists.** Referents are `i32`s stored as a list: the bytes are interleaved (all first bytes of each big-endian value, then all second bytes, and so on), each value is zigzag-encoded, and each is the difference from the previous one (`chunks::numbers`).
 
-**`INST`** (one per class): class index (`u32`), class name (`u32` length then bytes), one byte the code skips, instance count (`u32`), then that many referents.
+**`INST`** (one per class, or several when tether wrote the class in groups; each has its own index): class index (`u32`), class name (`u32` length then bytes), one byte the code skips, instance count (`u32`), then that many referents.
 
 **`PROP`** (one per class and property): class index (`u32`), property name (`u32` length then bytes), type id (one byte), then the values: one per instance of the class, in the order of that class's `INST` referents. `patched` never decodes values; it compares and replaces this column as a whole.
 
@@ -1580,7 +1580,7 @@ Builds the [project](#project) into one Roblox binary file: a place (`.rbxl`) wh
        return binary::write(tree.dom(), roots, Packing::Compressed)
    ```
 
-   A place file has no `DataModel` instance in it: its top-level instances are the services (and anything else the project put directly under the root). A model file holds the root itself. `binary::write` serializes with rbx-binary using LZ4 compression. The tree's [unknown properties](#unknown-properties) lists and [open node](#open-node) marks are not part of the file.
+   A place file has no `DataModel` instance in it: its top-level instances are the services (and anything else the project put directly under the root). A model file holds the root itself. `binary::write` serializes with rbx-binary using LZ4 compression. A class whose instances disagree on a property the reflection database has no default for is written in several `INST` chunks, one for each set of such properties its instances hold (`binary::split`), so an instance without the property is saved without it ([quirk](quirks.md#a-property-with-no-default-is-given-a-value-of-rbx_binarys-own)). The tree's [unknown properties](#unknown-properties) lists and [open node](#open-node) marks are not part of the file.
 
 6. **Write the file.** `commands::written(output, bytes)` creates the output's parent folders, then writes the bytes, replacing any file there. Errors are `<folder>: <io error>` or `<file>: <io error>`.
 

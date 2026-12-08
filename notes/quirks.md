@@ -51,6 +51,10 @@ Being unsaved is not enough by itself. `harness run drive` set every writable un
 
 A joint whose part was walked but not sent is still left out, and the CLI then refuses the upload because its shape differs from the walk (open problem 14).
 
+### A property with no default is given a value of rbx_binary's own
+
+**Seen** on AnimeExpeditions. rbx_binary writes all the instances of a class in one `INST` chunk, and a `PROP` chunk holds a value for each of them. An instance missing the property gets the reflection database's default, or, when the database has none, rbx_binary's own value for the type: `Enum` 4294967295, `Int64` 0, empty text. The database predates `Decal.ResampleMode`, so the 233 Decals AnimeExpeditions saved without it were built with 4294967295, and unpacking that build wrote it into 62 model files. A file may list one class in several `INST` chunks, each with its own properties (main's Rojo+ place splits `Decal` over 60, and Studio loads it). `binary::split` (`cli/src/binary/split.rs`) writes each set of such properties a class's instances hold as its own group, under a stand-in class the database knows as a copy of the real one, then renames the chunk back, so an instance missing the property is saved without it and Studio gives it its real default.
+
 ### Only references Studio saves are synced
 
 **Read.** `AssemblyRootPart`, `Humanoid.RootPart` and `Workspace.Terrain` are reference properties the engine derives, and Studio does not save them. Syncing them made churn on every physics step. `reflection::reference_properties` keeps only canonical properties that serialize.
