@@ -7,7 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 pub const FIRST_PORT: u16 = 34900;
-pub const PORTS: u16 = 16;
+pub const PORTS: u16 = 4;
 
 const LONGEST_REQUEST_HEAD: usize = 16 * 1024;
 const HEAD_MUST_ARRIVE_WITHIN: Duration = Duration::from_secs(5);
@@ -55,7 +55,7 @@ pub fn start(
         .find_map(|port| TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).ok())
         .ok_or_else(|| {
             format!(
-                "every port from {FIRST_PORT} to {} is taken; is tether already serving 16 projects?",
+                "every port from {FIRST_PORT} to {} is taken; is tether already serving {PORTS} projects?",
                 FIRST_PORT + PORTS - 1
             )
         })?;

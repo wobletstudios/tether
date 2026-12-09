@@ -1808,7 +1808,7 @@ Only `.luau` is read; there are no `.local`, `.legacy` or `.plugin` endings (`X.
 | | |
 | --- | --- |
 | Arguments | `--project FILE`, `--mode MODE`, `--auth SIDE`, `--open`, `--sourcemap FILE`, `--include-non-scripts`, `--yes`, `--until-stdin-closes` (see step 2) |
-| Reads | The project file and every file it names, once at start-up. File-system events under the watched roots. HTTP requests and WebSocket messages on `127.0.0.1`, one port in 34900–34915. Standard input, to ask the first-sync question, or to watch it close under `--until-stdin-closes`. |
+| Reads | The project file and every file it names, once at start-up. File-system events under the watched roots. HTTP requests and WebSocket messages on `127.0.0.1`, one port in 34900–34903. Standard input, to ask the first-sync question, or to watch it close under `--until-stdin-closes`. |
 | Writes | Project files (queued writes and deletions), the sourcemap file, the cached place, messages to each window, lines on stdout and stderr. |
 | Ends | Never on its own. Ctrl+C or a termination signal, or standard input closing under `--until-stdin-closes`, writes every queued file, prints `Stopped.` and exits with success. A failure during start-up prints `error: <problem>` on stderr and exits with failure. |
 
@@ -1925,14 +1925,14 @@ The endpoint is the HTTP server the plugin finds and talks to. It answers only o
 
 ```text
 start(identity, report):
-    preferred = identity.key % 16
-    for offset in 0..16:
-        port = 34900 + (preferred + offset) % 16
+    preferred = identity.key % 4
+    for offset in 0..4:
+        port = 34900 + (preferred + offset) % 4
         if TcpListener::bind(127.0.0.1:port) succeeds: use it
-    none free: fail "every port from 34900 to 34915 is taken; is tether already serving 16 projects?"
+    none free: fail "every port from 34900 to 34903 is taken; is tether already serving 4 projects?"
 ```
 
-Starting from the project key's slot means a project usually gets the same port on every run, and two projects usually get different ones. The plugin does not rely on either: it sweeps all sixteen.
+Starting from the project key's slot means a project usually gets the same port on every run, and two projects usually get different ones. The plugin does not rely on either: it sweeps all four.
 
 ##### Threads
 
@@ -2222,7 +2222,7 @@ The first sync takes one Studio [window](#window) from finding a `tether serve` 
 
 | # | Direction | Message | Carries |
 | --- | --- | --- | --- |
-| 1 | plugin → CLI | `GET /hello` (HTTP, all 16 ports) | nothing; the answer carries `tether`, `protocol`, `project`, `key`, `launch` |
+| 1 | plugin → CLI | `GET /hello` (HTTP, all 4 ports) | nothing; the answer carries `tether`, `protocol`, `project`, `key`, `launch` |
 | 2 | plugin → CLI | `GET /socket` upgrade | `Sec-WebSocket-Key` |
 | 3 | plugin → CLI | [`hello`](#hello) | `protocol`, `launch`, `place`, and `resume` from a held window |
 | 4 | CLI → plugin | [`welcome`](#welcome) | `protocol`, `project`, `session`, `mode`, `refs`, `ignored`, and `resumed` when the window resumes |
@@ -2244,7 +2244,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
 2. **`Session.look`, `Bridge.sweep`** (`plugin/Wire/Bridge.luau`). The sweep asks every port at once for the `/hello` answer, so the plugin needs no setting for which port a project uses.
 
-   `sweep` asks every port from 34900 to 34915 at once, keeps the answers with status 200 whose body decodes to a table with a `tether` field, and sorts them by port. `look` lists them in the view (status `searching` when none, else `offline`), unless a connection was made meanwhile.
+   `sweep` asks every port from 34900 to 34903 at once, keeps the answers with status 200 whose body decodes to a table with a `tether` field, and sorts them by port. `look` lists them in the view (status `searching` when none, else `offline`), unless a connection was made meanwhile.
 
    The plugin connects by itself to the first server, by port, that meets either rule:
    1. The place was built by `serve --open` and this server announced the same [launch key](#launch-key). After any automatic connection the launch key is spent, and a plugin loaded again finds none.
@@ -3909,7 +3909,7 @@ An id in `Queue.alone`: an instance whose own files are rewritten without laying
 
 #### endpoint
 
-The HTTP server on `127.0.0.1` (`server/endpoint.rs`). Its port is the first free one of the 16 from 34900, starting at `34900 + key % 16`. It answers `GET /hello` and upgrades `GET /socket`, and refuses any request with an `Origin` or with a `Host` that is not this machine and port.
+The HTTP server on `127.0.0.1` (`server/endpoint.rs`). Its port is the first free one of the 4 from 34900, starting at `34900 + key % 4`. It answers `GET /hello` and upgrades `GET /socket`, and refuses any request with an `Origin` or with a `Host` that is not this machine and port.
 
 #### hello
 
@@ -3917,7 +3917,7 @@ Two things. The `/hello` answer is the JSON the [endpoint](#endpoint) gives a [s
 
 #### sweep
 
-The plugin asking `GET /hello` on all 16 ports at once and keeping the answers that are tether's, sorted by port (`Bridge.sweep`). Repeated every 3 seconds while not connected.
+The plugin asking `GET /hello` on all 4 ports at once and keeping the answers that are tether's, sorted by port (`Bridge.sweep`). Repeated every 3 seconds while not connected.
 
 #### socket
 

@@ -2,7 +2,7 @@
 local httpService = game:GetService("HttpService")
 
 local FIRST_PORT: number = 34900
-local PORTS: number = 16
+local PORTS: number = 4
 local HOST: string = "127.0.0.1"
 
 export type Server = {
