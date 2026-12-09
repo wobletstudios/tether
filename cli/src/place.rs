@@ -10,6 +10,7 @@ use rbx_dom_weak::{Instance, InstanceBuilder, WeakDom};
 pub const PLACE: &str = "DataModel";
 
 const LAUNCH_KEY: &str = "TetherLaunch";
+const LAUNCH_PORT: &str = "TetherLaunchPort";
 const HOLDS_THE_LAUNCH_KEY: &str = "ServerStorage";
 const ATTRIBUTES: &str = "Attributes";
 const ARCHIVABLE: &str = "Archivable";
@@ -39,7 +40,7 @@ pub fn built(tree: &Tree) -> Result<Vec<u8>, String> {
     binary::write(tree.dom(), &roots, Packing::Compressed)
 }
 
-pub fn built_to_launch(tree: &Tree, key: &str) -> Result<Vec<u8>, String> {
+pub fn built_to_launch(tree: &Tree, key: &str, port: u16) -> Result<Vec<u8>, String> {
     let root = tree.root().ok_or("the project describes no instances")?;
     let instance = tree.instance(root).ok_or("the project's root is missing")?;
     let mut place = WeakDom::new(InstanceBuilder::new(PLACE));
@@ -64,6 +65,7 @@ pub fn built_to_launch(tree: &Tree, key: &str) -> Result<Vec<u8>, String> {
         _ => Attributes::new(),
     };
     attributes.insert(LAUNCH_KEY.to_string(), Variant::String(key.to_string()));
+    attributes.insert(LAUNCH_PORT.to_string(), Variant::Float64(f64::from(port)));
     holder
         .properties
         .insert(ATTRIBUTES.into(), Variant::Attributes(attributes));
@@ -188,7 +190,7 @@ mod tests {
     use crate::core::tree::{Patch, Updated};
 
     #[test]
-    fn a_place_built_to_launch_carries_its_key_on_server_storage() {
+    fn a_place_built_to_launch_carries_its_key_and_port_on_server_storage() {
         let with_storage = grown(
             InstanceBuilder::new("DataModel")
                 .with_child(InstanceBuilder::new("ServerStorage").with_property(
@@ -201,7 +203,7 @@ mod tests {
             grown(InstanceBuilder::new("DataModel").with_child(InstanceBuilder::new("Workspace")));
 
         for (tree, services) in [(with_storage, 2), (without, 2)] {
-            let place = binary::read(&built_to_launch(&tree, "abc").unwrap())
+            let place = binary::read(&built_to_launch(&tree, "abc", 34901).unwrap())
                 .unwrap()
                 .dom;
             let children = place.root().children();
@@ -219,6 +221,10 @@ mod tests {
             assert_eq!(
                 attributes.get("TetherLaunch"),
                 Some(&Variant::String("abc".to_string()))
+            );
+            assert_eq!(
+                attributes.get("TetherLaunchPort"),
+                Some(&Variant::Float64(34901.0))
             );
         }
     }

@@ -1833,7 +1833,7 @@ Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confi
 
 2. **The options.** `--project` defaults to `default.project.json`. `--mode` is `two-way` (default), `files` or `studio`; another value is "`--mode {other}` is not a mode; use two-way, files or studio". `--auth` is `studio` (default) or `files`; another value is "`--auth {other}` is not a side; use studio or files". `--include-non-scripts` sets what the kept sourcemap lists. `--until-stdin-closes` needs `--yes` ("`--until-stdin-closes` needs `--yes`: standard input cannot answer a question while it is watched"). `--auth` is the [authority](#authority) the core is built with; `mode` and `authority` both decide the first sync ([Which side wins](#which-side-wins)).
 
-3. **`commands::serve::serve`** (`commands/serve.rs`) starts everything in this order. The watcher starts before `--open` builds the place, and its events wait in the channel until the loop runs, so a save made after the build is journaled after `Built.revision` and reaches the window that claims the place. The endpoint starts after Studio is launched; the plugin sweeps for servers every three seconds, so it finds the port once it listens.
+3. **`commands::serve::serve`** (`commands/serve.rs`) starts everything in this order. The watcher starts before `--open` builds the place, and its events wait in the channel until the loop runs, so a save made after the build is journaled after `Built.revision` and reaches the window that claims the place. The endpoint starts before `--open` builds the place, because the place carries the endpoint's port, and Studio is launched after both, so the port already listens when the plugin asks it.
 
    <details>
    <summary><code>serve(arguments):</code></summary>
@@ -1852,10 +1852,11 @@ Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confi
            thread: read standard input to its end; report.send(Happened::Stop)
        _watch = if mode == Studio: none
                 else watch::start(files.watched(), paths -> report.send(Happened::Files(paths)))
-       built  = if arguments.open: opened(project, core)      # step 4; may be none
+       launch = if arguments.open: launch(project)            # step 4; may be none
        endpoint = endpoint::start(
-           Identity { project: project.name, key: project.key(), launch: built?.key },
+           Identity { project: project.name, key: project.key(), launch: launch?.key },
            event -> report.send(Happened::Studio(event)))      # step 5
+       built  = if launch: opened(core, launch, endpoint.port)    # step 4
        print "Serving {name} on port {endpoint.port} ({mode.name()} sync). Press Ctrl+C to stop."
 
        session = Session { project, core, files, clients: {}, resumable: Resumable::new(), built, mode,
@@ -1869,31 +1870,34 @@ Lines `serve` itself prints (the first-sync lines are in [First sync](#the-confi
 
    Watching is [Watching](#watching). `--until-stdin-closes` lets a program that started `serve` stop it, after the queued writes, by exiting and so closing its input; standard input then cannot also answer a question.
 
-4. **`commands::serve::opened`** builds the place with a [launch key](#launch-key) and opens it in Studio, so that the window it opens connects by itself and can skip the upload ([binding by shape](#binding-by-shape)).
+4. **`commands::serve::launch`, `commands::serve::opened`.** `launch` picks the place and a [launch key](#launch-key) before the endpoint starts, since the endpoint announces the key. `opened` then builds the place with the key and the endpoint's port and opens it in Studio, so that the window it opens connects by itself, without looking for the port, and can skip the upload ([binding by shape](#binding-by-shape)).
 
    <details>
-   <summary><code>opened(project, core):</code></summary>
+   <summary><code>launch(project), opened(core, launch, port):</code></summary>
 
    ```text
-   opened(project, core):
+   launch(project):
        place = studio::cached_place(project.key(), project.name)
        if studio::holds_open(place):
            print "Studio already has {place} open, so it was left as it is."
            return none                                     # no launch key: the window there reconnects by project key
        key = "{process id as hex}-{nanoseconds since the Unix epoch as hex}"
-       written(place, place::built_to_launch(core.tree, key))   # creates the folder; an existing file is replaced
+       return Launch { place, key }
+
+   opened(core, launch, port):
+       written(launch.place, place::built_to_launch(core.tree, launch.key, port))   # creates the folder; an existing file is replaced
        if not exists(studio::plugins_folder() / "TetherManagedPlugin.rbxm"):
            print "The Studio plugin is not installed. Run `tether plugin install`, then restart Studio."
-       studio::open(place)
+       studio::open(launch.place)
        print "Opened {place} in Studio."
-       return Built { key, revision: core.journal.revision(), claimed: false }
+       return Built { key: launch.key, revision: core.journal.revision(), claimed: false }
    ```
 
    </details>
 
    - **Where the place goes.** `studio::cached_place` is `{cache}/{project key as 16 lower-case hex digits}/{stem of the project name}.rbxl`, where `{cache}` is `$HOME/Library/Caches/tether` on macOS, `%LOCALAPPDATA%\tether\cache` on Windows, and `$XDG_CACHE_HOME/tether` (else `$HOME/.cache/tether`) elsewhere. The [project key](#project-key) keeps two projects with the same name apart.
    - **When opening is skipped.** `studio::holds_open` reads the [lock file](#lock-file) `{place}.lock` beside the place. It holds the place open when the file exists, its first run of decimal digits is a non-zero number, and a process with that number is running (`ps -p {pid}`; on Windows, `tasklist /NH /FO CSV /FI "PID eq {pid}"` lists `"{pid}"`). Rewriting a place Studio has open would fight Studio's own copy.
-   - **The launch key.** `place::built_to_launch` (`place.rs`) clones the [tree](#tree) root's children into a new `DataModel`, finds the first `ServerStorage` among them or adds one, and sets the attribute `TetherLaunch` to the key, keeping any attributes already there. The tree itself never holds the attribute. The plugin reads it back in `Session.start` ([First sync](#first-sync-walkthrough), step 1).
+   - **The launch key.** `place::built_to_launch` (`place.rs`) clones the [tree](#tree) root's children into a new `DataModel`, finds the first `ServerStorage` among them or adds one, and sets the attributes `TetherLaunch` to the key and `TetherLaunchPort` to the endpoint's port, keeping any attributes already there. The tree itself never holds either attribute. The plugin reads them back in `Session.start` ([First sync](#first-sync-walkthrough), step 1).
    - **How Studio is found and started.** `studio::open` looks for Studio at `/Applications/RobloxStudio.app/Contents/MacOS/RobloxStudio` on macOS (`Roblox Studio is not at …`) and, on Windows, at `RobloxStudioBeta.exe` in the most recently modified folder under `%LOCALAPPDATA%\Roblox\Versions` that holds one (`Roblox Studio is in no folder under {versions}`). It spawns `{studio} --task EditFile --localPlaceFile {place}` with standard input, output and error closed, and does not wait for it.
    - `Built.revision` is the [revision](#revision) the place was built from; the window that claims the key is later sent every [journal entry](#journal-entry) after it. Any error in `opened` ends start-up, possibly after the place was written.
 
@@ -2240,11 +2244,11 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
 #### First sync: walkthrough
 
-1. **`init.server.luau`, `Session.start`** (`plugin/Session.luau`). The plugin runs only when `RunService:IsEdit()` is true, so a play test does not connect. `Session.start` reads the attribute `TetherLaunch` on `ServerStorage` into `launchKey` (empty when absent or not a string), then removes the attribute, so that no join sees it as an attribute of the place that differs from the files. It mounts the widget, which is shown a `View` (`status`, `project`, `mode`, `bound`, `joining`, `servers`, `notices`) and may call two `Actions`: `connect(port)` and `disconnect()`. Then it starts two loops: every 3 s (`SECONDS_BETWEEN_SWEEPS`), `look()` when there is no connection; every 0.5 s (`SECONDS_BETWEEN_COUNTS`), the bound count is refreshed while live, and a [drain](#tether-serve-an-edit-in-studio-reaches-the-files) shows as Syncing with its step.
+1. **`init.server.luau`, `Session.start`** (`plugin/Session.luau`). The plugin runs only when `RunService:IsEdit()` is true, so a play test does not connect. `Session.start` reads the attributes `TetherLaunch` and `TetherLaunchPort` on `ServerStorage` into `launchKey` (empty when absent or not a string) and `portToAskFirst` (none when absent or not a number), then removes both, so that no join sees them as attributes of the place that differ from the files. It mounts the widget, which is shown a `View` (`status`, `project`, `mode`, `bound`, `joining`, `servers`, `notices`) and may call two `Actions`: `connect(port)` and `disconnect()`. Then it starts two loops: every 3 s (`SECONDS_BETWEEN_SWEEPS`), `look()` when there is no connection; every 0.5 s (`SECONDS_BETWEEN_COUNTS`), the bound count is refreshed while live, and a [drain](#tether-serve-an-edit-in-studio-reaches-the-files) shows as Syncing with its step.
 
 2. **`Session.look`, `Bridge.ask`** (`plugin/Wire/Bridge.luau`). The sweep asks each port for the `/hello` answer, so the plugin needs no setting for which port a project uses. It asks one port at a time and lists each answer as it comes: a port nothing listens on is slow to refuse (about 2 s on Windows), and asked together, every answer would wait for the slowest while taking up the few requests Studio runs at once.
 
-   `Bridge.ports(portToAskFirst)` gives the ports 34900 to 34903, led by `portToAskFirst`, the port of the last connection. So a window whose socket dropped asks the port it already knows before any other. `Bridge.ask(port)` gives the server on a port when the answer has status 200 and its body decodes to a table with a `tether` field. After each answer `look` stops if a connection was made meanwhile; otherwise it puts the server in the view's list, or takes that port out of it, keeping the list sorted by port (status `searching` when it is empty, else `offline`).
+   `Bridge.ports(portToAskFirst)` gives the ports 34900 to 34903, led by `portToAskFirst`: the port `serve --open` stamped into the place, then the port of the last connection. So a launched window, and a window whose socket dropped, ask the port they already know before any other. `Bridge.ask(port)` gives the server on a port when the answer has status 200 and its body decodes to a table with a `tether` field. After each answer `look` stops if a connection was made meanwhile; otherwise it puts the server in the view's list, or takes that port out of it, keeping the list sorted by port (status `searching` when it is empty, else `offline`).
 
    The plugin connects by itself to the first server asked that meets either rule:
    1. The place was built by `serve --open` and this server announced the same [launch key](#launch-key). After any automatic connection the launch key is spent, and a plugin loaded again finds none.
@@ -4067,7 +4071,7 @@ The sentinel `-1` in a [bind](#bind): the plugin neither binds nor destroys that
 
 #### launch key
 
-A string unique to one `serve --open` run. It is written as the `TetherLaunch` attribute on `ServerStorage` in the [built](#built) place only, announced in the `/hello` answer, and sent back in the `hello` message, so the window tether just opened connects by itself and is recognised.
+A string unique to one `serve --open` run. It is written as the `TetherLaunch` attribute on `ServerStorage` in the [built](#built) place only, announced in the `/hello` answer, and sent back in the `hello` message, so the window tether just opened connects by itself and is recognised. The endpoint's port is written beside it as `TetherLaunchPort`, so that window asks the right port first.
 
 #### built
 

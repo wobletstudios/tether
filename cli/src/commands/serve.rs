@@ -55,6 +55,11 @@ struct Session<'a> {
     sourcemap: Option<Kept>,
 }
 
+struct Launch {
+    place: PathBuf,
+    key: String,
+}
+
 struct Kept {
     path: PathBuf,
     listed: Listed,
@@ -95,8 +100,8 @@ pub fn serve(arguments: &Serve) -> Result<(), String> {
             })?)
         }
     };
-    let built = if arguments.open {
-        opened(&project, &core)?
+    let launch = if arguments.open {
+        launch(&project)?
     } else {
         None
     };
@@ -104,12 +109,16 @@ pub fn serve(arguments: &Serve) -> Result<(), String> {
         Identity {
             project: project.name.clone(),
             key: project.key(),
-            launch: built.as_ref().map(|built| built.key.clone()),
+            launch: launch.as_ref().map(|launch| launch.key.clone()),
         },
         move |event| {
             let _ = report.send(Happened::Studio(event));
         },
     )?;
+    let built = match launch {
+        Some(launch) => Some(opened(&core, launch, endpoint.port)?),
+        None => None,
+    };
     println!(
         "Serving {} on port {} ({} sync). Press Ctrl+C to stop.",
         project.name,
@@ -204,7 +213,9 @@ fn unkept(tree: &Tree, rejected: &Rejected) -> Option<String> {
     ))
 }
 
-fn opened(project: &Project, core: &Core) -> Result<Option<Built>, String> {
+/// Picks where `--open` builds the place and the key that marks it, or nothing when Studio
+/// already has that place open.
+fn launch(project: &Project) -> Result<Option<Launch>, String> {
     let place = studio::cached_place(project.key(), &project.name)?;
     if studio::holds_open(&place) {
         println!(
@@ -216,20 +227,31 @@ fn opened(project: &Project, core: &Core) -> Result<Option<Built>, String> {
     let since_the_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
-    let key = format!("{:x}-{since_the_epoch:x}", std::process::id());
-    written(&place, &place::built_to_launch(&core.tree, &key)?)?;
+    Ok(Some(Launch {
+        key: format!("{:x}-{since_the_epoch:x}", std::process::id()),
+        place,
+    }))
+}
+
+/// Builds the place that carries the launch key and the port `serve` listens on, and opens it
+/// in Studio.
+fn opened(core: &Core, launch: Launch, port: u16) -> Result<Built, String> {
+    written(
+        &launch.place,
+        &place::built_to_launch(&core.tree, &launch.key, port)?,
+    )?;
     if !studio::plugins_folder()?.join(plugin::FILE_NAME).exists() {
         println!(
             "The Studio plugin is not installed. Run `tether plugin install`, then restart Studio."
         );
     }
-    studio::open(&place)?;
-    println!("Opened {} in Studio.", place.display());
-    Ok(Some(Built {
-        key,
+    studio::open(&launch.place)?;
+    println!("Opened {} in Studio.", launch.place.display());
+    Ok(Built {
+        key: launch.key,
         revision: core.journal.revision(),
         claimed: false,
-    }))
+    })
 }
 
 impl Kept {

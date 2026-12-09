@@ -15,6 +15,7 @@ local widget = require("./Widget")
 
 local PROTOCOL: number = 8
 local LAUNCH_KEY_ATTRIBUTE: string = "TetherLaunch"
+local LAUNCH_PORT_ATTRIBUTE: string = "TetherLaunchPort"
 local SECONDS_BETWEEN_SWEEPS: number = 3
 local SECONDS_BETWEEN_COUNTS: number = 0.5
 local MOST_NOTICES: number = 20
@@ -376,6 +377,9 @@ function session.start(plugin: Plugin): ()
     local stored: any = serverStorage:GetAttribute(LAUNCH_KEY_ATTRIBUTE)
     launchKey = if type(stored) == "string" then stored else ""
     serverStorage:SetAttribute(LAUNCH_KEY_ATTRIBUTE, nil)
+    local stamped: any = serverStorage:GetAttribute(LAUNCH_PORT_ATTRIBUTE)
+    portToAskFirst = if type(stamped) == "number" then stamped else nil
+    serverStorage:SetAttribute(LAUNCH_PORT_ATTRIBUTE, nil)
 
     mounted = widget.mount(plugin, {
         connect = function(port: number): ()
