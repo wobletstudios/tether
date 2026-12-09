@@ -40,6 +40,7 @@ local walks: upload.Walks = {}
 local refs: { [string]: { string } } = {}
 local anchors: { Instance } = {}
 local reconnectTo: string? = nil
+local portToAskFirst: number? = nil
 local launchKey: string = ""
 local launchKeyIsSpent: boolean = false
 local sessionName: string? = nil
@@ -258,16 +259,19 @@ function handlers.notice(header: any): ()
 end
 
 local function connect(server: bridge.Server): ()
+    if connection ~= nil then
+        return
+    end
     local resuming: boolean = hasJoined and sessionName ~= nil and server.key == reconnectTo
-    if resuming then
-        generation += 1
-    else
-        leave()
+    generation += 1
+    if not resuming then
+        forget()
     end
     local mine: number = generation
     local inbox: { string } = {}
     local working: boolean = false
     reconnectTo = server.key
+    portToAskFirst = server.port
     view.status = "connecting"
     view.project = server.project
     joinStep("connecting", `Connecting to {server.project}`)
@@ -336,24 +340,34 @@ local function connect(server: bridge.Server): ()
 end
 
 local function look(): ()
-    local found: { bridge.Server } = bridge.sweep()
-    if connection ~= nil then
-        return
-    end
-    local listed: { widget.Server } = {}
-    for _, server in found do
-        table.insert(listed, { port = server.port, project = server.project })
-    end
-    view.servers = listed
-    view.status = if #listed == 0 then "searching" else "offline"
-    render()
-
-    for _, server in found do
-        local wasLaunchedForThis: boolean = launchKey ~= "" and not launchKeyIsSpent and server.launch == launchKey
-        if wasLaunchedForThis or (reconnectTo ~= nil and server.key == reconnectTo) then
-            launchKeyIsSpent = true
-            connect(server)
+    for _, port in bridge.ports(portToAskFirst) do
+        local server: bridge.Server? = bridge.ask(port)
+        if connection ~= nil then
             return
+        end
+        local listed: { widget.Server } = {}
+        for _, other in view.servers do
+            if other.port ~= port then
+                table.insert(listed, other)
+            end
+        end
+        if server ~= nil then
+            table.insert(listed, { port = port, project = server.project })
+            table.sort(listed, function(one: widget.Server, other: widget.Server): boolean
+                return one.port < other.port
+            end)
+        end
+        view.servers = listed
+        view.status = if #listed == 0 then "searching" else "offline"
+        render()
+
+        if server ~= nil then
+            local wasLaunchedForThis: boolean = launchKey ~= "" and not launchKeyIsSpent and server.launch == launchKey
+            if wasLaunchedForThis or (reconnectTo ~= nil and server.key == reconnectTo) then
+                launchKeyIsSpent = true
+                connect(server)
+                return
+            end
         end
     end
 end
@@ -365,13 +379,12 @@ function session.start(plugin: Plugin): ()
 
     mounted = widget.mount(plugin, {
         connect = function(port: number): ()
-            for _, server in bridge.sweep() do
-                if server.port == port then
-                    connect(server)
-                    return
-                end
+            local server: bridge.Server? = bridge.ask(port)
+            if server == nil then
+                note("warn", `No Tether server answers on port {port} any more`)
+                return
             end
-            note("warn", `No Tether server answers on port {port} any more`)
+            connect(server)
         end,
         disconnect = function(): ()
             reconnectTo = nil

@@ -27,38 +27,35 @@ export type Connection = {
 
 local bridge = {}
 
-function bridge.sweep(): { Server }
-    local found: { Server } = {}
-    local waiting: number = PORTS
-    local sweeper: thread = coroutine.running()
-
+function bridge.ports(first: number?): { number }
+    local ports: { number } = {}
+    if first ~= nil then
+        table.insert(ports, first)
+    end
     for offset = 0, PORTS - 1 do
         local port: number = FIRST_PORT + offset
-        task.spawn(function(): ()
-            local answered: boolean, response: any = pcall(function(): any
-                return httpService:RequestAsync({ Url = `http://{HOST}:{port}/hello`, Method = "GET" })
-            end)
-            if answered and response.StatusCode == 200 then
-                local decoded: boolean, hello: any = pcall(httpService.JSONDecode, httpService, response.Body)
-                if decoded and type(hello) == "table" and hello.tether ~= nil then
-                    hello.port = port
-                    table.insert(found, hello)
-                end
-            end
-            waiting -= 1
-            if waiting == 0 and coroutine.status(sweeper) == "suspended" then
-                task.spawn(sweeper)
-            end
-        end)
+        if port ~= first then
+            table.insert(ports, port)
+        end
     end
-    if waiting > 0 then
-        coroutine.yield()
-    end
-    table.sort(found, function(one: Server, other: Server): boolean
-        return one.port < other.port
-    end)
 
-    return found
+    return ports
+end
+
+function bridge.ask(port: number): Server?
+    local answered: boolean, response: any = pcall(function(): any
+        return httpService:RequestAsync({ Url = `http://{HOST}:{port}/hello`, Method = "GET" })
+    end)
+    if not answered or response.StatusCode ~= 200 then
+        return nil
+    end
+    local decoded: boolean, hello: any = pcall(httpService.JSONDecode, httpService, response.Body)
+    if not decoded or type(hello) ~= "table" or hello.tether == nil then
+        return nil
+    end
+    hello.port = port
+
+    return hello
 end
 
 function bridge.connect(port: number, handlers: Handlers): Connection

@@ -1932,7 +1932,7 @@ start(identity, report):
     none free: fail "every port from 34900 to 34903 is taken; is tether already serving 4 projects?"
 ```
 
-Starting from the project key's slot means a project usually gets the same port on every run, and two projects usually get different ones. The plugin does not rely on either: it sweeps all four.
+Starting from the project key's slot means a project usually gets the same port on every run, and two projects usually get different ones. The plugin does not rely on either: it asks all four.
 
 ##### Threads
 
@@ -2168,7 +2168,7 @@ On the plugin's side, a socket that closes after the window joined is held (`Ses
 
 #### A window resuming
 
-A held window that reconnects to a server with the same key does not leave its binding (`Session.connect` skips `leave`) and sends its session in `hello`. When this `serve` kept that session and the [journal](#journal) still reaches back to the window's revision, nothing is walked or uploaded:
+A held window that reconnects to a server with the same key does not leave its binding (`Session.connect` skips `forget`) and sends its session in `hello`. When this `serve` kept that session and the [journal](#journal) still reaches back to the window's revision, nothing is walked or uploaded:
 
 ```text
 plugin hello { ..., resume: { session, revision, awaiting } }  # awaiting: the seq of the change in flight
@@ -2222,7 +2222,7 @@ The first sync takes one Studio [window](#window) from finding a `tether serve` 
 
 | # | Direction | Message | Carries |
 | --- | --- | --- | --- |
-| 1 | plugin → CLI | `GET /hello` (HTTP, all 4 ports) | nothing; the answer carries `tether`, `protocol`, `project`, `key`, `launch` |
+| 1 | plugin → CLI | `GET /hello` (HTTP, one port at a time) | nothing; the answer carries `tether`, `protocol`, `project`, `key`, `launch` |
 | 2 | plugin → CLI | `GET /socket` upgrade | `Sec-WebSocket-Key` |
 | 3 | plugin → CLI | [`hello`](#hello) | `protocol`, `launch`, `place`, and `resume` from a held window |
 | 4 | CLI → plugin | [`welcome`](#welcome) | `protocol`, `project`, `session`, `mode`, `refs`, `ignored`, and `resumed` when the window resumes |
@@ -2242,17 +2242,17 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 
 1. **`init.server.luau`, `Session.start`** (`plugin/Session.luau`). The plugin runs only when `RunService:IsEdit()` is true, so a play test does not connect. `Session.start` reads the attribute `TetherLaunch` on `ServerStorage` into `launchKey` (empty when absent or not a string), then removes the attribute, so that no join sees it as an attribute of the place that differs from the files. It mounts the widget, which is shown a `View` (`status`, `project`, `mode`, `bound`, `joining`, `servers`, `notices`) and may call two `Actions`: `connect(port)` and `disconnect()`. Then it starts two loops: every 3 s (`SECONDS_BETWEEN_SWEEPS`), `look()` when there is no connection; every 0.5 s (`SECONDS_BETWEEN_COUNTS`), the bound count is refreshed while live, and a [drain](#tether-serve-an-edit-in-studio-reaches-the-files) shows as Syncing with its step.
 
-2. **`Session.look`, `Bridge.sweep`** (`plugin/Wire/Bridge.luau`). The sweep asks every port at once for the `/hello` answer, so the plugin needs no setting for which port a project uses.
+2. **`Session.look`, `Bridge.ask`** (`plugin/Wire/Bridge.luau`). The sweep asks each port for the `/hello` answer, so the plugin needs no setting for which port a project uses. It asks one port at a time and lists each answer as it comes: a port nothing listens on is slow to refuse (about 2 s on Windows), and asked together, every answer would wait for the slowest while taking up the few requests Studio runs at once.
 
-   `sweep` asks every port from 34900 to 34903 at once, keeps the answers with status 200 whose body decodes to a table with a `tether` field, and sorts them by port. `look` lists them in the view (status `searching` when none, else `offline`), unless a connection was made meanwhile.
+   `Bridge.ports(portToAskFirst)` gives the ports 34900 to 34903, led by `portToAskFirst`, the port of the last connection. So a window whose socket dropped asks the port it already knows before any other. `Bridge.ask(port)` gives the server on a port when the answer has status 200 and its body decodes to a table with a `tether` field. After each answer `look` stops if a connection was made meanwhile; otherwise it puts the server in the view's list, or takes that port out of it, keeping the list sorted by port (status `searching` when it is empty, else `offline`).
 
-   The plugin connects by itself to the first server, by port, that meets either rule:
+   The plugin connects by itself to the first server asked that meets either rule:
    1. The place was built by `serve --open` and this server announced the same [launch key](#launch-key). After any automatic connection the launch key is spent, and a plugin loaded again finds none.
    2. This server has the [project key](#project-key) of the server the plugin last connected to, and that connection did not end by an error notice, a handler failure, an undone join or Disconnect (each sets `reconnectTo = nil`). This is how a window reconnects after `serve` is restarted.
 
-   Otherwise the servers are only listed. `Actions.connect(port)` sweeps again and connects to the server on that port, or notes `No Tether server answers on port {port} any more`.
+   Otherwise the servers are only listed. `Actions.connect(port)` asks that one port and connects to the server there, or notes `No Tether server answers on port {port} any more`.
 
-3. **`Session.connect`, `Bridge.connect`.** Unless it is resuming ([A window resuming](#a-window-resuming)), `connect` first calls `leave()`, which closes any current connection and clears the binding; either way it bumps `generation`, and every callback of the new connection checks it still has the current [generation](#generation), so a late message from an old [socket](#socket) is ignored. It sets `reconnectTo = server.key`, status `connecting`, starts the join timer, and opens a WebSocket to `ws://127.0.0.1:{port}/socket` with `HttpService:CreateWebStreamClient`. On the CLI, the upgrade posts `Event::Opened`, and `Session::studio` adds a `Client` in state `Greeting`.
+3. **`Session.connect`, `Bridge.connect`.** `connect` does nothing while a connection exists, so a press or a sweep that is answered late cannot open a second socket beside the first. Unless it is resuming ([A window resuming](#a-window-resuming)), it first calls `forget()`, which clears the binding; either way it bumps `generation`, and every callback of the new connection checks it still has the current [generation](#generation), so a late message from an old [socket](#socket) is ignored. It sets `reconnectTo = server.key` and `portToAskFirst = server.port`, status `connecting`, starts the join timer, and opens a WebSocket to `ws://127.0.0.1:{port}/socket` with `HttpService:CreateWebStreamClient`. On the CLI, the upgrade posts `Event::Opened`, and `Session::studio` adds a `Client` in state `Greeting`.
 
 4. **`hello`.** When the socket opens, the plugin sends `{ type: "hello", protocol: 8, launch: launchKey, place: game.Name, resume }`. `launch` is sent even when empty or spent. The CLI reads `place` but does nothing with it. Incoming messages are handled one at a time, in order ([Files to Studio](#files-to-studio-walkthrough), step 12).
 
@@ -3917,7 +3917,7 @@ Two things. The `/hello` answer is the JSON the [endpoint](#endpoint) gives a [s
 
 #### sweep
 
-The plugin asking `GET /hello` on all 4 ports at once and keeping the answers that are tether's, sorted by port (`Bridge.sweep`). Repeated every 3 seconds while not connected.
+The plugin asking `GET /hello` on each of the 4 ports, one at a time and the port it already knows first, and listing the answers that are tether's (`Session.look`, `Bridge.ask`). Repeated 3 seconds after the last one ended, while not connected.
 
 #### socket
 
