@@ -69,7 +69,7 @@ pub fn unpack(arguments: &Unpack) -> Result<(), String> {
         held_exactly(&core.tree, &fragment, &mut difference);
     }
     let mut patch = difference.toward_tree(&core.tree, &mut fragment);
-    let fitted = files.fitted(&core.tree, &mut patch);
+    let fitted = files.fitted(&core.tree, &mut patch, &fragment);
     for note in &fitted.notes {
         eprintln!("warning: {note}");
     }
@@ -479,6 +479,61 @@ mod tests {
             sign.get(&"ResampleMode".into()),
             Some(&Variant::Enum(Enum::from_u32(0)))
         );
+    }
+
+    #[test]
+    fn an_exact_unpack_writes_and_deletes_nothing_in_an_ignored_tree() {
+        let folder = laid_out(&[
+            ("src/Packages/Promise.lua", b"return 'kept'\n"),
+            ("src/Packages/Gone.lua", b"return 1\n"),
+        ]);
+        let ignoring = PROJECT.replacen(
+            '{',
+            r#"{ "syncbackRules": { "ignoreTrees": ["ReplicatedStorage/Packages"] },"#,
+            1,
+        );
+        let project = project(&folder, &ignoring);
+        let module = |name: &str, source: &str| {
+            InstanceBuilder::new("ModuleScript")
+                .with_name(name)
+                .with_property("Source", source)
+        };
+        unpack(&Unpack {
+            project: project.file.clone(),
+            input: saved(
+                InstanceBuilder::new("DataModel").with_child(
+                    InstanceBuilder::new("ReplicatedStorage")
+                        .with_child(module("Maths", "return 9\n"))
+                        .with_child(
+                            InstanceBuilder::new("Folder")
+                                .with_name("Packages")
+                                .with_child(module("Promise", "return 'changed'\n"))
+                                .with_child(module("Added", "return 2\n")),
+                        )
+                        .with_child(
+                            InstanceBuilder::new("Folder")
+                                .with_name("PackagesOld")
+                                .with_child(module("Old", "return 3\n")),
+                        ),
+                ),
+                &folder,
+            ),
+            yes: true,
+            services_only: false,
+            exact: true,
+        })
+        .unwrap();
+
+        let at = |path: &str| folder.path().join(path);
+        assert_eq!(
+            fs::read_to_string(at("src/Packages/Promise.lua")).unwrap(),
+            "return 'kept'\n"
+        );
+        assert!(at("src/Packages/Gone.lua").is_file());
+        assert!(!at("src/Packages/Promise.luau").exists());
+        assert!(!at("src/Packages/Added.luau").exists());
+        assert!(at("src/Maths.luau").is_file());
+        assert!(at("src/PackagesOld/Old.luau").is_file());
     }
 
     fn linked(name: &str, value: &str) -> Attributes {

@@ -11,7 +11,7 @@ use super::requires;
 use crate::binary::patch;
 use crate::core::Rejected;
 use crate::core::journal::Revision;
-use crate::core::tree::{Applied, Id, Parent, Patch, Tree};
+use crate::core::tree::{Applied, Fragment, Id, Parent, Patch, Tree};
 use crate::reflection;
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{InstanceBuilder, Ustr, WeakDom};
@@ -74,8 +74,9 @@ pub struct AtStake {
 type Wanted = Vec<(PathBuf, Option<Vec<u8>>)>;
 
 impl Files<'_> {
-    pub fn fitted(&self, tree: &Tree, patch: &mut Patch) -> Fitted {
+    pub fn fitted(&self, tree: &Tree, patch: &mut Patch, fragment: &Fragment) -> Fitted {
         let mut fitted = Fitted::default();
+        self.leave_ignored_trees(tree, patch, fragment, &mut fitted);
         patch.added.retain(|added| {
             let fits = self.takes_children(tree, added.parent);
             if !fits {
@@ -162,6 +163,74 @@ impl Files<'_> {
         });
         fitted.notes.dedup();
         fitted
+    }
+
+    /// Takes out of the patch every step inside a tree `syncbackRules.ignoreTrees` lists, so
+    /// nothing in it is written or deleted, with one note for each such tree.
+    fn leave_ignored_trees(
+        &self,
+        tree: &Tree,
+        patch: &mut Patch,
+        fragment: &Fragment,
+        fitted: &mut Fitted,
+    ) {
+        let path_of = |id: Id| tree.names_below_root(id).join("/");
+        let ignored = |path: &str| self.project.ignored_tree(path).map(str::to_string);
+        let mut trees: Vec<String> = Vec::new();
+        patch.added.retain(|added| {
+            let mut path = path_of(added.parent);
+            if let Some(root) = fragment.dom.get_by_ref(added.root) {
+                if !path.is_empty() {
+                    path.push('/');
+                }
+                path.push_str(&root.name);
+            }
+            let held = ignored(&path);
+            trees.extend(held.clone());
+            held.is_none()
+        });
+        patch.moved.retain(|moved| {
+            let held = ignored(&path_of(moved.id)).or_else(|| match moved.parent {
+                Parent::Known(parent) => ignored(&path_of(parent)),
+                Parent::Added(_) => None,
+            });
+            if held.is_some() {
+                fitted.rejected.push(Rejected::Move { id: moved.id });
+            }
+            trees.extend(held.clone());
+            held.is_none()
+        });
+        patch.removed.retain(|&id| {
+            let held = ignored(&path_of(id));
+            if held.is_some() {
+                fitted.rejected.push(Rejected::Removal { id });
+            }
+            trees.extend(held.clone());
+            held.is_none()
+        });
+        patch.updated.retain(|updated| {
+            let held = ignored(&path_of(updated.id));
+            if held.is_some() {
+                if updated.name.is_some() {
+                    fitted.rejected.push(Rejected::Rename { id: updated.id });
+                }
+                for set in &updated.properties {
+                    fitted.rejected.push(Rejected::Set {
+                        id: updated.id,
+                        property: set.property.to_string(),
+                    });
+                }
+            }
+            trees.extend(held.clone());
+            held.is_none()
+        });
+        trees.sort();
+        trees.dedup();
+        for ignored in trees {
+            fitted.notes.push(format!(
+                "{ignored} is in the project's `syncbackRules.ignoreTrees`, so what changed in it is not saved"
+            ));
+        }
     }
 
     pub fn at_stake(&self, tree: &Tree, patch: &Patch) -> AtStake {
@@ -1190,7 +1259,7 @@ mod tests {
     use crate::core::compare::compare;
     use crate::core::journal::Origin;
     use crate::core::tree::tests::named;
-    use crate::core::tree::{Added, Fragment, Set, Updated};
+    use crate::core::tree::{Added, Set, Updated};
     use crate::files::read::tests::{laid_out, model, project};
     use crate::files::tests::{PROJECT, SHARED, Synced, started};
     use crate::project::Project;
@@ -1214,7 +1283,9 @@ mod tests {
     }
 
     fn from_studio(synced: &mut Synced, mut patch: Patch, mut fragment: Fragment) -> Written {
-        synced.files.fitted(&synced.core.tree, &mut patch);
+        synced
+            .files
+            .fitted(&synced.core.tree, &mut patch, &fragment);
         let revision = synced.core.journal.revision();
         let accepted = synced
             .core
@@ -2011,7 +2082,7 @@ mod tests {
             ..Patch::default()
         };
 
-        let fitted = synced.files.fitted(tree, &mut patch);
+        let fitted = synced.files.fitted(tree, &mut patch, &fragment);
 
         assert!(patch.added.is_empty() && patch.removed.is_empty() && patch.updated.is_empty());
         assert_eq!(
@@ -2075,7 +2146,9 @@ mod tests {
             value: Some(Variant::Bool(false)),
         });
 
-        let fitted = synced.files.fitted(&synced.core.tree, &mut patch);
+        let fitted = synced
+            .files
+            .fitted(&synced.core.tree, &mut patch, &Fragment::empty());
         let written = from_studio(&mut synced, patch, Fragment::empty());
 
         assert_eq!(
@@ -2117,7 +2190,9 @@ mod tests {
             ..Patch::default()
         };
 
-        let fitted = synced.files.fitted(&synced.core.tree, &mut patch);
+        let fitted = synced
+            .files
+            .fitted(&synced.core.tree, &mut patch, &Fragment::empty());
 
         assert_eq!(
             fitted.rejected,
@@ -2126,6 +2201,46 @@ mod tests {
                 Rejected::Rename { id: promise },
             ]
         );
+    }
+
+    #[test]
+    fn a_studio_change_in_an_ignored_tree_is_put_back_and_writes_nothing() {
+        let folder = fixture();
+        let ignoring = PROJECT.replacen(
+            '{',
+            r#"{ "syncbackRules": { "ignoreTrees": ["ReplicatedStorage/Shared/Things"] },"#,
+            1,
+        );
+        let project = project(&folder, &ignoring);
+        let mut synced = started(&project);
+        let deep = named(&synced.core.tree, &format!("{SHARED}.Things.Deep"));
+        let mut patch = set(deep, "Source", Variant::String("return 3\n".to_string()));
+        patch.removed.push(deep);
+
+        let fitted = synced
+            .files
+            .fitted(&synced.core.tree, &mut patch, &Fragment::empty());
+
+        assert!(patch.removed.is_empty() && patch.updated.is_empty());
+        assert_eq!(
+            fitted.rejected,
+            [
+                Rejected::Removal { id: deep },
+                Rejected::Set {
+                    id: deep,
+                    property: "Source".to_string()
+                },
+            ]
+        );
+        assert_eq!(fitted.notes.len(), 1);
+
+        let written = added(
+            &mut synced,
+            &format!("{SHARED}.Things"),
+            InstanceBuilder::new("ModuleScript").with_name("New"),
+        );
+        assert!(written.written.is_empty());
+        assert!(!folder.path().join("src/Things/New.luau").exists());
     }
 
     #[test]

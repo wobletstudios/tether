@@ -113,7 +113,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
 
 2. **Validate it.** `Project::parse` strips comments, parses JSON and refuses anything it does not know by name, so a typo fails loudly instead of being ignored.
 
-   - The top level takes `name`, `tree` (required: "a project file needs a `tree`"), `emitLegacyScripts` (default true), `globIgnorePaths` and `syncbackRules.models` (globs, `*` kept within one name). `READ_BUT_UNUSED` (`servePort`, `serveAddress`, `placeId`, `gameId`, `servePlaceIds`, `blockedPlaceIds`, `syncRules`) and any other `syncbackRules` rule give the warning "`<key>` is a Rojo setting tether does not use". A known key of the wrong type is "`<key>` has the wrong kind of value"; any other key is "`<key>` is not a project setting". A missing or empty `name` is the folder's name.
+   - The top level takes `name`, `tree` (required: "a project file needs a `tree`"), `emitLegacyScripts` (default true), `globIgnorePaths`, `syncbackRules.models` (globs, `*` kept within one name) and `syncbackRules.ignoreTrees` (instance paths, `/` trimmed from each end). `READ_BUT_UNUSED` (`servePort`, `serveAddress`, `placeId`, `gameId`, `servePlaceIds`, `blockedPlaceIds`, `syncRules`) and any other `syncbackRules` rule give the warning "`<key>` is a Rojo setting tether does not use". A known key of the wrong type is "`<key>` has the wrong kind of value"; any other key is "`<key>` is not a project setting". A missing or empty `name` is the folder's name.
    - Each object in the tree becomes a [node](#node) (`project::node`), taking `$className`, `$path` (a string, or `{ "optional": string }`), `$properties`, `$attributes` and `$ignoreUnknownInstances`; `$id` gives the Rojo warning; another `$` key is "`<key>` in `<named>` is not a project setting"; any other key holding an object is a child node, and holding anything else is "`<key>` in `<named>` has the wrong kind of value".
    - `without_comments` drops `//` and `/* */` comments outside strings, keeping their newlines so serde's line and column numbers still point at the right place, and drops a comma followed only by whitespace and `}` or `]`. Meta files use the same function.
    - `serde_json` is built with `preserve_order`, so children keep the order the file gives them, and with `float_roundtrip`, so a number reads back as exactly the float written; without it a JSON model's value could read back one step off and be rewritten on every unpack.
@@ -2046,7 +2046,7 @@ heard(number, bytes):
         clients.remove(number)                              # closes the socket after the notice
         return
     if proposal:
-        fitted = files.fitted(core.tree, proposal.patch)
+        fitted = files.fitted(core.tree, proposal.patch, proposal.fragment)
         if proposal.receipt is First and not agrees_to_everything
                 and not commands::agrees_to(files.at_stake(tree, proposal.patch), ...):
             clients.remove(number).notice("error",
@@ -3409,7 +3409,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
    - `stitched` has already moved each piece under the node its `under` names when that is a position, so each new subtree is one `Added`: the piece whose `under` is an id. A carrier's piece has `under` 0 and is added nowhere.
    - A carrier is compared alone, without children ([Comparing the tree with a fragment](#comparing-the-tree-with-a-fragment)). Only the `updated` steps of the result are kept.
 
-9. **`Files::fitted(tree, &mut patch)`** (cli/src/files/write.rs), called by `heard` before acceptance. Removes from the patch what the files cannot hold, and returns `Fitted { rejected, notes }`. The rules are in [What Studio may not change](#what-studio-may-not-change).
+9. **`Files::fitted(tree, &mut patch, &fragment)`** (cli/src/files/write.rs), called by `heard` before acceptance. Removes from the patch what the files cannot hold, and returns `Fitted { rejected, notes }`. The rules are in [What Studio may not change](#what-studio-may-not-change).
 
 10. **`Core::accept(client.origin(), proposal.base, proposal.patch, &mut proposal.fragment)`** ([Accepting a patch](#accepting-a-patch)). `heard` appends `fitted.rejected` to the [accepted](#accepted) result's `rejected`.
 
@@ -3502,7 +3502,7 @@ Invariant: every `change` that `received` processes is answered by exactly one `
 
 #### What Studio may not change
 
-`Files::fitted(tree, patch)` (write.rs) applies these rules in this order. A [pinned](#pinned) instance (`Files::is_pinned`) is one whose recorded [source](#source) has `Form::Project` (a [node](#node) declared in the [project](#project) file without `$path`) or whose path is a `$path` of the project file. A `Json` instance is one read from a JSON model file.
+`Files::fitted(tree, patch, fragment)` (write.rs) applies these rules in this order. First, `leave_ignored_trees` takes out every step inside a tree `syncbackRules.ignoreTrees` lists (`Project::ignored_tree`, matched by whole names on `Tree::names_below_root` joined with `/`; for an addition, the parent's path and the added root's name from the fragment): an addition is dropped, and a move, removal, rename or property edit is dropped and rejected, so Studio is put back. Each such tree gives one note: ``<tree> is in the project's `syncbackRules.ignoreTrees`, so what changed in it is not saved``. A [pinned](#pinned) instance (`Files::is_pinned`) is one whose recorded [source](#source) has `Form::Project` (a [node](#node) declared in the [project](#project) file without `$path`) or whose path is a `$path` of the project file. A `Json` instance is one read from a JSON model file.
 
 ```text
 takes_children(id):                                  # whether the files can hold a new child of id
@@ -3610,7 +3610,7 @@ Its uses are moving a project to tether from files tether cannot read, such as a
 
    An anchor stored as a directory takes its properties into its `init.meta.json` ([Writing files](#writing-files)), where defaults are left out. An anchor declared in the project file without `$path` has no file to take them, so `fitted` refuses them in step 6 and the project file is left as it is.
 
-6. **Fit and ask.** `files.fitted(tree, patch)` takes out what the files cannot hold; each note is printed as `warning: <note>`. The notes say "from Studio", because `fitted` is worded for `serve`. Unless `--yes` was given, `commands::agrees_to` lists the files at stake and asks, with the lead `<FILE> differs from the files, and the place wins.` and, when nobody can be asked, `Pass --yes to allow it.` ([First sync, The confirmation in the terminal](#the-confirmation-in-the-terminal)).
+6. **Fit and ask.** `files.fitted(tree, patch, fragment)` takes out what the files cannot hold; each note is printed as `warning: <note>`. The notes say "from Studio", because `fitted` is worded for `serve`. Unless `--yes` was given, `commands::agrees_to` lists the files at stake and asks, with the lead `<FILE> differs from the files, and the place wins.` and, when nobody can be asked, `Pass --yes to allow it.` ([First sync, The confirmation in the terminal](#the-confirmation-in-the-terminal)).
 
 7. **Apply and write.** `core.accept(Origin::Client(0), revision, patch, fragment)`. The origin is `THE_PLACE_FILE`; the core's authority is Studio and the base is the current revision, so nothing is rejected. Then `files.reflect` queues the writes and `files.write` performs them at once, without the quiet period `serve` waits for. Each write note is printed as `warning: <note>`.
 
@@ -3669,7 +3669,7 @@ Every term of art, defined once and grouped by the system it belongs to.
 
 #### project
 
-The parsed project file (`project.rs` `Project`): its `name` (the folder's name when missing or empty), the canonical path of the `file`, its `folder`, the root `tree` of [nodes](#node), `emit_legacy_scripts` (true unless the file says otherwise), the ignore globs, the `models` globs from `syncbackRules`, and the warnings collected while parsing.
+The parsed project file (`project.rs` `Project`): its `name` (the folder's name when missing or empty), the canonical path of the `file`, its `folder`, the root `tree` of [nodes](#node), `emit_legacy_scripts` (true unless the file says otherwise), the ignore globs, the `models` globs and `ignoreTrees` paths from `syncbackRules`, and the warnings collected while parsing.
 
 #### node
 

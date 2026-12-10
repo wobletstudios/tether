@@ -348,7 +348,9 @@ impl Session<'_> {
                 &proposal.fragment,
                 &self.core.tree,
             );
-            let fitted = self.files.fitted(&self.core.tree, &mut proposal.patch);
+            let fitted =
+                self.files
+                    .fitted(&self.core.tree, &mut proposal.patch, &proposal.fragment);
             let is_the_first_sync = matches!(proposal.receipt, Receipt::First(_));
             if is_the_first_sync
                 && !self.agrees_to_everything

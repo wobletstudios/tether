@@ -29,6 +29,7 @@ pub struct Project {
     pub warnings: Vec<String>,
     ignored: GlobSet,
     models: GlobSet,
+    ignored_trees: Vec<String>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -89,6 +90,7 @@ impl Project {
             warnings: Vec::new(),
             ignored: GlobSet::empty(),
             models: GlobSet::empty(),
+            ignored_trees: Vec::new(),
             folder,
         };
         let mut has_tree = false;
@@ -121,9 +123,22 @@ impl Project {
                                     },
                                 )?;
                             }
-                            ("models", _) => {
-                                return Err("`syncbackRules.models` has the wrong kind of value"
-                                    .to_string());
+                            ("ignoreTrees", Value::Array(trees)) => {
+                                project.ignored_trees = trees
+                                    .iter()
+                                    .map(|tree| {
+                                        tree.as_str()
+                                            .map(|tree| tree.trim_matches('/').to_string())
+                                            .ok_or_else(|| {
+                                                "syncbackRules.ignoreTrees holds text".to_string()
+                                            })
+                                    })
+                                    .collect::<Result<_, _>>()?;
+                            }
+                            (rule @ ("models" | "ignoreTrees"), _) => {
+                                return Err(format!(
+                                    "`syncbackRules.{rule}` has the wrong kind of value"
+                                ));
                             }
                             (rule, _) => project.warnings.push(format!(
                                 "`syncbackRules.{rule}` is a Rojo setting tether does not use"
@@ -172,6 +187,20 @@ impl Project {
 
     pub fn is_one_model(&self, instance_path: &str) -> bool {
         self.models.is_match(instance_path)
+    }
+
+    /// The tree `syncbackRules.ignoreTrees` lists that holds an instance, named by its path below
+    /// the root with `/` between names: the tree itself or anything below it, matched by whole
+    /// names, so `Packages` does not hold `PackagesOld`.
+    pub fn ignored_tree(&self, instance_path: &str) -> Option<&str> {
+        self.ignored_trees
+            .iter()
+            .find(|tree| {
+                instance_path
+                    .strip_prefix(tree.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+            .map(String::as_str)
     }
 
     pub fn is_a_place(&self) -> bool {
@@ -467,7 +496,7 @@ pub mod tests {
         let project = parsed(
             r#"{
                 "syncbackRules": {
-                    "ignoreTrees": ["Teams"],
+                    "ignoreProperties": { "Part": ["Color"] },
                     "models": ["ServerStorage/Cutscenes/*/FX", "Workspace/Map/**"]
                 },
                 "tree": {}
@@ -480,11 +509,39 @@ pub mod tests {
         assert!(project.is_one_model("Workspace/Map/Trees/Oak"));
         assert_eq!(
             project.warnings,
-            ["`syncbackRules.ignoreTrees` is a Rojo setting tether does not use"]
+            ["`syncbackRules.ignoreProperties` is a Rojo setting tether does not use"]
         );
         assert_eq!(
             refusal(r#"{ "syncbackRules": { "models": "Workspace" }, "tree": {} }"#),
             "`syncbackRules.models` has the wrong kind of value"
+        );
+    }
+
+    #[test]
+    fn an_ignored_tree_holds_itself_and_what_is_below_it_by_whole_names() {
+        let project = parsed(
+            r#"{ "syncbackRules": { "ignoreTrees": ["ReplicatedStorage/Packages/"] }, "tree": {} }"#,
+        );
+
+        assert_eq!(
+            project.ignored_tree("ReplicatedStorage/Packages"),
+            Some("ReplicatedStorage/Packages")
+        );
+        assert!(
+            project
+                .ignored_tree("ReplicatedStorage/Packages/Promise/lib")
+                .is_some()
+        );
+        assert!(
+            project
+                .ignored_tree("ReplicatedStorage/PackagesOld")
+                .is_none()
+        );
+        assert!(project.ignored_tree("ReplicatedStorage").is_none());
+        assert!(project.warnings.is_empty());
+        assert_eq!(
+            refusal(r#"{ "syncbackRules": { "ignoreTrees": "Teams" }, "tree": {} }"#),
+            "`syncbackRules.ignoreTrees` has the wrong kind of value"
         );
     }
 
