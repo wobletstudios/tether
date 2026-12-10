@@ -1023,7 +1023,7 @@ write(tree, revision):
     wanted = {}; folders = {}; stale = queue.doomed
 
     anchors = [id in queue.whole if tree.holds(id)], sorted by id
-    outermost = [a in anchors if no other anchor contains a]
+    outermost = [a in anchors if no other anchor contains a], sorted by name
     for anchor in outermost:
         placed = layout(tree, queue.renamed).standing(anchor)
                  or note "<path> has no folder to be saved in"; continue
@@ -1206,6 +1206,7 @@ alone(id):                                     # an alone owner
 - A kept stem: an instance keeps its recorded stem when its recorded source is not `Form::Project`, lies directly in the folder being laid out, is not in `queue.renamed`, and is not pinned. So a file keeps its name until its instance is renamed or moves to another folder, even if its name would now give another stem.
 - A new stem is `names::stem(name)` ([Names and stems](#names-and-stems)), then numbered by `names::among(stem, taken)`: the stem itself if no taken stem equals it ignoring ASCII case, otherwise the first of `stem.__2`, `stem.__3`, … that is free. `names::stem` turns a final `.__N` in a name into `___N`, so a `.__N` suffix only ever comes from numbering.
 - Kept stems are claimed first, so a new sibling never takes an existing file's name.
+- New stems are given in the order of the siblings' names by their bytes, and the write takes its outermost [whole anchors](#whole-anchor) in the same order, so of two names differing only in case (`Ground3`, `ground3`) the same one is numbered whatever order the place holds them in.
 - A renamed instance whose new name gives the same stem keeps the same source; it is still [touched](#touched), so the new name reaches a meta file's `name` and a model file's stored name.
 
 #### What each form writes

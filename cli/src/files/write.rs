@@ -340,7 +340,7 @@ impl Files<'_> {
             .filter(|&id| tree.holds(id))
             .collect();
         anchors.sort_unstable();
-        let outermost: Vec<Id> = anchors
+        let mut outermost: Vec<Id> = anchors
             .iter()
             .copied()
             .filter(|&anchor| {
@@ -349,6 +349,7 @@ impl Files<'_> {
                     .any(|&other| other != anchor && tree.is_within(anchor, other))
             })
             .collect();
+        outermost.sort_by_cached_key(|&anchor| tree.instance(anchor).map(|it| it.name.clone()));
 
         for &anchor in &outermost {
             let Some(placed) = self.layout(tree, &queue.renamed).standing(anchor) else {

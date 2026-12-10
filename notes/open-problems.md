@@ -30,10 +30,6 @@ How each was established:
 
 **Reproduced**, by building AnimeExpeditions, emptying its `Source/DataModel` and unpacking the build: 561 model files came back with other `Rojo_Id` and `Rojo_Target_<Property>` values. A link takes its id from the file it replaces; with no file there, the writer gives a new one. The cause is from the walkthroughs, not read again in the code. A stable id, such as one made from the target's path, would make the files the same whatever is on disk.
 
-### 19. Siblings whose names differ only in case can swap their file suffixes
-
-**Reproduced** the same way: `Ground3` and `ground3` under `MaterialService/SchoolGrounds` and `MaterialService/SpiritCity`, and `Bird` and `BIRD` under an `Enel/Skill1/Meshes` folder, traded `.__2`. On a file system that ignores case they share a stem, and the suffixes follow the place's order of the children, which only the files on disk otherwise hold steady. Numbering them by something the instances keep, such as their exact names, would make it stable.
-
 ### 20. An unpack into an emptied folder leaves out `StarterCharacterScripts`
 
 **Reproduced** the same way: `StarterPlayer/StarterCharacterScripts.model.json` was not written again. `StarterCharacterScripts` is among the classes `place::walk` never syncs, so its file lasts only as long as nobody deletes it. Whether its properties matter has not been checked.

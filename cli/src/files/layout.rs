@@ -98,25 +98,40 @@ impl Layout<'_> {
 
     fn within(&self, parent: Id, folder: &Path) -> Vec<Placed> {
         let children = self.tree.children(parent);
-        let kept: Vec<Option<String>> = children
+        let mut stems: HashMap<Id, String> = children
             .iter()
-            .map(|&child| self.kept_stem(child, folder))
+            .filter_map(|&child| Some((child, self.kept_stem(child, folder)?)))
             .collect();
-        let mut taken: Vec<String> = kept.iter().flatten().cloned().collect();
-        let mut placed = Vec::new();
-        for (&child, kept) in children.iter().zip(kept) {
-            if self.is_pinned(child) {
-                placed.extend(self.kept(child));
-                continue;
-            }
-            let stem = kept.unwrap_or_else(|| {
+        let mut taken: Vec<String> = stems.values().cloned().collect();
+        for child in self.in_name_order(&children) {
+            if !stems.contains_key(&child) && !self.is_pinned(child) {
                 let stem = self.stem(child, folder, &taken);
                 taken.push(stem.clone());
-                stem
-            });
-            placed.extend(self.placed(child, folder, &stem));
+                stems.insert(child, stem);
+            }
+        }
+        let mut placed = Vec::new();
+        for child in children {
+            if self.is_pinned(child) {
+                placed.extend(self.kept(child));
+            } else {
+                placed.extend(self.placed(child, folder, &stems[&child]));
+            }
         }
         placed
+    }
+
+    /// Siblings ordered by their names' bytes, so that of names differing only in case the same
+    /// one is numbered whatever order the place holds them in.
+    fn in_name_order(&self, siblings: &[Id]) -> Vec<Id> {
+        let name = |id: &Id| {
+            self.tree
+                .instance(*id)
+                .map(|instance| instance.name.clone())
+        };
+        let mut ordered = siblings.to_vec();
+        ordered.sort_by_cached_key(name);
+        ordered
     }
 
     fn placed(&self, id: Id, folder: &Path, stem: &str) -> Vec<Placed> {
@@ -493,6 +508,22 @@ mod tests {
         assert_eq!(
             holding(LONGEST_JSON_MODEL),
             [("Car.rbxm".to_string(), Form::Model, false)]
+        );
+    }
+
+    #[test]
+    fn of_names_differing_only_in_case_the_one_first_by_its_bytes_is_unnumbered() {
+        let placed = laid_out(
+            InstanceBuilder::new("Folder")
+                .with_name("Things")
+                .with_child(InstanceBuilder::new("Part").with_name("maths"))
+                .with_child(module("Maths")),
+        );
+
+        let paths: Vec<&str> = placed.iter().map(|placed| placed.0.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["Things", "Things/maths.__2.model.json", "Things/Maths.luau"]
         );
     }
 
