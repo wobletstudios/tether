@@ -113,7 +113,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
 
 2. **Validate it.** `Project::parse` strips comments, parses JSON and refuses anything it does not know by name, so a typo fails loudly instead of being ignored.
 
-   - The top level takes `name`, `tree` (required: "a project file needs a `tree`"), `emitLegacyScripts` (default true), `globIgnorePaths` and `syncbackRules.models` (globs, `*` kept within one name). `READ_BUT_UNUSED` (`servePort`, `serveAddress`, `placeId`, `gameId`, `servePlaceIds`, `blockedPlaceIds`, `syncRules`) and any other `syncbackRules` rule give the warning "`<key>` is a Rojo setting tether does not use". A known key of the wrong type is "`<key>` has the wrong kind of value"; any other key is "`<key>` is not a project setting". A missing or empty `name` is the folder's name.
+   - The top level takes `name`, `tree` (required: "a project file needs a `tree`"), `emitLegacyScripts` (default true), `globIgnorePaths`, `syncbackRules.models` (globs, `*` kept within one name) and `syncbackRules.ignoreTrees` (instance paths, `/` trimmed from each end). `READ_BUT_UNUSED` (`servePort`, `serveAddress`, `placeId`, `gameId`, `servePlaceIds`, `blockedPlaceIds`, `syncRules`) and any other `syncbackRules` rule give the warning "`<key>` is a Rojo setting tether does not use". A known key of the wrong type is "`<key>` has the wrong kind of value"; any other key is "`<key>` is not a project setting". A missing or empty `name` is the folder's name.
    - Each object in the tree becomes a [node](#node) (`project::node`), taking `$className`, `$path` (a string, or `{ "optional": string }`), `$properties`, `$attributes` and `$ignoreUnknownInstances`; `$id` gives the Rojo warning; another `$` key is "`<key>` in `<named>` is not a project setting"; any other key holding an object is a child node, and holding anything else is "`<key>` in `<named>` has the wrong kind of value".
    - `without_comments` drops `//` and `/* */` comments outside strings, keeping their newlines so serde's line and column numbers still point at the right place, and drops a comma followed only by whitespace and `}` or `]`. Meta files use the same function.
    - `serde_json` is built with `preserve_order`, so children keep the order the file gives them, and with `float_roundtrip`, so a number reads back as exactly the float written; without it a JSON model's value could read back one step off and be rewritten on every unpack.
@@ -419,6 +419,7 @@ binary::read(bytes):
         attempt = rbx_binary deserialize current with database()
         if Ok(dom):
             read_attribute_text_as_text(dom)
+            without_remade_on_load(dom)
             return Read { dom, lost }
         named = Class.Property from "Type mismatch: Property <Class>.<Property> should be ..."
         if the refusal has another wording: return it as the error
@@ -437,6 +438,7 @@ binary::read(bytes):
   2. [Strip](#stripped) it, when the same property is refused again after being forgotten: `strip` adds it to `REMEMBERED.stripped`, and `without` rebuilds the file uncompressed without the PROP chunk of that class and property (matched by stored or canonical name), recording `Lost { why: Refused }` for each chunk removed.
 - **Process-wide memory.** `REMEMBERED` is a static `Mutex`. Every later read in the same process, including the other files of the same read running in parallel and every reread while serving, starts with the forgotten database and strips the stripped properties before the first attempt.
 - **Attribute text.** `read_attribute_text_as_text` turns each attribute held as `BinaryString` into `String` when its bytes are valid UTF-8.
+- **What Studio remakes on load.** `without_remade_on_load` removes every property `values::is_remade_on_load` names (`values::REMADE_ON_LOAD`): the physics caches Studio saves with each `BasePart` and computes again from its shape, and `UniqueId` and `HistoryId`, which Studio gives every instance lacking one. The reflection database does not know the caches, so nothing else leaves them out. rbx_dom_weak gives every repeated nil `UniqueId` a random one as it reads, so keeping the ids would write random values into a file each time it is rewritten; Rojo's builds never held them. `json_model::read` skips them too, so a JSON model that holds them reads the same as one that does not, and nothing that reads the project or a place ever holds them.
 - **What is recorded.** Each `Lost { class, property, why }` reaches `Files::lost` paired with the file it came from; `Lost::says` words it as `<Class>.<property> is saved as type 0x<id>, which this tether cannot read` or `<Class>.<property> is saved in a form this tether cannot read`. `model::read` (and `binary::fragment`, for what Studio or a place file sends) also marks every instance of that class with the property as one of its [unknown properties](#unknown-properties); the tree never sets those from a patch. `build` prints the lost list and `--strict` fails on it ([`tether build`](#tether-build)).
 
 Other failures are plain errors: "not a Roblox binary file" (wrong magic or shorter than the 32-byte header), "the file ends inside a chunk", "<chunk name> chunk: <decompression error>", "a property belongs to a class the file never lists".
@@ -889,8 +891,9 @@ same(ours, theirs):
 
 agree(class, property, ours, theirs):                       # core/values.rs
     never compared (the class is_a the listed one)          -> same
-        Instance: ScriptGuid, SerializedOverrides, ExplorerIconContent, UniqueId, HistoryId
+        Instance: ScriptGuid, SerializedOverrides, ExplorerIconContent
         MaterialVariant: TexturePackContent                 # Studio regenerates it
+        and everything values::is_remade_on_load names      # never read, so never present
     (value, value)                    -> values::same
     one side absent                   -> same when the property is filled by the engine
                                          (WorldPivotData on a Model), when the present value is
@@ -1020,7 +1023,7 @@ write(tree, revision):
     wanted = {}; folders = {}; stale = queue.doomed
 
     anchors = [id in queue.whole if tree.holds(id)], sorted by id
-    outermost = [a in anchors if no other anchor contains a]
+    outermost = [a in anchors if no other anchor contains a], sorted by name
     for anchor in outermost:
         placed = layout(tree, queue.renamed).standing(anchor)
                  or note "<path> has no folder to be saved in"; continue
@@ -1203,6 +1206,7 @@ alone(id):                                     # an alone owner
 - A kept stem: an instance keeps its recorded stem when its recorded source is not `Form::Project`, lies directly in the folder being laid out, is not in `queue.renamed`, and is not pinned. So a file keeps its name until its instance is renamed or moves to another folder, even if its name would now give another stem.
 - A new stem is `names::stem(name)` ([Names and stems](#names-and-stems)), then numbered by `names::among(stem, taken)`: the stem itself if no taken stem equals it ignoring ASCII case, otherwise the first of `stem.__2`, `stem.__3`, … that is free. `names::stem` turns a final `.__N` in a name into `___N`, so a `.__N` suffix only ever comes from numbering.
 - Kept stems are claimed first, so a new sibling never takes an existing file's name.
+- New stems are given in the order of the siblings' names by their bytes, and the write takes its outermost [whole anchors](#whole-anchor) in the same order, so of two names differing only in case (`Ground3`, `ground3`) the same one is numbered whatever order the place holds them in.
 - A renamed instance whose new name gives the same stem keeps the same source; it is still [touched](#touched), so the new name reaches a meta file's `name` and a model file's stored name.
 
 #### What each form writes
@@ -1274,7 +1278,7 @@ model part of wanted(placed, edits):
 
 - `model::written` serializes one root with LZ4 compression (`Packing::Compressed`).
 - `links::point` removes the reference property and adds the attribute `Rojo_Target_<Property> = <link>`; `links::mark` adds `Rojo_Id = <link>`. Reading turns both back into a reference ([Links](#links)).
-- `link_for(target)` returns the target's existing link, or makes one from the target's tree referent as text, records it, and pushes the target to `newly_linked`, so that the end of `write` rewrites the target's owner with its `Rojo_Id`.
+- `link_for(target)` returns the target's existing link, or makes one: the first 16 bytes of the SHA-1, as hex, of where the target stands below the root (each name with its place among siblings of that name) and a number, the lowest whose id no other instance holds yet. Unpacking one place therefore always gives the same ids. It records the link, and pushes the target to `newly_linked`, so that the end of `write` rewrites the target's owner with its `Rojo_Id`.
 - A nested model's references to its own children leave its file (it holds the instance alone), so they always become links.
 - The in-place patch is tried only for a model that holds unknown properties; a link written into the file would need more than a patch, hence the first refusal. Any other model is rewritten from the tree.
 - The rewrite note goes to the terminal and to every live window (see [Notes](#studio-to-files-notes)).
@@ -2046,7 +2050,7 @@ heard(number, bytes):
         clients.remove(number)                              # closes the socket after the notice
         return
     if proposal:
-        fitted = files.fitted(core.tree, proposal.patch)
+        fitted = files.fitted(core.tree, proposal.patch, proposal.fragment)
         if proposal.receipt is First and not agrees_to_everything
                 and not commands::agrees_to(files.at_stake(tree, proposal.patch), ...):
             clients.remove(number).notice("error",
@@ -3412,7 +3416,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
    - `stitched` has already moved each piece under the node its `under` names when that is a position, so each new subtree is one `Added`: the piece whose `under` is an id. A carrier's piece has `under` 0 and is added nowhere.
    - A carrier is compared alone, without children ([Comparing the tree with a fragment](#comparing-the-tree-with-a-fragment)). Only the `updated` steps of the result are kept.
 
-9. **`Files::fitted(tree, &mut patch)`** (cli/src/files/write.rs), called by `heard` before acceptance. Removes from the patch what the files cannot hold, and returns `Fitted { rejected, notes }`. The rules are in [What Studio may not change](#what-studio-may-not-change).
+9. **`Files::fitted(tree, &mut patch, &fragment)`** (cli/src/files/write.rs), called by `heard` before acceptance. Removes from the patch what the files cannot hold, and returns `Fitted { rejected, notes }`. The rules are in [What Studio may not change](#what-studio-may-not-change).
 
 10. **`Core::accept(client.origin(), proposal.base, proposal.patch, &mut proposal.fragment)`** ([Accepting a patch](#accepting-a-patch)). `heard` appends `fitted.rejected` to the [accepted](#accepted) result's `rejected`.
 
@@ -3505,7 +3509,7 @@ Invariant: every `change` that `received` processes is answered by exactly one `
 
 #### What Studio may not change
 
-`Files::fitted(tree, patch)` (write.rs) applies these rules in this order. A [pinned](#pinned) instance (`Files::is_pinned`) is one whose recorded [source](#source) has `Form::Project` (a [node](#node) declared in the [project](#project) file without `$path`) or whose path is a `$path` of the project file. A `Json` instance is one read from a JSON model file.
+`Files::fitted(tree, patch, fragment)` (write.rs) applies these rules in this order. First, `leave_ignored_trees` takes out every step inside a tree `syncbackRules.ignoreTrees` lists (`Project::ignored_tree`, matched by whole names on `Tree::names_below_root` joined with `/`; for an addition, the parent's path and the added root's name from the fragment): an addition is dropped, and a move, removal, rename or property edit is dropped and rejected, so Studio is put back. Each such tree gives one note: ``<tree> is in the project's `syncbackRules.ignoreTrees`, so what changed in it is not saved``. A [pinned](#pinned) instance (`Files::is_pinned`) is one whose recorded [source](#source) has `Form::Project` (a [node](#node) declared in the [project](#project) file without `$path`) or whose path is a `$path` of the project file. A `Json` instance is one read from a JSON model file.
 
 ```text
 takes_children(id):                                  # whether the files can hold a new child of id
@@ -3613,7 +3617,7 @@ Its uses are moving a project to tether from files tether cannot read, such as a
 
    An anchor stored as a directory takes its properties into its `init.meta.json` ([Writing files](#writing-files)), where defaults are left out. An anchor declared in the project file without `$path` has no file to take them, so `fitted` refuses them in step 6 and the project file is left as it is.
 
-6. **Fit and ask.** `files.fitted(tree, patch)` takes out what the files cannot hold; each note is printed as `warning: <note>`. The notes say "from Studio", because `fitted` is worded for `serve`. Unless `--yes` was given, `commands::agrees_to` lists the files at stake and asks, with the lead `<FILE> differs from the files, and the place wins.` and, when nobody can be asked, `Pass --yes to allow it.` ([First sync, The confirmation in the terminal](#the-confirmation-in-the-terminal)).
+6. **Fit and ask.** `files.fitted(tree, patch, fragment)` takes out what the files cannot hold; each note is printed as `warning: <note>`. The notes say "from Studio", because `fitted` is worded for `serve`. Unless `--yes` was given, `commands::agrees_to` lists the files at stake and asks, with the lead `<FILE> differs from the files, and the place wins.` and, when nobody can be asked, `Pass --yes to allow it.` ([First sync, The confirmation in the terminal](#the-confirmation-in-the-terminal)).
 
 7. **Apply and write.** `core.accept(Origin::Client(0), revision, patch, fragment)`. The origin is `THE_PLACE_FILE`; the core's authority is Studio and the base is the current revision, so nothing is rejected. Then `files.reflect` queues the writes and `files.write` performs them at once, without the quiet period `serve` waits for. Each write note is printed as `warning: <note>`.
 
@@ -3672,7 +3676,7 @@ Every term of art, defined once and grouped by the system it belongs to.
 
 #### project
 
-The parsed project file (`project.rs` `Project`): its `name` (the folder's name when missing or empty), the canonical path of the `file`, its `folder`, the root `tree` of [nodes](#node), `emit_legacy_scripts` (true unless the file says otherwise), the ignore globs, the `models` globs from `syncbackRules`, and the warnings collected while parsing.
+The parsed project file (`project.rs` `Project`): its `name` (the folder's name when missing or empty), the canonical path of the `file`, its `folder`, the root `tree` of [nodes](#node), `emit_legacy_scripts` (true unless the file says otherwise), the ignore globs, the `models` globs and `ignoreTrees` paths from `syncbackRules`, and the warnings collected while parsing.
 
 #### node
 

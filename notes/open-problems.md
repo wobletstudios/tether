@@ -18,6 +18,18 @@ How each was established:
 
 **Reported.** `takes_children` allows additions under a `$path` that is a `.rbxm`, and `Layout::kept` keeps a pinned source as it is, so the file stays one model with the script inside. The repo's README states this as behaviour. Whether it should instead be refused, like other additions the files cannot hold, is undecided.
 
+### 15. A part scaled very slightly off an axis is built unscaled
+
+**Reproduced.** Studio saves some axis-aligned parts with a rotation scaled just off one, such as `0.9999967` on the diagonal. `tether build` writes it as exactly `1.0`, so a later unpack of Studio's save rewrites the file. The cause is in rbx-dom: `Matrix3::to_basic_rotation_id` (rbx_types 3.1.0) accepts a matrix within `approx_unit_or_zero`'s tolerance as a basic rotation, and rbx-binary then writes only the rotation's id. The fix belongs in rbx-dom: match a basic rotation exactly, as Studio does.
+
+### 16. `Terrain.VoxelGridAssetContentMap` cannot be read
+
+**Reproduced.** Studio saves it as type `0x23`, which rbx-binary 3.0.1, the newest, does not decode, so it is lost on every read of a place that holds it (see "Model files that are newer than tether" in the README). The fix is support for the type in rbx-dom.
+
+### 21. A few model files differ after a rewrite from nothing for reasons not found
+
+**Reported**, by building AnimeExpeditions, emptying its `Source/DataModel`, unpacking the build, and comparing every model file with the one before by instance path. About 20 files differ in `Humanoid` and part properties. They may be same-named siblings that the comparison, which matches instances by class, name and position among same-named siblings, paired the wrong way round.
+
 ## Feedback that is missing or misleading
 
 ### 5. An instance added where the files take no children stays in Studio

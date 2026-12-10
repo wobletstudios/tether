@@ -3,6 +3,7 @@
 //! target's `id`; one that leaves the file is a link attribute, as in a model file.
 
 use super::meta;
+use crate::core::values;
 use crate::files::{json, names};
 use crate::project::without_comments;
 use crate::reflection;
@@ -211,6 +212,9 @@ fn built(
         .with_name(&named);
     for (property, written) in properties.into_iter().flatten() {
         let property = reflection::canonical_name(class, property);
+        if values::is_remade_on_load(class, property) {
+            continue;
+        }
         let value = match written {
             Value::Object(pointer) if pointer.len() == 1 && pointer.contains_key(REF) => {
                 let Some(Value::String(id)) = pointer.get(REF) else {
@@ -294,6 +298,21 @@ pub mod tests {
             .and_then(|name| name.to_str()?.strip_suffix(ENDING))
             .unwrap_or_default();
         WeakDom::new(read(&std::fs::read(path).unwrap(), stem).unwrap().root)
+    }
+
+    #[test]
+    fn what_studio_remakes_on_load_is_left_out() {
+        let read = read(
+            br#"{ "className": "Part", "properties": { "UnscaledVolume": { "Float32": 2.0 }, "HistoryId": { "UniqueId": "00000000000000000000000000000000" }, "Anchored": true } }"#,
+            "Wheel",
+        )
+        .unwrap();
+        let wheel = WeakDom::new(read.root);
+
+        let properties = &wheel.root().properties;
+        assert!(!properties.contains_key(&"UnscaledVolume".into()));
+        assert!(!properties.contains_key(&"HistoryId".into()));
+        assert!(properties.contains_key(&"Anchored".into()));
     }
 
     fn kart() -> WeakDom {

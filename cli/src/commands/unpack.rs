@@ -69,7 +69,7 @@ pub fn unpack(arguments: &Unpack) -> Result<(), String> {
         held_exactly(&core.tree, &fragment, &mut difference);
     }
     let mut patch = difference.toward_tree(&core.tree, &mut fragment);
-    let fitted = files.fitted(&core.tree, &mut patch);
+    let fitted = files.fitted(&core.tree, &mut patch, &fragment);
     for note in &fitted.notes {
         eprintln!("warning: {note}");
     }
@@ -481,6 +481,95 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_place_differing_from_the_files_only_in_derived_caches_writes_nothing() {
+        let folder = laid_out(&[(
+            "src/Wheel.model.json",
+            br#"{ "className": "Part", "properties": { "Anchored": true } }"#,
+        )]);
+        let project = project(&folder, PROJECT);
+        let before = fs::read(folder.path().join("src/Wheel.model.json")).unwrap();
+
+        unpack(&Unpack {
+            project: project.file.clone(),
+            input: saved(
+                InstanceBuilder::new("DataModel").with_child(
+                    InstanceBuilder::new("ReplicatedStorage").with_child(
+                        InstanceBuilder::new("Part")
+                            .with_name("Wheel")
+                            .with_property("Anchored", true)
+                            .with_property("UnscaledVolume", 2.0f32),
+                    ),
+                ),
+                &folder,
+            ),
+            yes: true,
+            services_only: false,
+            exact: true,
+        })
+        .unwrap();
+
+        assert_eq!(
+            fs::read(folder.path().join("src/Wheel.model.json")).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn an_exact_unpack_writes_and_deletes_nothing_in_an_ignored_tree() {
+        let folder = laid_out(&[
+            ("src/Packages/Promise.lua", b"return 'kept'\n"),
+            ("src/Packages/Gone.lua", b"return 1\n"),
+        ]);
+        let ignoring = PROJECT.replacen(
+            '{',
+            r#"{ "syncbackRules": { "ignoreTrees": ["ReplicatedStorage/Packages"] },"#,
+            1,
+        );
+        let project = project(&folder, &ignoring);
+        let module = |name: &str, source: &str| {
+            InstanceBuilder::new("ModuleScript")
+                .with_name(name)
+                .with_property("Source", source)
+        };
+        unpack(&Unpack {
+            project: project.file.clone(),
+            input: saved(
+                InstanceBuilder::new("DataModel").with_child(
+                    InstanceBuilder::new("ReplicatedStorage")
+                        .with_child(module("Maths", "return 9\n"))
+                        .with_child(
+                            InstanceBuilder::new("Folder")
+                                .with_name("Packages")
+                                .with_child(module("Promise", "return 'changed'\n"))
+                                .with_child(module("Added", "return 2\n")),
+                        )
+                        .with_child(
+                            InstanceBuilder::new("Folder")
+                                .with_name("PackagesOld")
+                                .with_child(module("Old", "return 3\n")),
+                        ),
+                ),
+                &folder,
+            ),
+            yes: true,
+            services_only: false,
+            exact: true,
+        })
+        .unwrap();
+
+        let at = |path: &str| folder.path().join(path);
+        assert_eq!(
+            fs::read_to_string(at("src/Packages/Promise.lua")).unwrap(),
+            "return 'kept'\n"
+        );
+        assert!(at("src/Packages/Gone.lua").is_file());
+        assert!(!at("src/Packages/Promise.luau").exists());
+        assert!(!at("src/Packages/Added.luau").exists());
+        assert!(at("src/Maths.luau").is_file());
+        assert!(at("src/PackagesOld/Old.luau").is_file());
+    }
+
     fn linked(name: &str, value: &str) -> Attributes {
         Attributes::new().with(name, Variant::String(value.to_string()))
     }
@@ -710,6 +799,73 @@ mod tests {
         unpack(&arguments).unwrap();
 
         assert_eq!(fs::read_to_string(&project.file).unwrap(), text);
+    }
+
+    /// Every file below `src`, by its path there.
+    fn written_below_src(folder: &tempfile::TempDir) -> Vec<(PathBuf, Vec<u8>)> {
+        let src = folder.path().join("src");
+        let mut written = Vec::new();
+        let mut waiting = vec![src.clone()];
+        while let Some(at) = waiting.pop() {
+            for entry in fs::read_dir(at).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    waiting.push(path);
+                } else {
+                    let bytes = fs::read(&path).unwrap();
+                    written.push((path.strip_prefix(&src).unwrap().to_path_buf(), bytes));
+                }
+            }
+        }
+        written.sort();
+        written
+    }
+
+    #[test]
+    fn unpacking_one_place_into_empty_folders_writes_the_same_files() {
+        let place = || {
+            let nil = || Variant::UniqueId(rbx_dom_weak::types::UniqueId::nil());
+            let wheel = InstanceBuilder::new("Part")
+                .with_name("Wheel")
+                .with_property("UniqueId", nil());
+            let points = InstanceBuilder::new("ObjectValue")
+                .with_name("Points")
+                .with_property("Value", wheel.referent());
+            InstanceBuilder::new("DataModel").with_child(
+                InstanceBuilder::new("ReplicatedStorage")
+                    .with_child(
+                        InstanceBuilder::new("Model")
+                            .with_name("car")
+                            .with_property("UniqueId", nil())
+                            .with_child(wheel)
+                            .with_child(
+                                InstanceBuilder::new("Script")
+                                    .with_name("Drives")
+                                    .with_property("Source", "print('vroom')\n"),
+                            ),
+                    )
+                    .with_child(
+                        InstanceBuilder::new("Model")
+                            .with_name("Car")
+                            .with_property("UniqueId", nil()),
+                    )
+                    .with_child(points),
+            )
+        };
+        let once = laid_out(&[("src/.gitkeep", b"")]);
+        let again = laid_out(&[("src/.gitkeep", b"")]);
+
+        unpacked(&once, place());
+        unpacked(&again, place());
+
+        let written = written_below_src(&once);
+        assert!(
+            written
+                .iter()
+                .any(|(path, _)| path.ends_with("Car.model.json")),
+            "{written:?}"
+        );
+        assert_eq!(written, written_below_src(&again));
     }
 
     #[test]
