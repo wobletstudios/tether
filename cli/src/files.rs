@@ -562,7 +562,8 @@ impl Files<'_> {
     /// Keeps of a reread's difference only what the disk changed. The tree runs ahead of the
     /// disk for whatever tether has yet to write, so a difference in files unchanged since tether
     /// last read or wrote them is the disk lagging behind, not an edit, and an instance tether
-    /// has written no file for is not missing from the disk.
+    /// has written no file for is not missing from the disk. An instance the tree lacks is judged
+    /// by every file below it too, since a plain folder has no file of its own to have changed.
     fn keep_what_the_disk_changed(
         &self,
         tree: &Tree,
@@ -587,9 +588,10 @@ impl Files<'_> {
         difference
             .differing
             .retain(|differing| found.holder(fragment, differing.node).is_none_or(changed));
-        difference
-            .extra
-            .retain(|extra| found.holder(fragment, extra.root).is_none_or(changed));
+        difference.extra.retain(|extra| {
+            found.holder(fragment, extra.root).is_none_or(changed)
+                || found.held_below(fragment, extra.root).any(changed)
+        });
     }
 
     /// Where tether last read or wrote an instance, if it has.
@@ -685,6 +687,15 @@ impl<'a> Found<'a> {
             }
             at = fragment.dom.get_by_ref(at.parent())?;
         }
+    }
+
+    /// The sources of the nodes below a node that have files or folders of their own.
+    fn held_below(&self, fragment: &Fragment, node: Ref) -> impl Iterator<Item = &'a Source> {
+        fragment
+            .subtree(node)
+            .into_iter()
+            .skip(1)
+            .filter_map(|below| self.sources.get(&below).copied())
     }
 }
 
@@ -1096,6 +1107,175 @@ pub mod tests {
         let applied = synced.touch(&folder, &["src/ui/deep/Button.luau"]);
         assert_eq!(applied.len(), 1);
         assert_eq!(applied[0].updated[0].properties, [Ustr::from("Source")]);
+    }
+
+    /// Checks that `Lib` holds a folder `Presets` with its module `A`.
+    fn a_folder_of_presets_took_the_place_of(synced: &Synced) {
+        let tree = &synced.core.tree;
+        assert_eq!(
+            tree.instance(named(tree, &format!("{SHARED}.Lib.Presets")))
+                .unwrap()
+                .class,
+            "Folder"
+        );
+        assert_eq!(
+            tree.instance(named(tree, &format!("{SHARED}.Lib.Presets.A")))
+                .unwrap()
+                .class,
+            "ModuleScript"
+        );
+    }
+
+    #[test]
+    fn a_folder_replaces_a_module_of_the_same_name_in_one_batch() {
+        let folder = laid_out(&[
+            ("src/Lib/init.luau", b"return 1"),
+            ("src/Lib/Presets.luau", b"return {}"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        fs::remove_file(folder.path().join("src/Lib/Presets.luau")).unwrap();
+        write(&folder, "src/Lib/Presets/A.luau", b"return {}");
+        synced.touch(
+            &folder,
+            &[
+                "src/Lib/Presets.luau",
+                "src/Lib/Presets",
+                "src/Lib/Presets/A.luau",
+            ],
+        );
+
+        a_folder_of_presets_took_the_place_of(&synced);
+    }
+
+    #[test]
+    fn a_folder_replaces_a_module_of_the_same_name_after_the_module_went() {
+        let folder = laid_out(&[
+            ("src/Lib/init.luau", b"return 1"),
+            ("src/Lib/Presets.luau", b"return {}"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        fs::remove_file(folder.path().join("src/Lib/Presets.luau")).unwrap();
+        synced.touch(&folder, &["src/Lib/Presets.luau"]);
+        write(&folder, "src/Lib/Presets/A.luau", b"return {}");
+        synced.touch(&folder, &["src/Lib/Presets", "src/Lib/Presets/A.luau"]);
+
+        a_folder_of_presets_took_the_place_of(&synced);
+    }
+
+    #[test]
+    fn a_folder_replaces_a_module_of_the_same_name_and_is_filled_later() {
+        let folder = laid_out(&[
+            ("src/Lib/init.luau", b"return 1"),
+            ("src/Lib/Presets.luau", b"return {}"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        fs::remove_file(folder.path().join("src/Lib/Presets.luau")).unwrap();
+        fs::create_dir(folder.path().join("src/Lib/Presets")).unwrap();
+        synced.touch(&folder, &["src/Lib/Presets.luau", "src/Lib/Presets"]);
+        write(&folder, "src/Lib/Presets/A.luau", b"return {}");
+        synced.touch(&folder, &["src/Lib/Presets/A.luau"]);
+
+        a_folder_of_presets_took_the_place_of(&synced);
+    }
+
+    #[test]
+    fn a_new_folder_arrives_when_the_folder_it_is_in_is_reported_too() {
+        let folder = laid_out(&[("src/Lib/init.luau", b"return 1")]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        write(&folder, "src/Lib/Presets/A.luau", b"return {}");
+        synced.touch(
+            &folder,
+            &["src/Lib", "src/Lib/Presets", "src/Lib/Presets/A.luau"],
+        );
+
+        let tree = &synced.core.tree;
+        let children: Vec<String> = tree
+            .children(named(tree, &format!("{SHARED}.Lib")))
+            .into_iter()
+            .map(|child| tree.instance(child).unwrap().name.clone())
+            .collect();
+        assert_eq!(children, ["Presets"]);
+    }
+
+    #[test]
+    fn a_folder_replaces_a_module_when_the_folder_they_are_in_is_reported_too() {
+        let folder = laid_out(&[
+            ("src/Lib/init.luau", b"return 1"),
+            ("src/Lib/Presets.luau", b"return {}"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        fs::remove_file(folder.path().join("src/Lib/Presets.luau")).unwrap();
+        write(&folder, "src/Lib/Presets/A.luau", b"return {}");
+        write(&folder, "src/Lib/PresetTypes.luau", b"return true");
+        synced.touch(
+            &folder,
+            &[
+                "src/Lib",
+                "src/Lib/Presets.luau",
+                "src/Lib/Presets",
+                "src/Lib/Presets/A.luau",
+                "src/Lib/PresetTypes.luau",
+            ],
+        );
+
+        let tree = &synced.core.tree;
+        let mut children: Vec<String> = tree
+            .children(named(tree, &format!("{SHARED}.Lib")))
+            .into_iter()
+            .map(|child| {
+                let instance = tree.instance(child).unwrap();
+                format!("{} ({})", instance.name, instance.class)
+            })
+            .collect();
+        children.sort();
+        assert_eq!(children, ["PresetTypes (ModuleScript)", "Presets (Folder)"]);
+    }
+
+    #[test]
+    fn a_folder_studio_removed_stays_gone_while_its_files_wait_to_be_deleted() {
+        let folder = laid_out(&[
+            ("src/Lib/init.luau", b"return 1"),
+            ("src/Lib/Presets/A.luau", b"return {}"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+        synced.core.authority = Authority::Files;
+        let patch = Patch {
+            removed: vec![named(&synced.core.tree, &format!("{SHARED}.Lib.Presets"))],
+            ..Patch::default()
+        };
+        let revision = synced.core.journal.revision();
+        let accepted =
+            synced
+                .core
+                .accept(Origin::Client(1), revision, patch, &mut Fragment::empty());
+        synced.files.reflect(
+            &synced.core.tree,
+            &accepted.applied,
+            std::time::Instant::now(),
+        );
+        assert!(folder.path().join("src/Lib/Presets/A.luau").exists());
+
+        write(&folder, "src/Lib/Other.luau", b"return 2");
+        synced.touch(&folder, &["src/Lib"]);
+
+        let tree = &synced.core.tree;
+        let children: Vec<String> = tree
+            .children(named(tree, &format!("{SHARED}.Lib")))
+            .into_iter()
+            .map(|child| tree.instance(child).unwrap().name.clone())
+            .collect();
+        assert_eq!(children, ["Other"]);
     }
 
     #[test]
