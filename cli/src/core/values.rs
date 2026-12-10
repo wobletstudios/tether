@@ -45,6 +45,28 @@ const FILLED_BY_THE_ENGINE: [Member; 1] = [Member {
     property: "WorldPivotData",
 }];
 
+/// Properties Studio saves as a cache of what the engine computes again from a part's shape when
+/// it loads one. The reflection database does not know them, so nothing else leaves them out, and
+/// a file holding them would change whenever Studio recomputes them.
+const DERIVED: [Member; 4] = [
+    Member {
+        class: "BasePart",
+        property: "UnscaledCofm",
+    },
+    Member {
+        class: "BasePart",
+        property: "UnscaledVolume",
+    },
+    Member {
+        class: "BasePart",
+        property: "UnscaledVolInertiaDiags",
+    },
+    Member {
+        class: "BasePart",
+        property: "UnscaledVolInertiaOffDiags",
+    },
+];
+
 struct Member {
     class: &'static str,
     property: &'static str,
@@ -54,6 +76,11 @@ struct Member {
 /// regenerates on its own.
 pub fn is_compared(class: &str, property: &str) -> bool {
     !is_listed(&NEVER_COMPARED, class, property)
+}
+
+/// Whether tether leaves a property out of everything it reads, as one the engine derives.
+pub fn is_derived(class: &str, property: &str) -> bool {
+    is_listed(&DERIVED, class, property)
 }
 
 /// Whether the files' value and Studio's value of one property agree, either side absent when it

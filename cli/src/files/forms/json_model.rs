@@ -3,6 +3,7 @@
 //! target's `id`; one that leaves the file is a link attribute, as in a model file.
 
 use super::meta;
+use crate::core::values;
 use crate::files::{json, names};
 use crate::project::without_comments;
 use crate::reflection;
@@ -211,7 +212,7 @@ fn built(
         .with_name(&named);
     for (property, written) in properties.into_iter().flatten() {
         let property = reflection::canonical_name(class, property);
-        if reflection::is_derived(class, property) {
+        if values::is_derived(class, property) {
             continue;
         }
         let value = match written {

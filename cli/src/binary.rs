@@ -1,8 +1,12 @@
+//! Reads model files and Studio's payloads into what tether keeps of them, and records what it
+//! could not read.
+
 pub mod chunks;
 pub mod patch;
 pub mod split;
 
 use crate::core::tree::Fragment;
+use crate::core::values;
 use crate::reflection;
 use rbx_binary::{CompressionType, Deserializer, Serializer};
 use rbx_dom_weak::types::{Ref, Variant};
@@ -134,7 +138,7 @@ fn without_derived(dom: &mut WeakDom) {
             instance
                 .properties
                 .keys()
-                .any(|name| reflection::is_derived(&instance.class, name))
+                .any(|name| values::is_derived(&instance.class, name))
         })
         .map(|instance| instance.referent())
         .collect();
@@ -143,7 +147,7 @@ fn without_derived(dom: &mut WeakDom) {
         let class = instance.class;
         instance
             .properties
-            .retain(|name, _| !reflection::is_derived(&class, name));
+            .retain(|name, _| !values::is_derived(&class, name));
     }
 }
 

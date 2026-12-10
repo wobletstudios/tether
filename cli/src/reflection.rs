@@ -189,23 +189,6 @@ pub fn is_a(class_name: &str, ancestor: &str) -> bool {
     lineage(class_name).any(|descriptor| descriptor.name == ancestor)
 }
 
-/// Properties Studio saves as a cache of what the engine computes again from a part's shape when
-/// it loads one. The reflection database does not know them, so nothing else leaves them out, and
-/// a file holding them would change whenever Studio recomputes them.
-const DERIVED: [(&str, &str); 4] = [
-    ("BasePart", "UnscaledCofm"),
-    ("BasePart", "UnscaledVolume"),
-    ("BasePart", "UnscaledVolInertiaDiags"),
-    ("BasePart", "UnscaledVolInertiaOffDiags"),
-];
-
-/// Whether tether leaves a property out of everything it reads, as one the engine derives.
-pub fn is_derived(class_name: &str, property: &str) -> bool {
-    DERIVED
-        .iter()
-        .any(|&(class, name)| name == property && is_a(class_name, class))
-}
-
 pub fn is_service(class_name: &str) -> bool {
     class(class_name).is_some_and(|descriptor| descriptor.tags.contains(&ClassTag::Service))
 }
