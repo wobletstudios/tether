@@ -80,6 +80,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         let refusal = match attempt {
             Ok(mut dom) => {
                 read_attribute_text_as_text(&mut dom);
+                without_derived(&mut dom);
                 return Ok(Read { dom, lost });
             }
             Err(error) => error.to_string(),
@@ -123,6 +124,27 @@ pub fn fragment(read: Read) -> Fragment {
         }
     }
     fragment
+}
+
+/// Removes the properties the engine derives, which a file may hold but tether never keeps.
+fn without_derived(dom: &mut WeakDom) {
+    let referents: Vec<Ref> = dom
+        .descendants()
+        .filter(|instance| {
+            instance
+                .properties
+                .keys()
+                .any(|name| reflection::is_derived(&instance.class, name))
+        })
+        .map(|instance| instance.referent())
+        .collect();
+    for referent in referents {
+        let instance = dom.get_by_ref_mut(referent).unwrap();
+        let class = instance.class;
+        instance
+            .properties
+            .retain(|name, _| !reflection::is_derived(&class, name));
+    }
 }
 
 fn read_attribute_text_as_text(dom: &mut WeakDom) {
@@ -395,6 +417,29 @@ pub mod tests {
         assert_eq!(read.lost, []);
         assert_eq!(
             first_part(&read).properties.get(&"Anchored".into()),
+            Some(&Variant::Bool(true))
+        );
+    }
+
+    #[test]
+    fn the_caches_the_engine_derives_are_left_out_and_the_rest_is_read() {
+        let dom = WeakDom::new(
+            InstanceBuilder::new("MeshPart")
+                .with_property("UnscaledVolume", 2.0f32)
+                .with_property(
+                    "UnscaledCofm",
+                    rbx_dom_weak::types::Vector3::new(0.0, 1.0, 0.0),
+                )
+                .with_property("Anchored", true),
+        );
+
+        let read = read(&written(&dom)).unwrap();
+        let part = read.dom.get_by_ref(read.dom.root().children()[0]).unwrap();
+
+        assert!(!part.properties.contains_key(&"UnscaledVolume".into()));
+        assert!(!part.properties.contains_key(&"UnscaledCofm".into()));
+        assert_eq!(
+            part.properties.get(&"Anchored".into()),
             Some(&Variant::Bool(true))
         );
     }

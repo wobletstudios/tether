@@ -482,6 +482,40 @@ mod tests {
     }
 
     #[test]
+    fn a_place_differing_from_the_files_only_in_derived_caches_writes_nothing() {
+        let folder = laid_out(&[(
+            "src/Wheel.model.json",
+            br#"{ "className": "Part", "properties": { "Anchored": true } }"#,
+        )]);
+        let project = project(&folder, PROJECT);
+        let before = fs::read(folder.path().join("src/Wheel.model.json")).unwrap();
+
+        unpack(&Unpack {
+            project: project.file.clone(),
+            input: saved(
+                InstanceBuilder::new("DataModel").with_child(
+                    InstanceBuilder::new("ReplicatedStorage").with_child(
+                        InstanceBuilder::new("Part")
+                            .with_name("Wheel")
+                            .with_property("Anchored", true)
+                            .with_property("UnscaledVolume", 2.0f32),
+                    ),
+                ),
+                &folder,
+            ),
+            yes: true,
+            services_only: false,
+            exact: true,
+        })
+        .unwrap();
+
+        assert_eq!(
+            fs::read(folder.path().join("src/Wheel.model.json")).unwrap(),
+            before
+        );
+    }
+
+    #[test]
     fn an_exact_unpack_writes_and_deletes_nothing_in_an_ignored_tree() {
         let folder = laid_out(&[
             ("src/Packages/Promise.lua", b"return 'kept'\n"),

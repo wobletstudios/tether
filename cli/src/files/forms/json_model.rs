@@ -211,6 +211,9 @@ fn built(
         .with_name(&named);
     for (property, written) in properties.into_iter().flatten() {
         let property = reflection::canonical_name(class, property);
+        if reflection::is_derived(class, property) {
+            continue;
+        }
         let value = match written {
             Value::Object(pointer) if pointer.len() == 1 && pointer.contains_key(REF) => {
                 let Some(Value::String(id)) = pointer.get(REF) else {
@@ -294,6 +297,24 @@ pub mod tests {
             .and_then(|name| name.to_str()?.strip_suffix(ENDING))
             .unwrap_or_default();
         WeakDom::new(read(&std::fs::read(path).unwrap(), stem).unwrap().root)
+    }
+
+    #[test]
+    fn the_caches_the_engine_derives_are_left_out() {
+        let read = read(
+            br#"{ "className": "Part", "properties": { "UnscaledVolume": { "Float32": 2.0 }, "Anchored": true } }"#,
+            "Wheel",
+        )
+        .unwrap();
+        let wheel = WeakDom::new(read.root);
+
+        assert!(
+            !wheel
+                .root()
+                .properties
+                .contains_key(&"UnscaledVolume".into())
+        );
+        assert!(wheel.root().properties.contains_key(&"Anchored".into()));
     }
 
     fn kart() -> WeakDom {
