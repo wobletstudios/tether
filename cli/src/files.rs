@@ -1109,6 +1109,81 @@ pub mod tests {
         assert_eq!(applied[0].updated[0].properties, [Ustr::from("Source")]);
     }
 
+    /// Checks that `Lib` holds a folder `Presets` with its module `A`.
+    fn a_folder_of_presets_took_the_place_of(synced: &Synced) {
+        let tree = &synced.core.tree;
+        assert_eq!(
+            tree.instance(named(tree, &format!("{SHARED}.Lib.Presets")))
+                .unwrap()
+                .class,
+            "Folder"
+        );
+        assert_eq!(
+            tree.instance(named(tree, &format!("{SHARED}.Lib.Presets.A")))
+                .unwrap()
+                .class,
+            "ModuleScript"
+        );
+    }
+
+    #[test]
+    fn a_folder_replaces_a_module_of_the_same_name_in_one_batch() {
+        let folder = laid_out(&[
+            ("src/Lib/init.luau", b"return 1"),
+            ("src/Lib/Presets.luau", b"return {}"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        fs::remove_file(folder.path().join("src/Lib/Presets.luau")).unwrap();
+        write(&folder, "src/Lib/Presets/A.luau", b"return {}");
+        synced.touch(
+            &folder,
+            &[
+                "src/Lib/Presets.luau",
+                "src/Lib/Presets",
+                "src/Lib/Presets/A.luau",
+            ],
+        );
+
+        a_folder_of_presets_took_the_place_of(&synced);
+    }
+
+    #[test]
+    fn a_folder_replaces_a_module_of_the_same_name_after_the_module_went() {
+        let folder = laid_out(&[
+            ("src/Lib/init.luau", b"return 1"),
+            ("src/Lib/Presets.luau", b"return {}"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        fs::remove_file(folder.path().join("src/Lib/Presets.luau")).unwrap();
+        synced.touch(&folder, &["src/Lib/Presets.luau"]);
+        write(&folder, "src/Lib/Presets/A.luau", b"return {}");
+        synced.touch(&folder, &["src/Lib/Presets", "src/Lib/Presets/A.luau"]);
+
+        a_folder_of_presets_took_the_place_of(&synced);
+    }
+
+    #[test]
+    fn a_folder_replaces_a_module_of_the_same_name_and_is_filled_later() {
+        let folder = laid_out(&[
+            ("src/Lib/init.luau", b"return 1"),
+            ("src/Lib/Presets.luau", b"return {}"),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        fs::remove_file(folder.path().join("src/Lib/Presets.luau")).unwrap();
+        fs::create_dir(folder.path().join("src/Lib/Presets")).unwrap();
+        synced.touch(&folder, &["src/Lib/Presets.luau", "src/Lib/Presets"]);
+        write(&folder, "src/Lib/Presets/A.luau", b"return {}");
+        synced.touch(&folder, &["src/Lib/Presets/A.luau"]);
+
+        a_folder_of_presets_took_the_place_of(&synced);
+    }
+
     #[test]
     fn a_new_folder_arrives_when_the_folder_it_is_in_is_reported_too() {
         let folder = laid_out(&[("src/Lib/init.luau", b"return 1")]);
