@@ -26,6 +26,31 @@ How each was established:
 
 **Reproduced.** Studio saves it as type `0x23`, which rbx-binary 3.0.1, the newest, does not decode, so it is lost on every read of a place that holds it (see "Model files that are newer than tether" in the README). The fix is support for the type in rbx-dom.
 
+### 17. Rewriting a model from nothing gives instances without a `UniqueId` a random one
+
+**Reproduced**, by building AnimeExpeditions, emptying its `Source/DataModel` and unpacking the build, then comparing every model file with the one before by instance path. 974 of its 5,680 model files came back with other `UniqueId` values, such as `Workspace/NPCZones/GuildNPC/init.rbxm`.
+
+rbx-binary stores a property once per class, as one column, so a built place gives every instance that held no `UniqueId` the type's default, nil. Reading the place back, rbx_dom_weak (4.2.0, `WeakDom::inner_insert`) replaces any `UniqueId` already in the dom with `UniqueId::now()`, so every nil after the first becomes a new random id, and the unpack writes it. `HistoryId` goes from absent to an explicit nil in the same files. Both are in `NEVER_COMPARED`, so a sync never writes them on their own; only a file written from nothing changes.
+
+1. Leave `UniqueId` and `HistoryId` out of the files, as the derived caches are. Only if Studio gives an instance without one a new one on load, which has not been checked.
+2. Keep them, and after reading a place put back nil where the file's `UniqueId` column held nil, so a generated id never reaches the files.
+
+### 18. Link ids change when a model is written from nothing
+
+**Reproduced** the same way: 561 model files came back with other `Rojo_Id` and `Rojo_Target_<Property>` values. A link takes its id from the file it replaces; with no file there, the writer gives a new one. The cause is from the walkthroughs, not read again in the code. A stable id, such as one made from the target's path, would make the files the same whatever is on disk.
+
+### 19. Siblings whose names differ only in case can swap their file suffixes
+
+**Reproduced** the same way: `Ground3` and `ground3` under `MaterialService/SchoolGrounds` and `MaterialService/SpiritCity`, and `Bird` and `BIRD` under an `Enel/Skill1/Meshes` folder, traded `.__2`. On a file system that ignores case they share a stem, and the suffixes follow the place's order of the children, which only the files on disk otherwise hold steady. Numbering them by something the instances keep, such as their exact names, would make it stable.
+
+### 20. An unpack into an emptied folder leaves out `StarterCharacterScripts`
+
+**Reproduced** the same way: `StarterPlayer/StarterCharacterScripts.model.json` was not written again. `StarterCharacterScripts` is among the classes `place::walk` never syncs, so its file lasts only as long as nobody deletes it. Whether its properties matter has not been checked.
+
+### 21. A few model files differ after a rewrite from nothing for reasons not found
+
+**Reported.** About 20 files of the comparison in 17 differ in `Humanoid` and part properties. They may be same-named siblings that the comparison, which matches instances by class, name and position among same-named siblings, paired the wrong way round.
+
 ## Feedback that is missing or misleading
 
 ### 5. An instance added where the files take no children stays in Studio
