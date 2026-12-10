@@ -212,7 +212,7 @@ fn built(
         .with_name(&named);
     for (property, written) in properties.into_iter().flatten() {
         let property = reflection::canonical_name(class, property);
-        if values::is_derived(class, property) {
+        if values::is_remade_on_load(class, property) {
             continue;
         }
         let value = match written {
@@ -301,21 +301,18 @@ pub mod tests {
     }
 
     #[test]
-    fn the_caches_the_engine_derives_are_left_out() {
+    fn what_studio_remakes_on_load_is_left_out() {
         let read = read(
-            br#"{ "className": "Part", "properties": { "UnscaledVolume": { "Float32": 2.0 }, "Anchored": true } }"#,
+            br#"{ "className": "Part", "properties": { "UnscaledVolume": { "Float32": 2.0 }, "HistoryId": { "UniqueId": "00000000000000000000000000000000" }, "Anchored": true } }"#,
             "Wheel",
         )
         .unwrap();
         let wheel = WeakDom::new(read.root);
 
-        assert!(
-            !wheel
-                .root()
-                .properties
-                .contains_key(&"UnscaledVolume".into())
-        );
-        assert!(wheel.root().properties.contains_key(&"Anchored".into()));
+        let properties = &wheel.root().properties;
+        assert!(!properties.contains_key(&"UnscaledVolume".into()));
+        assert!(!properties.contains_key(&"HistoryId".into()));
+        assert!(properties.contains_key(&"Anchored".into()));
     }
 
     fn kart() -> WeakDom {

@@ -419,7 +419,7 @@ binary::read(bytes):
         attempt = rbx_binary deserialize current with database()
         if Ok(dom):
             read_attribute_text_as_text(dom)
-            without_derived(dom)
+            without_remade_on_load(dom)
             return Read { dom, lost }
         named = Class.Property from "Type mismatch: Property <Class>.<Property> should be ..."
         if the refusal has another wording: return it as the error
@@ -438,7 +438,7 @@ binary::read(bytes):
   2. [Strip](#stripped) it, when the same property is refused again after being forgotten: `strip` adds it to `REMEMBERED.stripped`, and `without` rebuilds the file uncompressed without the PROP chunk of that class and property (matched by stored or canonical name), recording `Lost { why: Refused }` for each chunk removed.
 - **Process-wide memory.** `REMEMBERED` is a static `Mutex`. Every later read in the same process, including the other files of the same read running in parallel and every reread while serving, starts with the forgotten database and strips the stripped properties before the first attempt.
 - **Attribute text.** `read_attribute_text_as_text` turns each attribute held as `BinaryString` into `String` when its bytes are valid UTF-8.
-- **Derived caches.** `without_derived` removes every property `values::is_derived` names: the physics caches in `values::DERIVED`, which Studio saves with each `BasePart` and computes again on load. The reflection database does not know them, so nothing else leaves them out. `json_model::read` skips them too, so a JSON model that holds them reads the same as one that does not, and nothing that reads the project or a place ever holds them.
+- **What Studio remakes on load.** `without_remade_on_load` removes every property `values::is_remade_on_load` names (`values::REMADE_ON_LOAD`): the physics caches Studio saves with each `BasePart` and computes again from its shape, and `UniqueId` and `HistoryId`, which Studio gives every instance lacking one. The reflection database does not know the caches, so nothing else leaves them out. rbx_dom_weak gives every repeated nil `UniqueId` a random one as it reads, so keeping the ids would write random values into a file each time it is rewritten; Rojo's builds never held them. `json_model::read` skips them too, so a JSON model that holds them reads the same as one that does not, and nothing that reads the project or a place ever holds them.
 - **What is recorded.** Each `Lost { class, property, why }` reaches `Files::lost` paired with the file it came from; `Lost::says` words it as `<Class>.<property> is saved as type 0x<id>, which this tether cannot read` or `<Class>.<property> is saved in a form this tether cannot read`. `model::read` (and `binary::fragment`, for what Studio or a place file sends) also marks every instance of that class with the property as one of its [unknown properties](#unknown-properties); the tree never sets those from a patch. `build` prints the lost list and `--strict` fails on it ([`tether build`](#tether-build)).
 
 Other failures are plain errors: "not a Roblox binary file" (wrong magic or shorter than the 32-byte header), "the file ends inside a chunk", "<chunk name> chunk: <decompression error>", "a property belongs to a class the file never lists".
@@ -891,8 +891,9 @@ same(ours, theirs):
 
 agree(class, property, ours, theirs):                       # core/values.rs
     never compared (the class is_a the listed one)          -> same
-        Instance: ScriptGuid, SerializedOverrides, ExplorerIconContent, UniqueId, HistoryId
+        Instance: ScriptGuid, SerializedOverrides, ExplorerIconContent
         MaterialVariant: TexturePackContent                 # Studio regenerates it
+        and everything values::is_remade_on_load names      # never read, so never present
     (value, value)                    -> values::same
     one side absent                   -> same when the property is filled by the engine
                                          (WorldPivotData on a Model), when the present value is

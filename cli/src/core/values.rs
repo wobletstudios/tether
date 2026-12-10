@@ -13,7 +13,7 @@ use std::borrow::Cow;
 
 const CLOSE_ENOUGH: f64 = 1e-6;
 
-const NEVER_COMPARED: [Member; 6] = [
+const NEVER_COMPARED: [Member; 4] = [
     Member {
         class: "Instance",
         property: "ScriptGuid",
@@ -27,14 +27,6 @@ const NEVER_COMPARED: [Member; 6] = [
         property: "ExplorerIconContent",
     },
     Member {
-        class: "Instance",
-        property: "UniqueId",
-    },
-    Member {
-        class: "Instance",
-        property: "HistoryId",
-    },
-    Member {
         class: "MaterialVariant",
         property: "TexturePackContent",
     },
@@ -45,10 +37,19 @@ const FILLED_BY_THE_ENGINE: [Member; 1] = [Member {
     property: "WorldPivotData",
 }];
 
-/// Properties Studio saves as a cache of what the engine computes again from a part's shape when
-/// it loads one. The reflection database does not know them, so nothing else leaves them out, and
-/// a file holding them would change whenever Studio recomputes them.
-const DERIVED: [Member; 4] = [
+/// Properties Studio makes anew when it loads a place: the caches it computes from a part's shape,
+/// and the ids it gives every instance that lacks one. A file holding them changes whenever Studio
+/// remakes them, and rbx-dom gives every repeated nil `UniqueId` a random one as it reads. Places
+/// built without them load as before: Rojo's builds never held them.
+const REMADE_ON_LOAD: [Member; 6] = [
+    Member {
+        class: "Instance",
+        property: "UniqueId",
+    },
+    Member {
+        class: "Instance",
+        property: "HistoryId",
+    },
     Member {
         class: "BasePart",
         property: "UnscaledCofm",
@@ -75,12 +76,12 @@ struct Member {
 /// Whether the property's values are compared at all: not one the engine keeps to itself or
 /// regenerates on its own.
 pub fn is_compared(class: &str, property: &str) -> bool {
-    !is_listed(&NEVER_COMPARED, class, property)
+    !is_listed(&NEVER_COMPARED, class, property) && !is_remade_on_load(class, property)
 }
 
-/// Whether tether leaves a property out of everything it reads, as one the engine derives.
-pub fn is_derived(class: &str, property: &str) -> bool {
-    is_listed(&DERIVED, class, property)
+/// Whether tether leaves a property out of everything it reads, as one Studio makes anew on load.
+pub fn is_remade_on_load(class: &str, property: &str) -> bool {
+    is_listed(&REMADE_ON_LOAD, class, property)
 }
 
 /// Whether the files' value and Studio's value of one property agree, either side absent when it
