@@ -26,14 +26,6 @@ How each was established:
 
 **Reproduced.** Studio saves it as type `0x23`, which rbx-binary 3.0.1, the newest, does not decode, so it is lost on every read of a place that holds it (see "Model files that are newer than tether" in the README). The fix is support for the type in rbx-dom.
 
-### 18. Link ids change when a model is written from nothing
-
-**Reproduced**, by building AnimeExpeditions, emptying its `Source/DataModel` and unpacking the build: 561 model files came back with other `Rojo_Id` and `Rojo_Target_<Property>` values. A link takes its id from the file it replaces; with no file there, the writer gives a new one. The cause is from the walkthroughs, not read again in the code. A stable id, such as one made from the target's path, would make the files the same whatever is on disk.
-
-### 20. An unpack into an emptied folder leaves out `StarterCharacterScripts`
-
-**Reproduced** the same way: `StarterPlayer/StarterCharacterScripts.model.json` was not written again. `StarterCharacterScripts` is among the classes `place::walk` never syncs, so its file lasts only as long as nobody deletes it. Whether its properties matter has not been checked.
-
 ### 21. A few model files differ after a rewrite from nothing for reasons not found
 
 **Reported**, by building AnimeExpeditions, emptying its `Source/DataModel`, unpacking the build, and comparing every model file with the one before by instance path. About 20 files differ in `Humanoid` and part properties. They may be same-named siblings that the comparison, which matches instances by class, name and position among same-named siblings, paired the wrong way round.

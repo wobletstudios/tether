@@ -15,6 +15,7 @@ use crate::core::tree::{Applied, Fragment, Id, Parent, Patch, Tree};
 use crate::reflection;
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{InstanceBuilder, Ustr, WeakDom};
+use sha1::{Digest, Sha1};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -501,13 +502,16 @@ impl Files<'_> {
         }
     }
 
+    /// The id a link to an instance carries: the one it has, or else one made from where the
+    /// instance stands, numbered past any other instance already holding it.
     fn link_for(&mut self, tree: &Tree, target: Id) -> String {
         if let Some(link) = self.link_of.get(&target) {
             return link.clone();
         }
-        let link = tree
-            .referent(target)
-            .map(|referent| referent.to_string())
+        let standing = standing_of(tree, target);
+        let link = (0..)
+            .map(|number| link_made_from(&standing, number))
+            .find(|link| !self.linked.contains_key(link))
             .unwrap_or_default();
         self.link(target, link.clone());
         self.newly_linked.push(target);
@@ -1130,6 +1134,47 @@ fn is_held(error: &io::Error) -> bool {
             error.kind(),
             io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy
         )
+}
+
+/// Where an instance stands below the root: each name on the way down, with its place among
+/// siblings of that name.
+fn standing_of(tree: &Tree, id: Id) -> Vec<(String, usize)> {
+    let mut standing: Vec<(String, usize)> = std::iter::successors(Some(id), |&at| tree.parent(at))
+        .filter(|&at| Some(at) != tree.root())
+        .filter_map(|at| {
+            let name = tree.instance(at)?.name.clone();
+            let place = tree.parent(at).map_or(0, |parent| {
+                tree.children(parent)
+                    .into_iter()
+                    .filter(|&sibling| {
+                        tree.instance(sibling)
+                            .is_some_and(|instance| instance.name == name)
+                    })
+                    .position(|sibling| sibling == at)
+                    .unwrap_or(0)
+            });
+            Some((name, place))
+        })
+        .collect();
+    standing.reverse();
+    standing
+}
+
+/// A link id made from where its instance stands, so that unpacking one place always gives the
+/// same ids. `number` tells apart instances that stood in one place at different times.
+fn link_made_from(standing: &[(String, usize)], number: usize) -> String {
+    let mut hasher = Sha1::new();
+    for (name, place) in standing {
+        hasher.update(name.as_bytes());
+        hasher.update([0]);
+        hasher.update(place.to_string());
+        hasher.update([0]);
+    }
+    hasher.update(number.to_string());
+    hasher.finalize()[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn in_order(dom: &WeakDom, root: Ref) -> Vec<Ref> {

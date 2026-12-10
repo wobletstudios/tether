@@ -801,6 +801,73 @@ mod tests {
         assert_eq!(fs::read_to_string(&project.file).unwrap(), text);
     }
 
+    /// Every file below `src`, by its path there.
+    fn written_below_src(folder: &tempfile::TempDir) -> Vec<(PathBuf, Vec<u8>)> {
+        let src = folder.path().join("src");
+        let mut written = Vec::new();
+        let mut waiting = vec![src.clone()];
+        while let Some(at) = waiting.pop() {
+            for entry in fs::read_dir(at).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    waiting.push(path);
+                } else {
+                    let bytes = fs::read(&path).unwrap();
+                    written.push((path.strip_prefix(&src).unwrap().to_path_buf(), bytes));
+                }
+            }
+        }
+        written.sort();
+        written
+    }
+
+    #[test]
+    fn unpacking_one_place_into_empty_folders_writes_the_same_files() {
+        let place = || {
+            let nil = || Variant::UniqueId(rbx_dom_weak::types::UniqueId::nil());
+            let wheel = InstanceBuilder::new("Part")
+                .with_name("Wheel")
+                .with_property("UniqueId", nil());
+            let points = InstanceBuilder::new("ObjectValue")
+                .with_name("Points")
+                .with_property("Value", wheel.referent());
+            InstanceBuilder::new("DataModel").with_child(
+                InstanceBuilder::new("ReplicatedStorage")
+                    .with_child(
+                        InstanceBuilder::new("Model")
+                            .with_name("car")
+                            .with_property("UniqueId", nil())
+                            .with_child(wheel)
+                            .with_child(
+                                InstanceBuilder::new("Script")
+                                    .with_name("Drives")
+                                    .with_property("Source", "print('vroom')\n"),
+                            ),
+                    )
+                    .with_child(
+                        InstanceBuilder::new("Model")
+                            .with_name("Car")
+                            .with_property("UniqueId", nil()),
+                    )
+                    .with_child(points),
+            )
+        };
+        let once = laid_out(&[("src/.gitkeep", b"")]);
+        let again = laid_out(&[("src/.gitkeep", b"")]);
+
+        unpacked(&once, place());
+        unpacked(&again, place());
+
+        let written = written_below_src(&once);
+        assert!(
+            written
+                .iter()
+                .any(|(path, _)| path.ends_with("Car.model.json")),
+            "{written:?}"
+        );
+        assert_eq!(written, written_below_src(&again));
+    }
+
     #[test]
     fn what_studio_provides_under_a_named_folder_is_written_though_the_files_lack_it() {
         let folder = laid_out(&[

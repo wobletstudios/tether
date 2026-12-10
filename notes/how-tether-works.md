@@ -1278,7 +1278,7 @@ model part of wanted(placed, edits):
 
 - `model::written` serializes one root with LZ4 compression (`Packing::Compressed`).
 - `links::point` removes the reference property and adds the attribute `Rojo_Target_<Property> = <link>`; `links::mark` adds `Rojo_Id = <link>`. Reading turns both back into a reference ([Links](#links)).
-- `link_for(target)` returns the target's existing link, or makes one from the target's tree referent as text, records it, and pushes the target to `newly_linked`, so that the end of `write` rewrites the target's owner with its `Rojo_Id`.
+- `link_for(target)` returns the target's existing link, or makes one: the first 16 bytes of the SHA-1, as hex, of where the target stands below the root (each name with its place among siblings of that name) and a number, the lowest whose id no other instance holds yet. Unpacking one place therefore always gives the same ids. It records the link, and pushes the target to `newly_linked`, so that the end of `write` rewrites the target's owner with its `Rojo_Id`.
 - A nested model's references to its own children leave its file (it holds the instance alone), so they always become links.
 - The in-place patch is tried only for a model that holds unknown properties; a link written into the file would need more than a patch, hence the first refusal. Any other model is rewritten from the tree.
 - The rewrite note goes to the terminal and to every live window (see [Notes](#studio-to-files-notes)).
