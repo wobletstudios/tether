@@ -647,7 +647,7 @@ mod tests {
     use crate::binary::{self, Packing};
     use crate::core::Core;
     use crate::core::tree::tests::{grown, named};
-    use crate::core::tree::{Set, Updated};
+    use crate::core::tree::{Added, Set, Updated};
     use rbx_dom_weak::types::Variant;
     use rbx_dom_weak::types::Vector3;
     use rbx_dom_weak::{InstanceBuilder, Ustr, WeakDom};
@@ -997,6 +997,204 @@ mod tests {
         let added = sent.get_by_ref(sent.root().children()[0]).unwrap();
         assert_eq!(added.name, "Brick");
         assert_eq!(window.core.journal.revision(), 0);
+    }
+
+    /// Adds to the tree, as the files would, a module `Lib` holding a folder `Presets` of one
+    /// module, beside a module and a value.
+    fn files_hold_a_folder_of_presets(window: &mut Window) {
+        let dom = WeakDom::new(
+            InstanceBuilder::new("Folder").with_child(
+                InstanceBuilder::new("ModuleScript")
+                    .with_name("Lib")
+                    .with_property("Source", "return 2")
+                    .with_child(
+                        InstanceBuilder::new("ModuleScript")
+                            .with_name("PresetTypes")
+                            .with_property("Source", "return true"),
+                    )
+                    .with_child(
+                        InstanceBuilder::new("Folder")
+                            .with_name("Presets")
+                            .with_child(
+                                InstanceBuilder::new("ModuleScript")
+                                    .with_name("A")
+                                    .with_property("Source", "return {}"),
+                            ),
+                    )
+                    .with_child(
+                        InstanceBuilder::new("StringValue")
+                            .with_name("Selected")
+                            .with_property("Value", "A"),
+                    ),
+            ),
+        );
+        let mut fragment = Fragment::holding(dom);
+        let root = fragment.roots()[0];
+        let parent = window.id(SHARED);
+        let revision = window.core.journal.revision();
+        window.core.accept(
+            Origin::Files,
+            revision,
+            Patch {
+                added: vec![Added { parent, root }],
+                ..Patch::default()
+            },
+            &mut fragment,
+        );
+    }
+
+    /// What Studio holds from before the folder took the module's place: `Lib` with a module
+    /// `Presets` and a module `Selected`.
+    fn shared_as_studio_still_has_it() -> InstanceBuilder {
+        shared().with_child(
+            InstanceBuilder::new("ModuleScript")
+                .with_name("Lib")
+                .with_property("Source", "return 1")
+                .with_child(
+                    InstanceBuilder::new("ModuleScript")
+                        .with_name("Presets")
+                        .with_property("Source", "return {}"),
+                )
+                .with_child(
+                    InstanceBuilder::new("ModuleScript")
+                        .with_name("Selected")
+                        .with_property("Source", "return false"),
+                ),
+        )
+    }
+
+    /// Checks that the tree still holds the folder `Presets` with its module after a join, and
+    /// that the window was sent the folder.
+    fn the_folder_of_presets_is_kept_and_sent(window: &Window, heard: &[Heard]) {
+        let tree = &window.core.tree;
+        let presets = named(tree, &format!("{SHARED}.Lib.Presets"));
+        assert_eq!(tree.instance(presets).unwrap().class, "Folder");
+        named(tree, &format!("{SHARED}.Lib.Presets.A"));
+        let patch = heard
+            .iter()
+            .find(|said| said.header["type"] == "patch")
+            .unwrap();
+        let sent = binary::read(&patch.payload).unwrap().dom;
+        let names: Vec<&str> = sent
+            .root()
+            .children()
+            .iter()
+            .map(|&child| sent.get_by_ref(child).unwrap().name.as_str())
+            .collect();
+        assert!(names.contains(&"Presets"), "sent {names:?}");
+    }
+
+    #[test]
+    fn a_window_joining_with_a_module_where_the_files_now_hold_a_folder_is_sent_the_folder() {
+        let mut window = window(Authority::Files);
+        files_hold_a_folder_of_presets(&mut window);
+        let revision = window.core.journal.revision();
+        window.hello();
+
+        let heard = window.uploads(vec![shared_as_studio_still_has_it()]);
+
+        assert_eq!(window.core.journal.revision(), revision);
+        the_folder_of_presets_is_kept_and_sent(&window, &heard);
+    }
+
+    #[test]
+    fn a_built_place_joining_after_a_folder_took_a_modules_place_is_sent_the_folder() {
+        let mut window = window(Authority::Files);
+        let shared = window.id(SHARED);
+        let as_built = WeakDom::new(
+            InstanceBuilder::new("Folder").with_child(
+                InstanceBuilder::new("ModuleScript")
+                    .with_name("Lib")
+                    .with_property("Source", "return 1")
+                    .with_child(
+                        InstanceBuilder::new("ModuleScript")
+                            .with_name("Presets")
+                            .with_property("Source", "return {}"),
+                    )
+                    .with_child(
+                        InstanceBuilder::new("ModuleScript")
+                            .with_name("Selected")
+                            .with_property("Source", "return false"),
+                    ),
+            ),
+        );
+        let mut fragment = Fragment::holding(as_built);
+        let root = fragment.roots()[0];
+        window.core.accept(
+            Origin::Files,
+            0,
+            Patch {
+                added: vec![Added {
+                    parent: shared,
+                    root,
+                }],
+                ..Patch::default()
+            },
+            &mut fragment,
+        );
+        window.built = Some(Built {
+            key: "key".to_string(),
+            revision: window.core.journal.revision(),
+            claimed: false,
+        });
+
+        let lib = window.id(&format!("{SHARED}.Lib"));
+        let now = WeakDom::new(
+            InstanceBuilder::new("Folder")
+                .with_child(
+                    InstanceBuilder::new("ModuleScript")
+                        .with_name("PresetTypes")
+                        .with_property("Source", "return true"),
+                )
+                .with_child(
+                    InstanceBuilder::new("Folder")
+                        .with_name("Presets")
+                        .with_child(
+                            InstanceBuilder::new("ModuleScript")
+                                .with_name("A")
+                                .with_property("Source", "return {}"),
+                        ),
+                )
+                .with_child(
+                    InstanceBuilder::new("StringValue")
+                        .with_name("Selected")
+                        .with_property("Value", "A"),
+                ),
+        );
+        let mut fragment = Fragment::holding(now);
+        let added = fragment
+            .roots()
+            .into_iter()
+            .map(|root| Added { parent: lib, root })
+            .collect();
+        let removed = vec![
+            window.id(&format!("{SHARED}.Lib.Presets")),
+            window.id(&format!("{SHARED}.Lib.Selected")),
+        ];
+        let revision = window.core.journal.revision();
+        window.core.accept(
+            Origin::Files,
+            revision,
+            Patch {
+                added,
+                removed,
+                ..Patch::default()
+            },
+            &mut fragment,
+        );
+        let revision = window.core.journal.revision();
+
+        window.hello();
+        let asked = window.says(walked_in(&window, &[3, 0, 0, 2, 0, 0]), &[]);
+        assert_eq!(kinds(&asked), ["fetch"]);
+        let dom = WeakDom::new(
+            InstanceBuilder::new("Folder").with_child(shared_as_studio_still_has_it()),
+        );
+        let payload = binary::write(&dom, dom.root().children(), Packing::Plain).unwrap();
+        let heard = window.says(fetched(&dom, &payload), &payload);
+
+        assert_eq!(window.core.journal.revision(), revision);
+        the_folder_of_presets_is_kept_and_sent(&window, &heard);
     }
 
     fn studio_holds_more_in(window: &mut Window) -> Vec<Heard> {
