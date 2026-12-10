@@ -2822,8 +2822,11 @@ While `tether serve` runs, a file saved under the project is reread, turned into
                      inside a model   -> keep if the model's files changed
                      no file yet      -> drop                     # Studio added it; not written yet
        differing:    keep if the files holding the fragment node changed
-       extra:        keep if the files holding the fragment node changed   # a new file always has
+       extra:        keep if the files holding the fragment node changed,  # a new file always has
+                     or those of any node below it                         # a new plain folder has none of its own
    ```
+
+   An extra is judged by everything below it because the folder a new entry is in can be reread instead of the entry: Windows reports that folder as modified too, an `init` file is reread as its folder, and lost events reread every watched folder. A plain folder has no file of its own and no meta file, so judged alone it would never have changed, and it would be dropped with all it holds. A new plain folder that holds no file yet is still dropped by such a reread, and arrives with its first file.
 
    When a file and a waiting Studio change touch the same instance, the file changed and its whole content is compared, so that conflict still goes to the authority.
 
