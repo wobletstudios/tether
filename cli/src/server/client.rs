@@ -156,6 +156,11 @@ impl Client {
         self.send(&ToPlugin::Notice { level, text }, &[]);
     }
 
+    /// Tells the window whether changes are waiting to be written to the files.
+    pub fn writing(&self, waiting: bool) {
+        self.send(&ToPlugin::Writing { waiting }, &[]);
+    }
+
     pub fn received(
         &mut self,
         bytes: &[u8],

@@ -20,6 +20,7 @@ export type View = {
     project: string?,
     mode: string?,
     bound: number,
+    writing: boolean,
     joining: string?,
     servers: { Server },
     notices: { Notice },
@@ -167,7 +168,7 @@ function widget.mount(plugin: Plugin, actions: Actions): Mounted
     return {
         show = function(view: View): ()
             flux.batch(function(): ()
-                status:set(view.status)
+                status:set(if view.status == "live" and view.writing then "syncing" else view.status)
                 project:set(view.project)
                 mode:set(view.mode)
                 bound:set(view.bound)

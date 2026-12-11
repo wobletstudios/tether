@@ -3998,6 +3998,8 @@ In the CLI, `commands::serve::Session`: everything the serve loop owns, which is
 
 `{ type: "notice", level, text }`: a line for the plugin's window, level `warn` or `error`. The window keeps the latest 20. An `error` also stops the plugin from reconnecting by itself.
 
+`{ type: "writing", waiting }`: sent to each live window when changes start or stop waiting to be written (`Files::next_write`), since writes wait up to 5 s ([Scheduling the next file write](#scheduling-the-next-file-write)). A live window shows Syncing instead of Live while they wait, so Live means the files hold what Studio holds. A plugin that does not know the type ignores it.
+
 ### Terms: the first sync
 
 #### welcome

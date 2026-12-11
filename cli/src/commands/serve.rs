@@ -53,6 +53,7 @@ struct Session<'a> {
     mode: Mode,
     agrees_to_everything: bool,
     sourcemap: Option<Kept>,
+    writes_were_waiting: bool,
 }
 
 struct Launch {
@@ -139,6 +140,7 @@ pub fn serve(arguments: &Serve) -> Result<(), String> {
             .sourcemap
             .clone()
             .map(|path| Kept::at(path, arguments.listed)),
+        writes_were_waiting: false,
     };
     session.keep_the_sourcemap();
     loop {
@@ -161,6 +163,7 @@ pub fn serve(arguments: &Serve) -> Result<(), String> {
             }
         }
         session.write_what_is_due();
+        session.tell_whether_writes_wait();
         session.keep_the_sourcemap();
     }
 }
@@ -182,6 +185,7 @@ pub fn keep_a_sourcemap(arguments: &Watched) -> Result<(), String> {
         mode: Mode::Files,
         agrees_to_everything: false,
         sourcemap: Some(Kept::at(arguments.output.clone(), arguments.listed)),
+        writes_were_waiting: false,
     };
     session.keep_the_sourcemap();
     println!(
@@ -518,6 +522,19 @@ impl Session<'_> {
         }
     }
 
+    /// Tells each live window when changes start or stop waiting to be written, so it can show
+    /// that the files are behind.
+    fn tell_whether_writes_wait(&mut self) {
+        let waiting = self.files.next_write().is_some();
+        if waiting == self.writes_were_waiting {
+            return;
+        }
+        self.writes_were_waiting = waiting;
+        for client in self.clients.values().filter(|client| client.is_live()) {
+            client.writing(waiting);
+        }
+    }
+
     fn say(&self, level: &'static str, text: &str) {
         eprintln!("{level}: {text}");
         for client in self.clients.values().filter(|client| client.is_live()) {
@@ -560,6 +577,7 @@ mod tests {
             mode: Mode::TwoWay,
             agrees_to_everything: true,
             sourcemap: None,
+            writes_were_waiting: false,
         }
     }
 
@@ -743,6 +761,51 @@ mod tests {
             brick.properties.get(&"Anchored".into()),
             Some(&Variant::Bool(true))
         );
+    }
+
+    #[test]
+    fn a_live_window_hears_when_writes_start_and_stop_waiting() {
+        let folder = laid_out(&[("src/Maths.luau", b"return 9\n")]);
+        let project = project(&folder, PROJECT);
+        let mut session = session(&project, Authority::Studio);
+        let sent = opened(&mut session);
+        says(
+            &mut session,
+            json!({ "type": "hello", "protocol": wire::PROTOCOL }),
+            &[],
+        );
+        uploads(&mut session, shared_in_studio());
+        session.write_what_is_waiting();
+        session.tell_whether_writes_wait();
+        heard(&sent);
+        let brick = named(&session.core.tree, &format!("{SHARED}.Brick"));
+        let copy = WeakDom::new(
+            InstanceBuilder::new("Part")
+                .with_name("Brick")
+                .with_property("Anchored", true),
+        );
+        let base = session.core.journal.revision();
+        let payload = binary::write(&copy, &[copy.root_ref()], Packing::Plain).unwrap();
+        says(
+            &mut session,
+            json!({
+                "type": "change", "base": base, "seq": 1,
+                "updated": [{ "id": brick, "carrier": 0 }],
+                "delivery": { "count": 1, "segments": [payload.len()], "pieces": [{ "at": 0 }] }
+            }),
+            &payload,
+        );
+        heard(&sent);
+
+        session.tell_whether_writes_wait();
+        session.tell_whether_writes_wait();
+        let waiting: Vec<Value> = heard(&sent).into_iter().map(|heard| heard.header).collect();
+        assert_eq!(waiting, [json!({ "type": "writing", "waiting": true })]);
+
+        session.write_what_is_waiting();
+        session.tell_whether_writes_wait();
+        let written: Vec<Value> = heard(&sent).into_iter().map(|heard| heard.header).collect();
+        assert_eq!(written, [json!({ "type": "writing", "waiting": false })]);
     }
 
     #[test]
