@@ -2,6 +2,7 @@
 local selection = game:GetService("Selection")
 local workspace = game:GetService("Workspace")
 
+local assemblies = require("./Assemblies")
 local binding = require("./Binding")
 local expect = require("./Expect")
 local ignored = require("./Ignored")
@@ -52,6 +53,7 @@ type Flight = {
 local capture = {}
 
 local dirty: { [Instance]: boolean } = {}
+local moved: { [BasePart]: boolean } = {}
 local fresh: { [Instance]: boolean } = {}
 local leaving: { [Instance]: boolean } = {}
 local arriving: { [Instance]: boolean } = {}
@@ -271,6 +273,8 @@ end
 
 local function takeCarriers(): { segments.Carrier }
     local carriers: { segments.Carrier } = {}
+    assemblies.spread(moved, assemblies.connectedInStudio, dirty)
+    table.clear(moved)
     local changed: { [Instance]: boolean } = dirty
     dirty = {}
     for instance in changed do
@@ -443,6 +447,9 @@ function capture.arm(given: Setting): ()
                 return
             end
             dirty[instance] = true
+            if assemblies.isMove(instance, property) then
+                moved[instance :: BasePart] = true
+            end
         end)
     )
     table.insert(
@@ -613,6 +620,7 @@ function capture.stop(): ()
     end
     table.clear(watched)
     table.clear(dirty)
+    table.clear(moved)
     table.clear(fresh)
     table.clear(leaving)
     table.clear(arriving)
