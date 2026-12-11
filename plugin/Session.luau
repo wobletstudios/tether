@@ -29,6 +29,7 @@ local view: widget.View = {
     project = nil,
     mode = nil,
     bound = 0,
+    writing = false,
     joining = nil,
     servers = {},
     notices = {},
@@ -118,6 +119,7 @@ local function forget(): ()
     view.status = "offline"
     view.mode = nil
     view.bound = 0
+    view.writing = false
     render()
 end
 
@@ -131,6 +133,7 @@ local function hold(): ()
     connection = nil
     showingDrain = false
     view.status = "offline"
+    view.writing = false
     render()
 end
 
@@ -250,6 +253,11 @@ end
 
 function handlers.settled(header: any): ()
     capture.settled(header)
+end
+
+function handlers.writing(header: any): ()
+    view.writing = header.waiting == true
+    render()
 end
 
 function handlers.notice(header: any): ()

@@ -2,7 +2,7 @@
 
 The plugin's specs are litmus specs in `plugin/Tests`, run on Lune by `litmus test --standalone` (also in CI). `rokit.toml` pins litmus and Lune, `litmus.toml` names the specs, and the litmus library is the submodule `submodules/litmus`. `.lune/Adapter.luau` gives the plugin's modules the Roblox globals they name, from Lune's `roblox` library: its classes and data types, a `game` with real services that have none of Studio's methods or signals, and an `Instance.fromExisting` that makes a new instance of the same class.
 
-They cover what needs no Studio: `Frame`, `Runs`, `Expect`, `Binding`, `References`, `Scheduler`, `Walk`, and the cutting of a delivery into segments and pieces in `Packet/Segments.pack`. `Segments.serialize`, `Capture`, `Apply`, `Upload`, `Bridge` and `Session` need Studio's signals and serializer and have been checked only by hand in Studio.
+They cover what needs no Studio: `Frame`, `Runs`, `Expect`, `Assemblies`, `Binding`, `References`, `Scheduler`, `Walk`, and the cutting of a delivery into segments and pieces in `Packet/Segments.pack`. `Segments.serialize`, `Capture`, `Apply`, `Upload`, `Bridge` and `Session` need Studio's signals and serializer and have been checked only by hand in Studio.
 
 ## Inside Studio (not now)
 

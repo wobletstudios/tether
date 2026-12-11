@@ -30,6 +30,7 @@ Being unsaved is not enough by itself. `harness run drive` set every writable un
 3. **Attributes and tags.** Neither `Changed` nor `ItemChanged` reports them. An attribute or tag changed on an instance that nothing else touches is not captured. Open: per-instance `AttributeChanged` is the chosen direction for attributes; for tags, `CollectionService.TagAdded` plus each tag's `GetInstanceAddedSignal` and `GetInstanceRemovedSignal`.
 4. **`Model.Scale`.** `ScaleTo` changes the parts' `Size` and `CFrame` but raises nothing for the model, and `GetPropertyChangedSignal("Scale")` errors with "not a scriptable property". There is no signal to listen to. Open: on flush, compare `GetScale()` of the models above changed parts with the last value.
 5. **Terrain voxels.** Not reported by any signal.
+6. **Parts that follow a joint.** Moving a part moves every part jointed to it, but `ItemChanged` reports only the part that was set. Seen on AnimeExpeditions' GodGoku rig: setting the `HumanoidRootPart`'s Position in the Properties panel, or undoing a drag of the whole model, reported only the root part, and the 15 parts held to it by `Motor6D`s kept their old positions in the files. A drag itself sets every part, so it was captured whole. Capture reads every part of a moved part's assembly (`GetConnectedParts(true)`) at the next flush (`Assemblies.spread`, plugin/Assemblies.luau), once per assembly; the CLI writes only the parts that differ.
 
 ### Tags: the first instance with a new tag name
 

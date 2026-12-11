@@ -178,6 +178,9 @@ pub enum ToPlugin {
         level: &'static str,
         text: String,
     },
+    Writing {
+        waiting: bool,
+    },
 }
 
 /// Tells a window its session resumed, and whether to send again the change it is awaiting an

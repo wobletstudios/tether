@@ -3262,7 +3262,7 @@ One edit made in a live Studio [window](#window): the plugin notices it, sends i
 
    | Signal | Catches | Why it is needed |
    | --- | --- | --- |
-   | `game.ItemChanged` | Any property or `Name` set on any instance in the place, and every `Parent` change. | The one place-wide report of property edits. It is also the only report of a move inside the place: an instance that never leaves `game` raises no `DescendantAdded` or `DescendantRemoving` on it. |
+   | `game.ItemChanged` | Any property or `Name` set on any instance in the place, and every `Parent` change. | The one place-wide report of property edits. It is also the only report of a move inside the place: an instance that never leaves `game` raises no `DescendantAdded` or `DescendantRemoving` on it. A part whose placement changed also puts its whole assembly in `dirty` at the next flush (`Assemblies.spread`), since the parts jointed to it move without an event. |
    | `game.DescendantAdded` | An unbound instance entering the place (insert, paste, duplicate), and a bound instance entering it again. | A new instance becomes `fresh` when its parent has an id, so a paste or drop queues only its top and the walk of that reaches the rest; until `Capture.go` ends the first sync every new instance is queued, since a parent may be bound after its child was added. A bound instance arriving somewhere is a move candidate. |
    | `game.DescendantRemoving` | A bound instance leaving the place. | Puts it in both `leaving` and `arriving`, so that the flush can tell a deletion (no synced parent any more) from a re-parenting (it arrived under a bound parent). |
    | `Selection.SelectionChanged` → `watchSelection` | The selection. | Attributes and tags are captured only for selected instances: each selected bound instance gets an `AttributeChanged` connection that marks it dirty, and its tags (joined with `"\0"`) are remembered and compared at every flush. Studio does not announce them through `ItemChanged` as it does properties. |
@@ -3997,6 +3997,8 @@ In the CLI, `commands::serve::Session`: everything the serve loop owns, which is
 #### notice
 
 `{ type: "notice", level, text }`: a line for the plugin's window, level `warn` or `error`. The window keeps the latest 20. An `error` also stops the plugin from reconnecting by itself.
+
+`{ type: "writing", waiting }`: sent to each live window when changes start or stop waiting to be written (`Files::next_write`), since writes wait up to 5 s ([Scheduling the next file write](#scheduling-the-next-file-write)). A live window shows Syncing instead of Live while they wait, so Live means the files hold what Studio holds. A plugin that does not know the type ignores it.
 
 ### Terms: the first sync
 
