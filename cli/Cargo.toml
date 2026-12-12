@@ -1,6 +1,6 @@
 [package]
 name = "tether"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2024"
 description = "Keeps a Roblox project's files and a Studio place in step"
 license = "MIT"
