@@ -143,6 +143,7 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
    Reader::node(name, node, parent_class):
        if node.path:
            described = entry(node.path)
+               or, when node.path is a directory tether reads, directory(node.path)   # even one with no file
                or, when node.optional, return nothing    # the node is left out, and so is all it holds
                or error "<path>: `<name>` points here, but nothing tether reads is here"
            described.root.name = name
@@ -185,11 +186,11 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
 
    ```text
    Reader::entry(path):
-       name = file name of path
-       if name starts with "." or project.is_ignored(path): return None
+       if not is_read(path): return None                 # name starts with "." or project.is_ignored(path)
        if path cannot be stat'ed: return None
-       if path is a directory: return directory(path)
-       named = forms::named(name)            # stem and kind from the ending
+       if path is a directory:
+           return holds_a_file(path) ? directory(path) : None
+       named = forms::named(file name of path)           # stem and kind from the ending
        if named is none:          return None
        if named.stem == "init":   return None            # belongs to its folder (step 6)
        bytes = read path                                 # error "<path>: <io error>"
@@ -208,6 +209,8 @@ The stage `build`, `sourcemap`, `serve` and `unpack` all begin with. It loads th
    ```
 
    </details>
+
+   `holds_a_file(path)` is true when the directory holds a file of any kind (a `.gitkeep`, a meta file, a file tether does not read), in itself or in a subdirectory `is_read` accepts, and it stops at the first one it finds. Git stores no directory without a file, so a directory without one is local residue, such as what discarding untracked files leaves behind, and a fresh clone lacks it. Leaving it out keeps every checkout reading as the same tree, and keeps residue from appearing in Studio as an empty `Folder`. A directory the project file names is the exception (step 4). An empty `Folder` meant to stay is written with a `.gitkeep` ([Writing files](#writing-files)), which keeps it.
 
 6. **Read one folder.** `Reader::directory` decides what the folder itself is, applies its meta file, then reads its entries.
 
@@ -2728,6 +2731,7 @@ While `tether serve` runs, a file saved under the project is reread, turned into
            if path == project file:
                notes += "the project file changed; restart tether to use it"; skip
            entries += entry_of(path), when it maps to one
+           entries += emptied_by(path), when it gives a folder
        for entry in watch::covering(entries):                  # outermost entries only
            match reread(entry, tree, revision):
                Ok(Some(change)) -> changes += change
@@ -2741,6 +2745,8 @@ While `tether serve` runs, a file saved under the project is reread, turned into
    `as_spelled_on_disk(path)` exists for filesystems that ignore case. After tether renames a file from `Maths.luau` to `maths.luau`, the watcher reports both spellings, and both still open the file. A reported path that is neither in `seen` nor in `by_path` is passed through `fs::canonicalize`, which gives the name as the folder stores it; when that name is one tether knows, it is used in place of the reported one. Without this the old spelling would read as a new file beside the renamed one.
 
    A rename made by hand in Finder or an editor goes the other way: the old spelling is the one tether knows, and it still opens. `is_respelled` compares the path's last part with its folder's listing (`Listings`, read once per folder per batch); a known path spelled differently there is treated as gone, here and in `reread`, so the old instance is removed and the new spelling is read as a new file. A path the project file names is exempt, since the project may spell it differently from the disk.
+
+   `emptied_by(path)` applies to a path that no longer exists. It climbs from the path's folder through the folders `by_path` knows while `Reader::holds_a_file` finds no file in them, and gives the highest one. Rereading that folder finds nothing tether reads, so the folder is removed, as a fresh read would leave it out (`Reader::entry`). Without it, deleting a folder's last file by hand would leave an empty `Folder` in Studio until the next start.
 
    [Seen](#seen) holds the hash of each file as tether last read or wrote it. Because the writer stores the hash of every file it writes, tether's own writes arrive here with `now == was` and are dropped, so they do not [echo](#echo) back as file changes; so does a path `write` deleted, which no longer exists, is not in `seen` and belongs to no source.
 

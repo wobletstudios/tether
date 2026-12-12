@@ -155,10 +155,9 @@ impl<'a> Files<'a> {
                 ));
                 continue;
             }
-            entries.extend(
-                self.entry_of(path)
-                    .map(|entry| self.reread_as.get(&entry).cloned().unwrap_or(entry)),
-            );
+            let reread = self.entry_of(path).into_iter().chain(self.emptied_by(path));
+            entries
+                .extend(reread.map(|entry| self.reread_as.get(&entry).cloned().unwrap_or(entry)));
         }
 
         for entry in watch::covering(entries.into_iter()) {
@@ -419,6 +418,22 @@ impl<'a> Files<'a> {
             }
             entry = parent;
         }
+    }
+
+    /// The highest known folder a deleted path leaves without a file, which reading it again
+    /// removes, as a fresh read would leave it out.
+    fn emptied_by(&self, path: &Path) -> Option<PathBuf> {
+        if path.exists() {
+            return None;
+        }
+        let reader = Reader {
+            project: self.project,
+        };
+        path.ancestors()
+            .skip(1)
+            .take_while(|folder| self.by_path.contains_key(*folder) && !reader.holds_a_file(folder))
+            .last()
+            .map(Path::to_path_buf)
     }
 
     fn reread(
@@ -1276,6 +1291,49 @@ pub mod tests {
             .map(|child| tree.instance(child).unwrap().name.clone())
             .collect();
         assert_eq!(children, ["Other"]);
+    }
+
+    fn children_of(synced: &Synced, path: &str) -> Vec<String> {
+        let tree = &synced.core.tree;
+        let mut names: Vec<String> = tree
+            .children(named(tree, path))
+            .into_iter()
+            .map(|child| tree.instance(child).unwrap().name.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_new_empty_folder_arrives_only_with_its_first_file() {
+        let folder = laid_out(&[("src/Maths.luau", b"return 1")]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        fs::create_dir_all(folder.path().join("src/New/Inner")).unwrap();
+        let applied = synced.touch(&folder, &["src/New/Inner", "src/New"]);
+        assert!(applied.is_empty());
+        assert_eq!(children_of(&synced, SHARED), ["Maths"]);
+
+        write(&folder, "src/New/Inner/A.luau", b"return {}");
+        synced.touch(&folder, &["src/New/Inner/A.luau"]);
+        assert_eq!(children_of(&synced, &format!("{SHARED}.New.Inner")), ["A"]);
+    }
+
+    #[test]
+    fn deleting_the_last_file_of_a_folder_removes_each_folder_it_leaves_without_a_file() {
+        let folder = laid_out(&[
+            ("src/Outer/Beside.luau", b""),
+            ("src/Outer/Middle/Inner/Only.luau", b""),
+        ]);
+        let project = project(&folder, PROJECT);
+        let mut synced = started(&project);
+
+        fs::remove_file(folder.path().join("src/Outer/Middle/Inner/Only.luau")).unwrap();
+        synced.touch(&folder, &["src/Outer/Middle/Inner/Only.luau"]);
+
+        assert_eq!(children_of(&synced, SHARED), ["Outer"]);
+        assert_eq!(children_of(&synced, &format!("{SHARED}.Outer")), ["Beside"]);
     }
 
     #[test]
