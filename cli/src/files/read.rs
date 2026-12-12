@@ -53,16 +53,19 @@ impl Reader<'_> {
     }
 
     pub fn entry(&self, path: &Path) -> Result<Option<Described>, String> {
-        let name = file_name(path);
-        if name.starts_with('.') || self.project.is_ignored(path) {
+        if !self.is_read(path) {
             return Ok(None);
         }
         let Ok(found) = fs::metadata(path) else {
             return Ok(None);
         };
         if found.is_dir() {
+            if !self.holds_a_file(path) {
+                return Ok(None);
+            }
             return self.directory(path).map(Some);
         }
+        let name = file_name(path);
         let Some(named) = forms::named(&name) else {
             return Ok(None);
         };
@@ -149,6 +152,26 @@ impl Reader<'_> {
         described.seen.push(seen);
         let meta_path = described.sources[0].1.meta();
         self.with_meta(described, &meta_path, false).map(Some)
+    }
+
+    /// Whether tether reads what is at a path, as its name and the project's ignore globs decide.
+    fn is_read(&self, path: &Path) -> bool {
+        !file_name(path).starts_with('.') && !self.project.is_ignored(path)
+    }
+
+    /// Whether a directory holds a file, in itself or in a directory beneath it that tether reads.
+    /// Git keeps no directory without a file, so tether leaves one out, as a fresh clone lacks it.
+    pub fn holds_a_file(&self, path: &Path) -> bool {
+        let Ok(entries) = fs::read_dir(path) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => self.is_read(&path) && self.holds_a_file(&path),
+                _ => true,
+            }
+        })
     }
 
     fn nested(&self, file: &Path, entry: &Path) -> Result<Described, String> {
@@ -288,7 +311,11 @@ impl Reader<'_> {
     ) -> Result<Option<Described>, String> {
         let mut described = match &node.path {
             Some(path) => {
-                let mut described = match self.entry(path)? {
+                let read = match self.entry(path)? {
+                    None if path.is_dir() && self.is_read(path) => Some(self.directory(path)?),
+                    read => read,
+                };
+                let mut described = match read {
                     Some(described) => described,
                     None if node.optional => return Ok(None),
                     None => {
@@ -571,6 +598,76 @@ pub mod tests {
             names(&[("kept/a.luau", b""), ("dev/b.luau", b"")]),
             ["Dev", "Kept"]
         );
+    }
+
+    fn read_with_folders(files: &[(&str, &[u8])], folders: &[&str]) -> WeakDom {
+        let folder = laid_out(files);
+        for made in folders {
+            fs::create_dir_all(folder.path().join(made)).unwrap();
+        }
+        let project = project(&folder, PLACE_OF_SRC);
+        let mut described = Reader { project: &project }.whole().unwrap();
+        WeakDom::new(std::mem::replace(
+            &mut described.root,
+            InstanceBuilder::empty(),
+        ))
+    }
+
+    fn children_of(dom: &WeakDom, path: &str) -> Vec<String> {
+        let mut names: Vec<String> = at(dom, path)
+            .children()
+            .iter()
+            .map(|&child| dom.get_by_ref(child).unwrap().name.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_directory_without_a_file_anywhere_beneath_it_is_left_out() {
+        let dom = read_with_folders(
+            &[("src/Kept/Module.luau", b"return 1")],
+            &["src/Empty", "src/Hollow/Deeper/Deepest", "src/Kept/Empty"],
+        );
+        assert_eq!(children_of(&dom, "ReplicatedStorage/Shared"), ["Kept"]);
+        assert_eq!(
+            children_of(&dom, "ReplicatedStorage/Shared/Kept"),
+            ["Module"]
+        );
+    }
+
+    #[test]
+    fn any_file_keeps_its_directory() {
+        let dom = read_with_folders(
+            &[
+                ("src/Marked/.gitkeep", b""),
+                (
+                    "src/Described/init.meta.json",
+                    br#"{ "className": "Configuration" }"#,
+                ),
+                ("src/Unread/picture.png", b""),
+                ("src/Above/Below/.gitkeep", b""),
+            ],
+            &[],
+        );
+        assert_eq!(
+            children_of(&dom, "ReplicatedStorage/Shared"),
+            ["Above", "Described", "Marked", "Unread"]
+        );
+        assert_eq!(
+            at(&dom, "ReplicatedStorage/Shared/Described").class,
+            "Configuration"
+        );
+        assert_eq!(
+            children_of(&dom, "ReplicatedStorage/Shared/Above"),
+            ["Below"]
+        );
+    }
+
+    #[test]
+    fn an_empty_directory_the_project_names_is_still_read() {
+        let dom = read_with_folders(&[], &["src"]);
+        assert_eq!(children_of(&dom, "ReplicatedStorage"), ["Shared"]);
     }
 
     #[test]
