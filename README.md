@@ -22,7 +22,7 @@ tether plugin install                # writes TetherManagedPlugin.rbxm into Stud
 tether serve --open                  # builds the place, opens it in Studio, and syncs
 ```
 
-Without `--open`, open any place in Studio and press Connect in the Tether window. Studio asks once for permission to reach `127.0.0.1`.
+Without `--open`, open any place in Studio and press Connect in the Tether window. Studio asks once for permission to reach `localhost`.
 
 The Tether window shows Syncing until the first sync has applied in Studio, then Live. A large first sync takes seconds: the plugin spreads its work across frames so Studio stays responsive, and Studio runs fewer frames while its window is in the background.
 
