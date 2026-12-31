@@ -2,6 +2,7 @@
 
 pub mod compare;
 pub mod journal;
+pub mod texture_pack;
 pub mod tree;
 pub mod values;
 

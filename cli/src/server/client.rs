@@ -567,7 +567,7 @@ impl Client {
             }
         };
         if files_win {
-            let unrecorded = join::unrecorded_part(&mut difference, tree, setting.unrecorded);
+            let studios = join::studios_part(&mut difference, tree, &fragment, setting.unrecorded);
             let mut sent = Sent {
                 added: difference.missing.clone(),
                 ..Sent::default()
@@ -579,14 +579,14 @@ impl Client {
                     properties: differing.properties.clone(),
                 }));
             if setting.mode == Mode::Files {
-                for extra in &unrecorded.extra {
+                for extra in &studios.extra {
                     walked.left_alone.extend(fragment.subtree(extra.root));
                 }
-            } else if !unrecorded.is_empty() {
+            } else if !studios.is_empty() {
                 walked.then_the_files = Some(Box::new(sent));
                 return Ok(Some(Proposal {
                     base: journal.revision(),
-                    patch: unrecorded.toward_tree(tree, &mut fragment),
+                    patch: studios.toward_tree(tree, &mut fragment),
                     fragment,
                     receipt: Receipt::First(walked),
                 }));
@@ -651,6 +651,7 @@ mod tests {
     use super::*;
     use crate::binary::{self, Packing};
     use crate::core::Core;
+    use crate::core::texture_pack::tests::material;
     use crate::core::tree::tests::{grown, named};
     use crate::core::tree::{Added, Set, Updated};
     use rbx_dom_weak::types::Variant;
@@ -1246,6 +1247,77 @@ mod tests {
                 != "Brick")
         );
         assert_eq!(heard[1].header["delivery"]["pieces"], json!([]));
+    }
+
+    /// The texture pack the tree holds for a material after a window that holds another copy of it
+    /// joins and the files win, and whether the window was told to change its copy.
+    fn after_a_material_joins(mode: Mode, held: [&str; 2], studios: [&str; 2]) -> (String, bool) {
+        let mut window = window(Authority::Files);
+        window.mode = mode;
+        let shared = window.id(SHARED);
+        let mut fragment = Fragment::of(material(held[0], held[1]));
+        let added = Added {
+            parent: shared,
+            root: fragment.roots()[0],
+        };
+        for child in window.core.tree.children(shared) {
+            window.core.tree.apply(
+                Patch {
+                    removed: vec![child],
+                    ..Patch::default()
+                },
+                &mut Fragment::empty(),
+            );
+        }
+        window.core.tree.apply(
+            Patch {
+                added: vec![added],
+                ..Patch::default()
+            },
+            &mut fragment,
+        );
+        window.hello();
+
+        let heard = window.uploads(vec![
+            InstanceBuilder::new("Folder")
+                .with_name("Shared")
+                .with_child(material(studios[0], studios[1])),
+        ]);
+
+        let brick = window.id(&format!("{SHARED}.Brick"));
+        let pack = match window.core.tree.instance(brick).unwrap().properties
+            [&Ustr::from("TexturePackContent")]
+        {
+            Variant::Content(ref content) => content.as_uri().unwrap().to_string(),
+            ref other => panic!("{other:?} is no content"),
+        };
+        let sent = heard.iter().any(|heard| {
+            heard.header["updated"]
+                .as_array()
+                .is_some_and(|updated| updated.iter().any(|updated| updated["id"] == brick))
+        });
+        (pack, sent)
+    }
+
+    #[test]
+    fn when_files_win_a_texture_pack_studio_made_from_the_same_maps_is_taken() {
+        let after = after_a_material_joins(Mode::TwoWay, ["map", "old"], ["map", "new"]);
+
+        assert_eq!(after, ("new".to_string(), false));
+    }
+
+    #[test]
+    fn when_files_win_a_texture_pack_studio_made_from_other_maps_is_not_taken() {
+        let after = after_a_material_joins(Mode::TwoWay, ["map", "old"], ["other", "new"]);
+
+        assert_eq!(after, ("old".to_string(), true));
+    }
+
+    #[test]
+    fn files_to_studio_only_neither_takes_nor_sends_a_texture_pack() {
+        let after = after_a_material_joins(Mode::Files, ["map", "old"], ["map", "new"]);
+
+        assert_eq!(after, ("old".to_string(), false));
     }
 
     #[test]

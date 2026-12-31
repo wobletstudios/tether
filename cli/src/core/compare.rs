@@ -1,3 +1,4 @@
+use super::texture_pack;
 use super::tree::{Added, Fragment, Id, Patch, Set, Tree, Updated};
 use super::values;
 use crate::reflection;
@@ -263,7 +264,8 @@ fn matched(tree: &Tree, fragment: &Fragment, group: &Group) -> Vec<(Ref, Id)> {
 }
 
 /// How many of the properties either side holds disagree, leaving out references, which cannot
-/// be compared before their targets are paired, and properties either side could not read.
+/// be compared before their targets are paired, texture packs, which Studio may remake, and
+/// properties either side could not read.
 fn unlike_properties(tree: &Tree, id: Id, fragment: &Fragment, node: Ref) -> usize {
     let (Some(instance), Some(described)) = (tree.instance(id), fragment.dom.get_by_ref(node))
     else {
@@ -284,6 +286,7 @@ fn unlike_properties(tree: &Tree, id: Id, fragment: &Fragment, node: Ref) -> usi
                 .filter(|name| !instance.properties.contains_key(*name)),
         )
         .filter(|name| !unknown.tree.contains(name) && !unknown.fragment.contains(name))
+        .filter(|name| !texture_pack::is_one(class, name))
         .filter(|&name| {
             let ours = instance.properties.get(name);
             let theirs = described.properties.get(name);
@@ -409,6 +412,7 @@ fn properties(
             (Some(Variant::Ref(only)), None) | (None, Some(Variant::Ref(only))) => {
                 tree.id_of(*only).is_none() && fragment.dom.get_by_ref(*only).is_none()
             }
+            _ if texture_pack::is_one(class, &name) => texture_pack::stays(instance, described),
             _ => values::agree(class, &name, ours, theirs),
         };
         if !same {
@@ -474,7 +478,10 @@ impl Difference {
 
         let mut updated: HashMap<Id, Updated> = HashMap::new();
         for differing in &self.differing {
-            let Some(described) = fragment.dom.get_by_ref(differing.node) else {
+            let (Some(ours), Some(described)) = (
+                tree.instance(differing.id),
+                fragment.dom.get_by_ref(differing.node),
+            ) else {
                 continue;
             };
             let entry = updated
@@ -488,7 +495,11 @@ impl Difference {
                 .iter()
                 .map(|&property| Set {
                     property,
-                    value: described.properties.get(&property).map(in_the_tree),
+                    value: if texture_pack::is_one(&ours.class, &property) {
+                        texture_pack::taken(ours, described).cloned()
+                    } else {
+                        described.properties.get(&property).map(in_the_tree)
+                    },
                 })
                 .collect();
         }
@@ -526,9 +537,10 @@ impl Difference {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::texture_pack::tests::material;
     use crate::core::tree::tests::{grown, named};
     use rbx_dom_weak::InstanceBuilder;
-    use rbx_dom_weak::types::Vector3;
+    use rbx_dom_weak::types::{Content, Vector3};
     use std::collections::HashSet;
 
     fn house() -> InstanceBuilder {
@@ -579,6 +591,20 @@ mod tests {
         from_the_files.open = Some(HashSet::new());
         settled(&mut tree, &mut from_the_files);
         assert!(!tree.is_open(home));
+    }
+
+    #[test]
+    fn a_material_whose_maps_changed_loses_a_pack_made_from_the_old_ones() {
+        let mut tree = grown(material("map", "old"));
+
+        settled(&mut tree, &mut Fragment::of(material("other", "old")));
+
+        let brick = tree.instance(1).unwrap();
+        assert_eq!(
+            brick.properties.get(&"ColorMapContent".into()),
+            Some(&Content::from_uri("other").into())
+        );
+        assert_eq!(brick.properties.get(&"TexturePackContent".into()), None);
     }
 
     #[test]

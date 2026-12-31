@@ -882,9 +882,22 @@ matched(group):
 
 Pairing is by name and class, never by position, so reordering siblings is not a difference. Siblings sharing a name and class pair by what they hold (`matched`): tether keeps no order, the files number such siblings in the order they were first written, and a place need not list them in that order, so pairing them by position would swap their contents between files whenever the two orders disagree, as in an unpack of a place from elsewhere. Siblings already in the same order cost one comparison each; only those out of order are scored against each other, which for a group of n costs n² comparisons of one instance and its children's names. A renamed instance therefore does not pair below the compared root: it shows up as one missing and one extra, and so does an instance whose class changed. Only the root of `compare`, and the pairs handed to `compare_alone`, can differ by name.
 
+##### Texture packs
+
+A live game loads a `MaterialVariant`'s maps only from its `TexturePackContent`, which Studio makes from them. `core/texture_pack.rs` holds the rule, and every comparison follows it, whichever side it compares with the tree:
+
+| Maps | The other copy's pack | The tree's pack |
+| --- | --- | --- |
+| the same | another one | becomes the other |
+| the same | none | stays |
+| different | another one | becomes the other |
+| different | none, or the tree's own | goes, since it was made from the old maps |
+
+A pack does not count when same-named siblings are paired. When the files win a first sync, a pack Studio made from the same maps is still taken (`join::studios_part`). `outgoing::patch` never sends a changed pack by itself; an instance sent whole for another reason carries it.
+
 ##### Which properties are compared
 
-For each pair, the property names are those stored on the tree instance followed by those stored only on the fragment node. A name in the unknown list of either side is skipped. References are compared here; every other value goes to `values::agree`, the one place that knows how Studio's report of a property can differ from the files' without either changing.
+For each pair, the property names are those stored on the tree instance followed by those stored only on the fragment node. A name in the unknown list of either side is skipped. References are compared here; a material's texture pack is judged with its maps ([Texture packs](#texture-packs)); every other value goes to `values::agree`, the one place that knows how Studio's report of a property can differ from the files' without either changing.
 
 ```text
 same(ours, theirs):
@@ -895,7 +908,6 @@ same(ours, theirs):
 agree(class, property, ours, theirs):                       # core/values.rs
     never compared (the class is_a the listed one)          -> same
         Instance: ScriptGuid, SerializedOverrides, ExplorerIconContent
-        MaterialVariant: TexturePackContent                 # Studio regenerates it
         and everything values::is_remade_on_load names      # never read, so never present
     (value, value)                    -> values::same
     one side absent                   -> same when the property is filled by the engine
@@ -2439,7 +2451,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
 12. **Files win** (still in `Client::fetched`). The tree is not changed; Studio is made to match it.
 
     ```text
-    unrecorded = join::unrecorded_part(&mut difference, tree, setting.unrecorded)
+    studios = join::studios_part(&mut difference, tree, fragment, setting.unrecorded)
     send bind { revision: journal.revision(), anchors: join::bound(walked, tree, unplaced = DESTROY) }
     outgoing::patch(Sent { added: difference.missing,
                            updated: join::of_anchors(tree, asked) + [{ id, renamed: name, properties } for differing] },
@@ -2447,7 +2459,7 @@ Messages 3 to 13 are each one wire [frame](#frame): a JSON [header](#header) who
     joined()                                                   # state = Live; send joined
     ```
 
-    `join::unrecorded_part` first takes out of the difference what lies at or below an [unrecorded](#unrecorded) instance (`Files::is_unrecorded`): the missing instances inside one, the extras whose parent is inside one, and the differing pairs inside one. Studio holds the only copy of those, so the files never win them. With `--mode files`, which never writes files, the extras are [left alone](#leave-alone) and the rest is dropped. Otherwise, when the part is not empty, the files' side is kept in `walked.then_the_files` and the part goes on as a Studio-wins proposal (step 13); `Client::settled` then binds with `unplaced = DESTROY` and sends `then_the_files` after the anchors' properties.
+    `join::studios_part` first takes out of the difference what lies at or below an [unrecorded](#unrecorded) instance (`Files::is_unrecorded`): the missing instances inside one, the extras whose parent is inside one, and the differing pairs inside one. Studio holds the only copy of those, so the files never win them. It also takes each [texture pack](#texture-packs) Studio made from the maps the tree holds. With `--mode files`, which never writes files, the extras are [left alone](#leave-alone) and the rest is dropped. Otherwise, when the part is not empty, the files' side is kept in `walked.then_the_files` and the part goes on as a Studio-wins proposal (step 13); `Client::settled` then binds with `unplaced = DESTROY` and sends `then_the_files` after the anchors' properties.
 
     Every Studio node that is neither paired nor left alone is told to be destroyed; every tree instance Studio lacks is sent as an addition with its whole subtree and its own ids; every pair that differs is sent the tree's values. The walk never uploads an anchor's own properties; `join::of_anchors` sends Studio all of the tree's, for every asked anchor that has any. `Session::heard` gets `None` back and only prints `Studio connected.`.
 
@@ -3049,7 +3061,7 @@ Any other tag decodes as unknown.
 
 #### How a property travels
 
-For each property of an update, `outgoing::patch` takes the tree's value, or the class default when the tree no longer stores it (`reflection::default_of`); with neither, the property is not sent. The value then takes the first route that matches:
+For each property of an update, `outgoing::patch` takes the tree's value, or the class default when the tree no longer stores it (`reflection::default_of`); with neither, the property is not sent. A [texture pack](#texture-packs) is skipped, and an update that holds nothing else is not sent. The value then takes the first route that matches:
 
 | Order | When | Sent as |
 | --- | --- | --- |
@@ -3619,7 +3631,7 @@ Its uses are moving a project to tether from files tether cannot read, such as a
    - Every anchor in `absent` is printed as `warning: <tree path> is not in <FILE>, so its files are left as they are`. Nothing under it is compared or removed.
    - The list of never-synced classes must match `CLASSES_LEFT_OUT` in `plugin/NeverSynced.luau`. A place saved by Studio holds no instance with `Archivable` off, so that rule only matters for files written by other tools.
 
-5. **Compare.** `compare::compare_anchors(tree, fragment, walk.anchored)` ([Accepting a patch](#accepting-a-patch)) compares what is below the anchors; with `--services-only` it is skipped, so every other file stays as it is. Then `own_properties(tree, fragment, walk.bound)` compares the anchors themselves with `compare::compare_alone`, keeping only property differences: an anchor's name is the project's, and a reference property is dropped, since a meta file cannot hold one. Both go into one difference. With `--exact`, `held_exactly` then marks, for each pair, every property only one side holds as differing, other than references, properties never compared and the properties either side could not read, so the files take each instance's properties as the place holds them, including the ones a comparison counts as the same because one side lacks them. `difference.toward_tree(tree, fragment)` makes the patch. Extras under an open node are dropped, as in a first sync.
+5. **Compare.** `compare::compare_anchors(tree, fragment, walk.anchored)` ([Accepting a patch](#accepting-a-patch)) compares what is below the anchors; with `--services-only` it is skipped, so every other file stays as it is. Then `own_properties(tree, fragment, walk.bound)` compares the anchors themselves with `compare::compare_alone`, keeping only property differences: an anchor's name is the project's, and a reference property is dropped, since a meta file cannot hold one. Both go into one difference. With `--exact`, `held_exactly` then marks, for each pair, every property only one side holds as differing, other than references, properties never compared, [texture packs](#texture-packs) and the properties either side could not read, so the files take each instance's properties as the place holds them, including the ones a comparison counts as the same because one side lacks them. `difference.toward_tree(tree, fragment)` makes the patch. Extras under an open node are dropped, as in a first sync.
 
    An anchor stored as a directory takes its properties into its `init.meta.json` ([Writing files](#writing-files)), where defaults are left out. An anchor declared in the project file without `$path` has no file to take them, so `fitted` refuses them in step 6 and the project file is left as it is.
 

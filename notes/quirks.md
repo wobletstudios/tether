@@ -74,12 +74,18 @@ The CLI's segments need no such care: it writes a reference that crosses segment
 
 **Seen** on AnimeExpeditions, where a reconnect with nothing changed found 8,295 differing properties, 7,154 of them `Model.WorldPivotData`. `values` (cli/src/core/values.rs) is the one place that knows these, so nothing else compares values on its own:
 
-- Studio writes some properties for its own bookkeeping (`ScriptGuid`, `SerializedOverrides`, `UniqueId`, `HistoryId`, `ExplorerIconContent`) and regenerates `MaterialVariant.TexturePackContent` with new asset ids. They are never compared. The reflection database does not tell bookkeeping from content (`SmoothGrid` and `PhysicsData` are tagged like `ScriptGuid`), so the list is kept by hand.
+- Studio writes some properties for its own bookkeeping (`ScriptGuid`, `SerializedOverrides`, `UniqueId`, `HistoryId`, `ExplorerIconContent`). They are never compared. The reflection database does not tell bookkeeping from content (`SmoothGrid` and `PhysicsData` are tagged like `ScriptGuid`), so the list is kept by hand.
 - Studio fills `Model.WorldPivotData` at load, so a side that leaves it out agrees with any value, and a pivot never set (`OptionalCFrame(None)`) is the same as the identity Studio reports for it.
 - Studio reports an empty URI `Content` (`TextureContent`, `Sky.SunTextureContent`) as no content.
 - Studio reports a property newer than the file at its type's zero (`Atmosphere.StartDistance`, `Actor.SlimNormalizationData`, `Texture.TexturePackContent`), and the reflection database knows no default for it, so an absent value agrees with the zero.
 
 Four other kinds of difference Studio makes are taken as real and written once by a Studio-wins join; a place built from what it wrote loaded with none of them, and a second Studio-wins join on it wrote nothing (checked again 2026-12-07, after about 2,000 files were written the first time): `Model.WorldPivotData`, which Studio moves at load for about half the models, by thousandths of a stud or by hundreds, while the built place holds the files' value (`harness chunks` and `dump` on the cached place); `Decal.ResampleMode` stored as `-1`, which Studio reports as `0`; rotations Studio orthonormalizes (`MeshPart.PivotOffset` with a left-handed rotation, `Attachment` and `Bone` CFrames a little over `1e-6` apart); and a `Model.PrimaryPart` pointing at a part the engine refuses, which Studio reports as nil.
+
+### Only Studio makes a material's texture pack
+
+**Seen** on AnimeExpeditions. A live game loads a `MaterialVariant`'s maps from `TexturePackContent`, an asset Studio uploads and points at with a new id whenever it remakes it. Studio itself draws the maps without one. tether once took the property for bookkeeping and left it out of the files, so places built from them and published through Open Cloud logged `Failed to load MaterialService.<name>. PBR textures may not be visible in game`. It is now saved, under the rule in `core/texture_pack.rs`.
+
+**Not known.** Whether `ItemChanged` fires when Studio sets a pack, and whether Studio clears the old one as soon as a map changes. Without the event, a new pack reaches the files at the next edit of that material, first sync that compares contents, or `unpack`.
 
 ### Duplicate siblings are numbered `.__N`, never `~N`
 
