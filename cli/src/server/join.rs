@@ -2,7 +2,8 @@
 //! turns out to be, and the ids it is told to bind them to.
 
 use crate::binary;
-use crate::core::compare::{Anchored, Difference, is_fixed};
+use crate::core::compare::{Anchored, Difference, Differing, is_fixed};
+use crate::core::texture_pack;
 use crate::core::tree::{Fragment, Id, Tree};
 use crate::reflection;
 use crate::server::outgoing::{Sent, SentUpdate};
@@ -97,12 +98,13 @@ pub fn of_anchors(tree: &Tree, anchors: &[Id]) -> Vec<SentUpdate> {
         .collect()
 }
 
-/// Takes out of a difference what concerns an instance the files hold no record of yet, such as
-/// a terrain or a `StarterPlayerScripts` Studio provides: Studio's is the only copy of it, so the
-/// files never win it.
-pub fn unrecorded_part(
+/// Takes out of a difference what the files never win. That is what concerns an instance they
+/// hold no record of yet, such as a terrain or a `StarterPlayerScripts` Studio provides, since
+/// Studio's is the only copy of it, and a texture pack Studio made from the maps the files hold.
+pub fn studios_part(
     difference: &mut Difference,
     tree: &Tree,
+    fragment: &Fragment,
     is_unrecorded: &dyn Fn(Id) -> bool,
 ) -> Difference {
     let inside = |id: Id| std::iter::successors(Some(id), |&at| tree.parent(at)).any(is_unrecorded);
@@ -125,7 +127,41 @@ pub fn unrecorded_part(
         .partition(|differing| inside(differing.id));
     part.differing = taken;
     difference.differing = kept;
+    part.differing
+        .extend(texture_packs(&mut difference.differing, tree, fragment));
+    difference
+        .differing
+        .retain(|differing| differing.name || !differing.properties.is_empty());
     part
+}
+
+/// Takes out of what differs each texture pack Studio made from the same maps the tree holds.
+fn texture_packs(differing: &mut [Differing], tree: &Tree, fragment: &Fragment) -> Vec<Differing> {
+    let mut packs = Vec::new();
+    for differing in differing {
+        let (Some(ours), Some(theirs)) = (
+            tree.instance(differing.id),
+            fragment.dom.get_by_ref(differing.node),
+        ) else {
+            continue;
+        };
+        if !texture_pack::have_the_same_maps(ours, theirs) {
+            continue;
+        }
+        let (taken, kept) = std::mem::take(&mut differing.properties)
+            .into_iter()
+            .partition::<Vec<Ustr>, _>(|property| texture_pack::is_one(&ours.class, property));
+        differing.properties = kept;
+        if !taken.is_empty() {
+            packs.push(Differing {
+                id: differing.id,
+                node: differing.node,
+                name: false,
+                properties: taken,
+            });
+        }
+    }
+    packs
 }
 
 /// Gives each place in a joining window's walk what it is: the tree's instance it was matched

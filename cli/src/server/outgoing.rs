@@ -3,6 +3,7 @@
 
 use crate::binary::{self, Packing};
 use crate::core::journal::Revision;
+use crate::core::texture_pack;
 use crate::core::tree::{Applied, Id, Tree};
 use crate::reflection;
 use crate::server::segments;
@@ -59,7 +60,7 @@ impl Sent {
 }
 
 /// Writes the patch frame that sends `sent` at `revision`, or nothing when there is nothing to
-/// send.
+/// send. A changed texture pack is not sent by itself, since only Studio makes them.
 pub fn patch(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
     let mut patch = wire::Patch {
         revision,
@@ -135,12 +136,21 @@ pub fn patch(sent: &Sent, revision: Revision, tree: &Tree) -> Option<Vec<u8>> {
             continue;
         }
         let class = instance.class.as_str();
+        let properties: Vec<Ustr> = update
+            .properties
+            .iter()
+            .copied()
+            .filter(|property| !texture_pack::is_one(class, property))
+            .collect();
+        if properties.is_empty() && !update.renamed {
+            continue;
+        }
         let mut out = wire::UpdatedOut {
             id: update.id,
             name: update.renamed.then(|| instance.name.clone()),
             ..wire::UpdatedOut::default()
         };
-        for &property in &update.properties {
+        for property in properties {
             let value = instance
                 .properties
                 .get(&property)
@@ -327,6 +337,7 @@ fn part_of(tree: &Tree, pieces: &[segments::Piece]) -> Part {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::texture_pack::tests::material;
     use crate::core::tree::tests::{grown, named};
     use rbx_dom_weak::types::Enum;
     use serde_json::{Value, json};
@@ -433,6 +444,21 @@ mod tests {
                 { "from": id("A.ToBig"), "property": "Value", "to": big },
             ])
         );
+    }
+
+    #[test]
+    fn a_texture_pack_that_changed_alone_is_not_sent() {
+        let tree = grown(material("map", "new"));
+        let sent = Sent {
+            updated: vec![SentUpdate {
+                id: 1,
+                renamed: false,
+                properties: vec!["TexturePackContent".into()],
+            }],
+            ..Sent::default()
+        };
+
+        assert!(patch(&sent, 1, &tree).is_none());
     }
 
     #[test]

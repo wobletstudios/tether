@@ -3,6 +3,7 @@ use crate::binary;
 use crate::core::Authority;
 use crate::core::compare::{self, Difference, Differing, Pair};
 use crate::core::journal::Origin;
+use crate::core::texture_pack;
 use crate::core::tree::Fragment;
 use crate::core::tree::Tree;
 use crate::core::values;
@@ -142,6 +143,7 @@ fn held_exactly(tree: &Tree, place: &Fragment, difference: &mut Difference) {
             .filter(|(name, value)| {
                 !matches!(value, Variant::Ref(_))
                     && values::is_compared(class, name)
+                    && !texture_pack::is_one(class, name)
                     && !tree.unknown(pair.id).contains(name)
                     && !unknown.contains(name)
             })
@@ -215,9 +217,10 @@ fn path(place: &Fragment, node: Ref) -> String {
 mod tests {
     use super::*;
     use crate::binary::Packing;
+    use crate::core::texture_pack::tests::material;
     use crate::files::forms::json_model::tests::read_back;
     use crate::files::read::tests::{laid_out, project};
-    use rbx_dom_weak::types::{Attributes, Enum};
+    use rbx_dom_weak::types::{Attributes, Content, Enum};
     use rbx_dom_weak::{InstanceBuilder, UstrMap, WeakDom};
 
     const PROJECT: &str = r#"{
@@ -479,6 +482,48 @@ mod tests {
             sign.get(&"ResampleMode".into()),
             Some(&Variant::Enum(Enum::from_u32(0)))
         );
+    }
+
+    fn brick_after_an_exact_unpack(placed: InstanceBuilder) -> UstrMap<Variant> {
+        let folder = laid_out(&[(
+            "src/Brick.model.json",
+            br#"{ "className": "MaterialVariant", "properties": {
+                "ColorMapContent": "rbxassetid://1", "TexturePackContent": "rbxassetid://2" } }"#,
+        )]);
+        let project = project(&folder, PROJECT);
+        unpack(&Unpack {
+            project: project.file.clone(),
+            input: saved(
+                InstanceBuilder::new("DataModel")
+                    .with_child(InstanceBuilder::new("ReplicatedStorage").with_child(placed)),
+                &folder,
+            ),
+            yes: true,
+            services_only: false,
+            exact: true,
+        })
+        .unwrap();
+        read_back(&folder.path().join("src/Brick.model.json"))
+            .root()
+            .properties
+            .clone()
+    }
+
+    #[test]
+    fn a_material_file_keeps_its_texture_pack_until_the_place_has_another() {
+        let pack = |placed: InstanceBuilder| {
+            brick_after_an_exact_unpack(placed)
+                .get(&"TexturePackContent".into())
+                .cloned()
+        };
+        let uri = |uri: &str| Some(Variant::from(Content::from_uri(uri)));
+
+        assert_eq!(pack(material("rbxassetid://1", "")), uri("rbxassetid://2"));
+        assert_eq!(
+            pack(material("rbxassetid://1", "rbxassetid://3")),
+            uri("rbxassetid://3")
+        );
+        assert_eq!(pack(material("rbxassetid://4", "")), None);
     }
 
     #[test]

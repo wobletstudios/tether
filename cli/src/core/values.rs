@@ -13,7 +13,7 @@ use std::borrow::Cow;
 
 const CLOSE_ENOUGH: f64 = 1e-6;
 
-const NEVER_COMPARED: [Member; 4] = [
+const NEVER_COMPARED: [Member; 3] = [
     Member {
         class: "Instance",
         property: "ScriptGuid",
@@ -25,10 +25,6 @@ const NEVER_COMPARED: [Member; 4] = [
     Member {
         class: "Instance",
         property: "ExplorerIconContent",
-    },
-    Member {
-        class: "MaterialVariant",
-        property: "TexturePackContent",
     },
 ];
 
@@ -160,7 +156,8 @@ fn settled(value: &Variant) -> Cow<'_, Variant> {
     }
 }
 
-fn is_zero(value: &Variant) -> bool {
+/// Whether a value is its type's zero, or an empty one.
+pub fn is_zero(value: &Variant) -> bool {
     match &*settled(value) {
         Variant::Bool(flag) => !flag,
         Variant::Int32(number) => *number == 0,
@@ -289,12 +286,10 @@ mod tests {
     #[test]
     fn engine_owned_properties_are_not_compared() {
         assert!(!is_compared("Part", "ScriptGuid"));
-        assert!(!is_compared("MaterialVariant", "TexturePackContent"));
-        assert!(is_compared("Texture", "TexturePackContent"));
         assert!(is_compared("Part", "Anchored"));
         assert!(agree(
-            "MaterialVariant",
-            "TexturePackContent",
+            "Part",
+            "ExplorerIconContent",
             Some(&Content::from_uri("rbxassetid://1").into()),
             Some(&Content::from_uri("rbxassetid://2").into()),
         ));
